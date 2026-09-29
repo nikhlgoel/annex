@@ -101,6 +101,7 @@ def benchmark_index(
         found.append([key for key, _ in hits])
 
     latencies.sort()
+
     def pct(p: float) -> float:
         return latencies[min(len(latencies) - 1, int(len(latencies) * p))]
 
@@ -138,12 +139,12 @@ def run_suite(
     results: list[BenchmarkResult] = []
     if include_flat:
         cfg = CollectionConfig(name="bench", dim=dim, index=IndexKind.FLAT)
-        results.append(
-            benchmark_index("flat (exact)", build_index(cfg, n), data, qs, truth, k)
-        )
+        results.append(benchmark_index("flat (exact)", build_index(cfg, n), data, qs, truth, k))
 
     hnsw_cfg = CollectionConfig(
-        name="bench", dim=dim, index=IndexKind.HNSW,
+        name="bench",
+        dim=dim,
+        index=IndexKind.HNSW,
         hnsw=HNSWConfig(m=16, ef_construction=200),
     )
     index = build_index(hnsw_cfg, n)
@@ -152,7 +153,13 @@ def run_suite(
         if not built:
             results.append(
                 benchmark_index(
-                    f"hnsw ef={ef}", index, data, qs, truth, k, ef=ef,
+                    f"hnsw ef={ef}",
+                    index,
+                    data,
+                    qs,
+                    truth,
+                    k,
+                    ef=ef,
                     params={"m": 16, "ef_construction": 200, "ef_search": ef},
                 )
             )
@@ -165,13 +172,21 @@ def run_suite(
     if dim % subvectors == 0:
         for label, keep in (("hnsw+pq", True), ("hnsw+pq (codes only)", False)):
             pq_cfg = CollectionConfig(
-                name="bench", dim=dim, index=IndexKind.HNSW_PQ,
+                name="bench",
+                dim=dim,
+                index=IndexKind.HNSW_PQ,
                 hnsw=HNSWConfig(m=16, ef_construction=200),
                 pq=PQConfig(subvectors=subvectors, bits=8, keep_originals=keep),
             )
             pq_index = build_index(pq_cfg, n)
             res = benchmark_index(
-                f"{label} ef=128", pq_index, data, qs, truth, k, ef=128,
+                f"{label} ef=128",
+                pq_index,
+                data,
+                qs,
+                truth,
+                k,
+                ef=128,
                 params={"subvectors": subvectors, "bits": 8, "keep_originals": keep},
             )
             space: Any = pq_index.space
@@ -202,7 +217,10 @@ def benchmark_index_prebuilt(
     total_s = sum(latencies) / 1000.0
     space: Any = getattr(index, "space", None)
     return BenchmarkResult(
-        name=name, n=n, dim=dim, k=k,
+        name=name,
+        n=n,
+        dim=dim,
+        k=k,
         recall=recall_at_k(found, truth, k),
         build_seconds=0.0,
         qps=len(queries) / total_s if total_s else float("inf"),
@@ -226,8 +244,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     results = run_suite(
-        args.n, args.dim, args.queries, args.k,
-        seed=args.seed, include_flat=not args.no_flat,
+        args.n,
+        args.dim,
+        args.queries,
+        args.k,
+        seed=args.seed,
+        include_flat=not args.no_flat,
     )
     print(f"\nAnnex benchmark - n={args.n} dim={args.dim} queries={args.queries} k={args.k}\n")
     for res in results:

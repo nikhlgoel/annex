@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..kernel import select as kernel_select
 from ..types import Metric
 from .base import Predicate, VectorIndex
 from .space import ExactSpace, PQSpace, VectorSpace
@@ -54,10 +55,8 @@ class FlatIndex(VectorIndex):
             dists = self.space.exact_distances(query, keys)
         else:
             dists = self.space.distances(query, keys)
-        k = min(k, keys.size)
-        part = np.argpartition(dists, k - 1)[:k]
-        order = part[np.argsort(dists[part], kind="stable")]
-        return [(int(keys[i]), float(dists[i])) for i in order]
+        order, values = kernel_select(dists, k)
+        return [(int(keys[i]), float(v)) for i, v in zip(order, values, strict=True)]
 
     def stats(self) -> dict:
         return {
@@ -68,7 +67,9 @@ class FlatIndex(VectorIndex):
         }
 
 
-def exact_knn(data: np.ndarray, query: np.ndarray, k: int, metric: Metric) -> list[tuple[int, float]]:
+def exact_knn(
+    data: np.ndarray, query: np.ndarray, k: int, metric: Metric
+) -> list[tuple[int, float]]:
     """Standalone exact k-NN helper used by the benchmark harness."""
     space = ExactSpace(data.shape[1], metric, capacity=max(len(data), 1))
     for i, row in enumerate(data):

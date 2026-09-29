@@ -4,65 +4,149 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  quality:
+    name: lint & types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[all]"
+      - name: ruff (lint)
+        run: ruff check src tests benchmarks
+      - name: ruff (format)
+        run: ruff format --check src tests
+      - name: mypy
+        run: mypy
+
   test:
+    name: tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[all]"
-      - name: Lint
-        run: ruff check src tests
-      - name: Type check
-        run: mypy
-      - name: Test
-        run: pytest -q --cov=annex --cov-report=term-missing --cov-fail-under=80
+      - run: pip install -e ".[all]"
+      - name: pytest
+        run: pytest -q --cov=annex --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+      - name: Upload coverage
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 7
 
-  smoke:
+  kernel:
+    name: rust kernel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "kernel" }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12", cache: pip }
+      - name: cargo fmt
+        run: cargo fmt --manifest-path kernel/Cargo.toml --check
+      - name: cargo clippy
+        run: cargo clippy --manifest-path kernel/Cargo.toml --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --manifest-path kernel/Cargo.toml
+      - name: build and install the extension
+        run: |
+          pip install -e ".[all]" maturin
+          maturin build --release -m kernel/Cargo.toml -o dist
+          pip install --force-reinstall dist/*.whl
+      - name: the whole suite must pass against the native backend
+        run: |
+          python -c "from annex import kernel; assert kernel.HAS_NATIVE, kernel.info(); print(kernel.info())"
+          pytest -q
+      - uses: actions/upload-artifact@v4
         with:
-          python-version: "3.11"
-          cache: pip
+          name: annex-kernel-wheel
+          path: dist/*.whl
+          retention-days: 14
+
+  smoke:
+    name: examples, benchmark, CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12", cache: pip }
       - run: pip install -e ".[all]"
-      - name: Examples
+      - name: examples
         run: |
           python examples/rag_pipeline.py
           python examples/replicated_cluster.py
-      - name: Benchmark (small)
-        run: python -m annex.bench --n 3000 --dim 64 --queries 50
-      - name: CLI
+      - name: benchmark (small, just proves the harness runs)
+        run: python -m annex.bench --n 3000 --dim 64 --queries 50 --no-flat
+      - name: CLI end to end
         run: |
+          set -euo pipefail
           annex create demo --dim 8 --data /tmp/ci-data
           python - <<'PY'
           import json, numpy as np
           rng = np.random.default_rng(0)
           with open("/tmp/docs.jsonl", "w") as fh:
-              for i in range(50):
+              for i in range(60):
                   fh.write(json.dumps({
                       "id": f"d{i}",
                       "vector": rng.normal(size=8).tolist(),
-                      "metadata": {"g": i % 3},
-                      "text": f"document {i}",
+                      "metadata": {"group": i % 3},
+                      "text": f"document number {i} about vectors",
                   }) + "\n")
           PY
           annex ingest demo /tmp/docs.jsonl --data /tmp/ci-data
-          annex query demo --text "document 7" -k 3 --data /tmp/ci-data
+          annex query demo --text "document number 7" -k 3 --data /tmp/ci-data
           annex stats demo --data /tmp/ci-data
+          annex vacuum demo --data /tmp/ci-data
+
+  site:
+    name: website
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: the demo modules must parse and return results
+        run: |
+          node --input-type=module -e "
+            import('./site/demo.js').then(m => {
+              const idx = new m.MiniAnnex();
+              m.CORPUS.forEach(d => idx.upsert(d));
+              const r = idx.search({ text: 'log structured storage and compaction', k: 5 });
+              if (r.hits.length !== 5) { throw new Error('demo returned ' + r.hits.length + ' hits'); }
+              if (r.hits[0].id !== 'lsm') { throw new Error('unexpected top hit ' + r.hits[0].id); }
+              if (!r.plan.strategy) { throw new Error('no query plan'); }
+              const padded = new m.MiniAnnex();
+              m.CORPUS.forEach(d => padded.upsert(d));
+              m.synthetic(2400).forEach(d => padded.upsert(d));
+              const p = padded.search({ text: 'consensus', k: 3 });
+              if (p.plan.vector_stage !== 'ann_graph') {
+                throw new Error('planner should choose the graph at ' + padded.size + ' docs');
+              }
+              console.log('demo ok:', r.hits.map(h => h.id).join(', '));
+            }).catch(e => { console.error(e); process.exit(1); });
+          "
+      - name: no build step means no lockfile
+        run: |
+          test ! -f site/package.json || (echo "site/ must stay build-free (ADR-0008)" && exit 1)

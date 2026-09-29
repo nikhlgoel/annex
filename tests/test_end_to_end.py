@@ -55,8 +55,12 @@ def test_full_lifecycle(tmp_path):
 
     # update under a snapshot
     with coll.snapshot() as snap:
-        coll.upsert("bm25", embed("okapi bm25 revisited"), {"topic": "bm25", "length": 20},
-                    text="okapi bm25 revisited")
+        coll.upsert(
+            "bm25",
+            embed("okapi bm25 revisited"),
+            {"topic": "bm25", "length": 20},
+            text="okapi bm25 revisited",
+        )
         assert coll.search(embed(CORPUS[4][1]), k=1, snapshot=snap).hits[0].id == "bm25"
     assert coll.get("bm25").metadata["length"] == 20
 
@@ -90,8 +94,9 @@ def test_full_lifecycle(tmp_path):
     leader = sim.wait_for_leader()
     for hit in recovered.search(embed("everything"), k=10, include_vectors=True):
         leader.propose(
-            encode_command("upsert", id=hit.id, vector=hit.vector,
-                           metadata=hit.metadata, text=hit.text)
+            encode_command(
+                "upsert", id=hit.id, vector=hit.vector, metadata=hit.metadata, text=hit.text
+            )
         )
     sim.run(900)
     assert sim.converged()

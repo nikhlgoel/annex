@@ -45,7 +45,10 @@ def test_create_and_list_collections(client):
 
 def test_create_collection_validates_input(client):
     assert client.post("/v1/collections", json={"name": "c", "dim": 0}).status_code == 422
-    assert client.post("/v1/collections", json={"name": "c", "dim": 4, "metric": "x"}).status_code == 422
+    assert (
+        client.post("/v1/collections", json={"name": "c", "dim": 4, "metric": "x"}).status_code
+        == 422
+    )
 
 
 def test_missing_collection_is_404(client):
@@ -126,12 +129,12 @@ def test_bearer_auth_is_enforced_when_configured(tmp_path):
     with TestClient(app) as c:
         assert c.get("/health").status_code == 200  # health is public
         assert c.get("/v1/collections").status_code == 401
-        assert c.get(
-            "/v1/collections", headers={"authorization": "Bearer secret"}
-        ).status_code == 200
-        assert c.get(
-            "/v1/collections", headers={"authorization": "Bearer wrong"}
-        ).status_code == 401
+        assert (
+            c.get("/v1/collections", headers={"authorization": "Bearer secret"}).status_code == 200
+        )
+        assert (
+            c.get("/v1/collections", headers={"authorization": "Bearer wrong"}).status_code == 401
+        )
 
 
 # -------------------------------------------------------- replication API
@@ -143,8 +146,12 @@ def raft_app(tmp_path, node_id="n1", peers=("n1", "n2", "n3")):
     coll = db.create_collection("c", dim=4)
     machine = CollectionStateMachine(coll)
     node = RaftNode(
-        node_id, list(peers), seed=5, apply_fn=machine,
-        snapshot_fn=machine.snapshot, restore_fn=machine.restore,
+        node_id,
+        list(peers),
+        seed=5,
+        apply_fn=machine,
+        snapshot_fn=machine.snapshot,
+        restore_fn=machine.restore,
     )
     service = RaftService(node, InProcessTransport())
     return create_app(db, raft=service), service

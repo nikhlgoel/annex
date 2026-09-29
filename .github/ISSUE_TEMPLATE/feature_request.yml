@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a capability the engine does not have
+labels: ["type:feature", "status:needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that Annex makes hard or impossible?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should the API or engine do instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Which roadmap phase does this belong to?
+      description: See docs/ROADMAP.md. Pick "unclear" if it does not fit one.
+      options:
+        - "P6 — performance"
+        - "P7 — productisation"
+        - "hardening of a completed phase"
+        - unclear
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This does not add a required runtime dependency to the core engine
+        - label: I have read docs/ROADMAP.md and this is not already planned

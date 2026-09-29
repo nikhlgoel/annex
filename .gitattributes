@@ -1,0 +1,20 @@
+* text=auto eol=lf
+
+*.py     text diff=python
+*.rs     text diff=rust
+*.md     text diff=markdown
+*.html   text diff=html
+*.json   text
+*.toml   text
+*.yml    text
+
+# Binary fixtures and generated artefacts: never diff, never merge.
+*.aseg   binary
+*.log    binary
+*.png    binary
+*.whl    binary
+
+# Keep generated benchmark output out of language statistics.
+benchmarks/*.json linguist-generated=true
+site/* linguist-documentation=false
+docs/* linguist-documentation=true

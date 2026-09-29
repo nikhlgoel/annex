@@ -90,9 +90,7 @@ class LSMStore:
     def _recover(self) -> None:
         manifest = self._read_manifest()
         if manifest.get("dim", self.dim) != self.dim:
-            raise CorruptionError(
-                f"store dim {manifest['dim']} != requested dim {self.dim}"
-            )
+            raise CorruptionError(f"store dim {manifest['dim']} != requested dim {self.dim}")
         self._segments = list(manifest.get("segments", []))
         self._seq = int(manifest.get("seq", 0))
 

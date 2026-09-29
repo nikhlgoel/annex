@@ -79,7 +79,11 @@ class QueryPlanner:
     ) -> PlannedQuery:
         if not has_vector and has_text:
             return PlannedQuery(
-                Strategy.LEXICAL_ONLY, k, 0, k, not filt.is_trivial,
+                Strategy.LEXICAL_ONLY,
+                k,
+                0,
+                k,
+                not filt.is_trivial,
                 {"reason": "no query vector supplied", "live": live},
             )
 
@@ -110,22 +114,38 @@ class QueryPlanner:
         }
         if has_text:
             return PlannedQuery(
-                Strategy.HYBRID, k, ef_eff, fetch_k, not filt.is_trivial,
-                {**explain, "reason": "vector + text query -> RRF hybrid",
-                 "vector_stage": "exact_scan" if exact else "ann_graph"},
+                Strategy.HYBRID,
+                k,
+                ef_eff,
+                fetch_k,
+                not filt.is_trivial,
+                {
+                    **explain,
+                    "reason": "vector + text query -> RRF hybrid",
+                    "vector_stage": "exact_scan" if exact else "ann_graph",
+                },
             )
         if exact:
             reason = (
-                "flat index" if index_kind == "flat"
+                "flat index"
+                if index_kind == "flat"
                 else "collection below small-collection threshold"
                 if live <= self.small_collection_threshold
                 else "selective filter makes a pre-filtered scan cheaper"
             )
             return PlannedQuery(
-                Strategy.EXACT_SCAN, k, 0, fetch_k, not filt.is_trivial,
+                Strategy.EXACT_SCAN,
+                k,
+                0,
+                fetch_k,
+                not filt.is_trivial,
                 {**explain, "reason": reason},
             )
         return PlannedQuery(
-            Strategy.ANN_GRAPH, k, ef_eff, fetch_k, not filt.is_trivial,
+            Strategy.ANN_GRAPH,
+            k,
+            ef_eff,
+            fetch_k,
+            not filt.is_trivial,
             {**explain, "reason": "graph traversal cheaper than a scan"},
         )

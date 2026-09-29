@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annex — a vector search engine built from the byte layout up</title>
+<meta name="description" content="Annex is an embedded, transactional, vector-native search engine written from scratch: HNSW, product quantisation, LSM storage with crash recovery, MVCC snapshots, BM25 hybrid search, a cost-based query planner and Raft replication.">
+<meta property="og:title" content="Annex — vector search engine">
+<meta property="og:description" content="HNSW, product quantisation, WAL + crash recovery, MVCC snapshots, BM25 hybrid search, a cost-based query planner and Raft replication — implemented from scratch and measured.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top"><span class="mark">ANN</span>Annex</a>
+    <a class="link" href="#how">How it works</a>
+    <a class="link" href="#demo">Demo</a>
+    <a class="link" href="#numbers">Benchmarks</a>
+    <a class="link" href="#phases">Roadmap</a>
+    <span class="nav-spacer"></span>
+    <a class="ghost" href="https://github.com/nikhlgoel/pythonPJ">GitHub ↗</a>
+  </div>
+</nav>
+
+<main id="main">
+<div class="wrap" id="top">
+
+  <header class="hero">
+    <div class="col">
+      <h1>A vector search engine, built from the byte layout up.</h1>
+      <p class="lede">
+        Annex is an embedded, transactional, vector-native search engine written from
+        scratch. No FAISS, no hnswlib, no SQLite. <strong>NumPy is the only runtime
+        dependency</strong>, with an optional Rust kernel for the hot loop. Every layer a
+        production vector database needs is implemented here — and measured against exact
+        ground truth.
+      </p>
+      <div class="chips">
+        <span class="chip hot">Phase 6 of 8 · in progress</span>
+        <span class="chip good">249 python + 15 rust tests</span>
+        <span class="chip good">90% coverage</span>
+        <span class="chip">Python · Rust · zero-build site</span>
+        <span class="chip">Apache-2.0</span>
+      </div>
+      <div class="cta-row">
+        <a class="cta primary" href="#demo">Try the live demo ↓</a>
+        <a class="cta secondary" href="https://github.com/nikhlgoel/pythonPJ">Read the source</a>
+        <a class="cta secondary" href="https://github.com/nikhlgoel/pythonPJ/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      </div>
+    </div>
+
+<pre class="term"><span class="c"># install and index in four lines</span>
+pip install <span class="s">-e</span> <span class="s">"."</span>
+
+<span class="k">import</span> annex, numpy <span class="k">as</span> np
+db = annex.Database(<span class="s">"./data"</span>)
+papers = db.create_collection(<span class="s">"papers"</span>, dim=<span class="s">384</span>, metric=<span class="s">"cosine"</span>, index=<span class="s">"hnsw"</span>)
+papers.upsert(<span class="s">"2306.01234"</span>, embedding, {<span class="s">"year"</span>: <span class="s">2023</span>}, text=<span class="s">"learned index partitions"</span>)
+
+<span class="c"># dense + lexical, fused by reciprocal rank fusion, filtered on metadata</span>
+result = papers.search(query_vec, text=<span class="s">"nearest neighbour"</span>, k=<span class="s">10</span>,
+                       filter={<span class="s">"year"</span>: {<span class="s">"$gte"</span>: <span class="s">2020</span>}})
+print(result.plan)  <span class="c"># EXPLAIN: which strategy was chosen, and why</span></pre>
+  </header>
+
+  <!-- ================================================================ WHY -->
+  <section id="why">
+    <div class="col">
+      <p class="eyebrow">The problem</p>
+      <h2>Vector databases are shipped as black boxes</h2>
+      <p>
+        You call <code>add()</code> and <code>query()</code>, results come back, and you have
+        no way to answer the questions that decide whether a retrieval system actually works:
+        why were those neighbours chosen, what was skipped, how much recall did the filter
+        cost, and what would this query have returned before last week's re-index?
+      </p>
+      <p>
+        Annex inverts that. Every mechanism is explicit and inspectable, and the two things
+        black boxes hide hardest are first-class API: <strong>the query plan comes back with
+        every result</strong>, and <strong>a snapshot is a value you can hold</strong>.
+      </p>
+    </div>
+
+    <div class="grid3">
+      <div class="cell">
+        <span class="tag">Inspectable</span>
+        <h3>EXPLAIN for vector search</h3>
+        <p>Every result carries the strategy, the estimated selectivity, both cost estimates and a sentence of English explaining the choice.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Correct</span>
+        <h3>Crash-safe by construction</h3>
+        <p>CRC32-framed write-ahead log, atomic segment installs, torn-tail truncation. The recovery path has tests that append garbage to a live log.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Concurrent</span>
+        <h3>Snapshots, not locks</h3>
+        <p>MVCC versions mean readers never block writers, and an old snapshot keeps returning the old vector until vacuum reclaims it.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Hybrid</span>
+        <h3>Dense and lexical together</h3>
+        <p>An incremental BM25 index shares the engine's key space, and results fuse by rank — no score calibration to tune or break.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Replicated</span>
+        <h3>Raft that you can unit test</h3>
+        <p>The consensus core has no threads and no clock, so a five-node partition is a deterministic test — then it runs over a real HTTP transport.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Fast where it counts</span>
+        <h3>A Rust kernel, only where it wins</h3>
+        <p>Measured, not assumed: BLAS keeps the dense scan, Rust takes the small gather and top-k. +37% queries/second at identical recall.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ HOW -->
+  <section id="how">
+    <div class="col">
+      <p class="eyebrow">How it works</p>
+      <h2>Six layers, one address space</h2>
+      <p>
+        The decision that holds the engine together is small: <strong>every document version
+        gets a dense integer key</strong>. The graph, the inverted index, the MVCC version
+        table and the storage engine all address that same integer, so nothing on the hot
+        path hashes strings, and a filter predicate is cheap enough to evaluate
+        <em>inside</em> the graph traversal instead of after it.
+      </p>
+    </div>
+
+    <figure style="margin:26px 0 0;border:1px solid var(--rule);background:var(--surface);padding:16px;overflow-x:auto;">
+      <svg viewBox="0 0 900 300" role="img" aria-label="Layer diagram: client calls reach a collection, whose planner dispatches to an exact scan, an HNSW graph or a BM25 index, fused by reciprocal rank fusion; writes pass through MVCC into the LSM store of write-ahead log, memtable, segments and compaction.">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="var(--rule-hard)"></path>
+          </marker>
+        </defs>
+        <g font-family="IBM Plex Mono, monospace" font-size="12.5">
+          <rect x="20" y="14" width="190" height="36" rx="2" fill="none" stroke="var(--rule-hard)"></rect>
+          <text x="115" y="37" fill="var(--ink)" text-anchor="middle">python · http · cli</text>
+          <path d="M115 50 L115 72" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+
+          <rect x="20" y="76" width="860" height="140" rx="2" fill="var(--accent-soft)" stroke="var(--accent)"></rect>
+          <text x="34" y="96" fill="var(--accent)" font-size="11" letter-spacing="1.4">COLLECTION</text>
+
+          <rect x="34" y="106" width="186" height="42" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="127" y="126" fill="var(--ink)" text-anchor="middle">query planner</text>
+          <text x="127" y="141" fill="var(--muted)" font-size="10.5" text-anchor="middle">cost model · EXPLAIN</text>
+
+          <rect x="248" y="106" width="180" height="42" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="338" y="126" fill="var(--ink)" text-anchor="middle">exact scan</text>
+          <text x="338" y="141" fill="var(--muted)" font-size="10.5" text-anchor="middle">vectorised · exact</text>
+
+          <rect x="452" y="106" width="180" height="42" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="542" y="126" fill="var(--ink)" text-anchor="middle">HNSW graph</text>
+          <text x="542" y="141" fill="var(--muted)" font-size="10.5" text-anchor="middle">O(log N) hops</text>
+
+          <rect x="656" y="106" width="210" height="42" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="761" y="126" fill="var(--ink)" text-anchor="middle">BM25 inverted index</text>
+          <text x="761" y="141" fill="var(--muted)" font-size="10.5" text-anchor="middle">lexical · incremental</text>
+
+          <path d="M220 127 L242 127" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+          <path d="M232 127 L232 100 L542 100 L542 102" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+          <path d="M232 127 L232 92 L761 92 L761 102" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+
+          <rect x="248" y="164" width="618" height="36" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="557" y="187" fill="var(--ink)" text-anchor="middle">reciprocal rank fusion — ranks, not scores</text>
+          <path d="M338 148 L338 160" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+          <path d="M542 148 L542 160" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+          <path d="M761 148 L761 160" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+
+          <rect x="34" y="164" width="186" height="36" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="127" y="180" fill="var(--ink)" text-anchor="middle">MVCC versions</text>
+          <text x="127" y="194" fill="var(--muted)" font-size="10.5" text-anchor="middle">born ≤ snapshot &lt; dead</text>
+          <path d="M127 200 L127 234" stroke="var(--rule-hard)" fill="none" marker-end="url(#a)"></path>
+          <text x="140" y="222" fill="var(--muted)" font-size="10.5">durable before acknowledged</text>
+
+          <rect x="20" y="238" width="860" height="52" rx="2" fill="var(--surface)" stroke="var(--rule-hard)"></rect>
+          <text x="34" y="256" fill="var(--muted)" font-size="11" letter-spacing="1.4">LSM STORE</text>
+          <text x="120" y="275" fill="var(--ink)" text-anchor="middle">write-ahead log</text>
+          <text x="228" y="275" fill="var(--rule-hard)" text-anchor="middle">→</text>
+          <text x="330" y="275" fill="var(--ink)" text-anchor="middle">memtable</text>
+          <text x="428" y="275" fill="var(--rule-hard)" text-anchor="middle">→</text>
+          <text x="530" y="275" fill="var(--ink)" text-anchor="middle">segments</text>
+          <text x="628" y="275" fill="var(--rule-hard)" text-anchor="middle">→</text>
+          <text x="740" y="275" fill="var(--ink)" text-anchor="middle">compaction</text>
+        </g>
+      </svg>
+    </figure>
+    <p class="caption">Reads flow left to right through the planner; writes drop straight down into the log. A crash between any two boxes recovers to the last acknowledged write.</p>
+  </section>
+
+  <!-- =============================================================== DEMO -->
+  <section id="demo">
+    <div class="col">
+      <p class="eyebrow">Live demo</p>
+      <h2>Run the retrieval path in your browser</h2>
+      <p>
+        Below is a faithful JavaScript port of the same algorithms — hashing embeddings,
+        HNSW with the Algorithm-4 neighbour heuristic, BM25, reciprocal rank fusion, and the
+        cost-based planner — over a corpus of 40 real papers on the ideas Annex is built
+        from. Nothing is sent anywhere; it all runs on this page.
+      </p>
+      <p>
+        Watch the <strong>query plan panel</strong>: with 40 documents the planner picks an
+        exact scan, because a single vectorised pass beats a graph walk at that size. Tick
+        <em>pad the corpus</em> and it switches to the graph — the same decision the Python
+        engine makes, for the same reason.
+      </p>
+      <p>
+        One honest caveat: the demo embeds text with a deterministic <em>hashing</em>
+        vectoriser, not a trained encoder, because shipping a sentence-transformer to a
+        static page is not reasonable. Lexical matches are therefore stronger than semantic
+        ones here. The retrieval machinery is the real thing; the embeddings are a stand-in.
+      </p>
+    </div>
+
+    <div class="demo">
+      <form class="demo-bar" id="search-form">
+        <input id="q" type="search" placeholder="Ask something about databases or retrieval…" aria-label="Search query" autocomplete="off">
+        <select id="mode" aria-label="Retrieval mode">
+          <option value="hybrid">hybrid (dense + BM25)</option>
+          <option value="dense">dense only</option>
+          <option value="lexical">BM25 only</option>
+        </select>
+        <select id="filter" aria-label="Metadata filter">
+          <option value="none">no filter</option>
+          <option value="ann">topic = ann</option>
+          <option value="storage">topic = storage</option>
+          <option value="consensus">topic = consensus</option>
+          <option value="modern">year ≥ 2014</option>
+        </select>
+        <select id="ef" aria-label="Beam width">
+          <option value="16">ef = 16</option>
+          <option value="64" selected>ef = 64</option>
+          <option value="256">ef = 256</option>
+        </select>
+        <button class="go" type="submit">Search</button>
+      </form>
+      <div class="demo-body">
+        <div class="results" id="results"></div>
+        <aside class="plan" id="plan"></aside>
+      </div>
+    </div>
+
+    <p class="demo-note">
+      <label><input type="checkbox" id="pad"> pad the corpus with 2,400 synthetic documents (crosses the planner's threshold)</label>
+      &nbsp;·&nbsp; indexing <span id="corpus-size">40 documents</span>
+      &nbsp;·&nbsp; try:
+      <button class="ghost" data-query="consensus leader election replicated log" type="button">consensus</button>
+      <button class="ghost" data-query="compress vectors into short codes" type="button">quantisation</button>
+      <button class="ghost" data-query="log structured storage and compaction" type="button">durability</button>
+      <button class="ghost" data-query="choose the cheapest way to answer a query" type="button">planning</button>
+    </p>
+  </section>
+
+  <!-- ============================================================ NUMBERS -->
+  <section id="numbers">
+    <div class="col">
+      <p class="eyebrow">Measured</p>
+      <h2>Recall against exact ground truth, not vibes</h2>
+      <p>
+        20,000 clustered 128-dimensional vectors, 200 queries, <em>k</em> = 10,
+        single-threaded, recall scored against exact brute force on the same data.
+        Reproduce with <code>make bench</code>.
+      </p>
+    </div>
+
+    <div class="strip">
+      <table>
+        <thead>
+          <tr><th>Configuration</th><th class="num">recall@10</th><th class="num">queries/sec</th><th class="num">p50</th><th class="num">vector memory</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="name">flat (exact)</td><td class="num">1.000</td><td class="num">398</td><td class="num">2.47 ms</td><td class="num">10.2 MB</td></tr>
+          <tr class="hi"><td class="name">hnsw ef=32</td><td class="num">0.977</td><td class="num">1825</td><td class="num">0.50 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=64</td><td class="num">0.987</td><td class="num">1180</td><td class="num">0.82 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=128</td><td class="num">0.994</td><td class="num">636</td><td class="num">1.54 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=256</td><td class="num">0.997</td><td class="num">329</td><td class="num">3.02 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw+pq, reranked</td><td class="num">0.986</td><td class="num">114</td><td class="num">8.69 ms</td><td class="num">10.9 MB</td></tr>
+          <tr><td class="name">hnsw+pq, codes only</td><td class="num">0.636</td><td class="num">108</td><td class="num">8.93 ms</td><td class="num">0.6 MB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">HNSW rows are with the Rust kernel enabled. A same-index A/B against pure NumPy on this corpus: 1568 → 1796 q/s at ef=32 and 437 → 597 q/s at ef=128, with recall identical to three decimal places.</p>
+
+    <div class="col">
+      <h3>The three results worth reading twice</h3>
+      <p>
+        <strong>1. <code>ef</code> is a clean, monotone dial.</strong> 0.977 → 0.997 recall
+        costs 5.5× the latency, and recall saturates long before latency does — which is why
+        <code>ef</code> is a per-query argument, not just a collection setting.
+      </p>
+      <p>
+        <strong>2. The exact scan really does win on small collections.</strong> At n = 4,000
+        a flat scan beats the graph outright, both at perfect recall. That crossover is the
+        entire justification for having a query planner.
+      </p>
+      <p>
+        <strong>3. The Rust kernel wins in the opposite place from where you'd guess.</strong>
+        NumPy's dense scan is a BLAS <code>sgemv</code> and beats scalar Rust by 12×. But for
+        the 16–32 neighbours an HNSW expansion actually touches, Rust is 2× faster because it
+        never allocates the temporary. So the kernel takes gathers under 48 keys and top-k,
+        and leaves the scan to BLAS.
+      </p>
+    </div>
+
+    <div class="strip">
+      <table>
+        <thead><tr><th>Operation</th><th class="num">NumPy</th><th class="num">Rust</th><th class="num">speedup</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td class="name">gather 16 rows (an HNSW hop)</td><td class="num">3.7 µs</td><td class="num">2.2 µs</td><td class="num">1.68×</td></tr>
+          <tr><td class="name">gather 256 rows</td><td class="num">13.3 µs</td><td class="num">19.4 µs</td><td class="num">0.69×</td></tr>
+          <tr><td class="name">scan 50,000 rows</td><td class="num">311 µs</td><td class="num">3881 µs</td><td class="num">0.08×</td></tr>
+          <tr class="hi"><td class="name">top-10 of 50,000</td><td class="num">96.2 µs</td><td class="num">40.3 µs</td><td class="num">2.38×</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">Rows Annex actually routes to Rust are highlighted. Reproduce with <code>python benchmarks/backend_compare.py</code>.</p>
+  </section>
+
+  <!-- ============================================================= PHASES -->
+  <section id="phases">
+    <div class="col">
+      <p class="eyebrow">Build plan</p>
+      <h2>Eight phases, ordered by dependency</h2>
+      <p>
+        Nothing above a layer was started before the layer below it had tests. A phase closes
+        when its behaviour is covered by executable tests — a correctness claim that is a
+        comment rather than an assertion does not count as done.
+      </p>
+    </div>
+
+    <div style="margin-top:22px">
+      <div class="phase done"><span class="no">P0</span><span class="what"><b>Design &amp; scope</b><span>Layers, guarantees, honest non-goals, and the load-bearing invariant.</span></span><span class="state done">Complete</span></div>
+      <div class="phase done"><span class="no">P1</span><span class="what"><b>Storage core</b><span>WAL with CRC32 framing, immutable segments, LSM store, crash recovery.</span></span><span class="state done">Complete</span></div>
+      <div class="phase done"><span class="no">P2</span><span class="what"><b>Vector indexes</b><span>HNSW, product quantisation, and the vector-space abstraction between them.</span></span><span class="state done">Complete</span></div>
+      <div class="phase done"><span class="no">P3</span><span class="what"><b>Query &amp; concurrency</b><span>MVCC, transactions, filter DSL, BM25, rank fusion, cost-based planner.</span></span><span class="state done">Complete</span></div>
+      <div class="phase done"><span class="no">P4</span><span class="what"><b>Surfaces &amp; measurement</b><span>HTTP API, CLI, Docker, CI, and the recall/latency benchmark harness.</span></span><span class="state done">Complete</span></div>
+      <div class="phase done"><span class="no">P5</span><span class="what"><b>Distribution</b><span>Raft, log compaction with InstallSnapshot, membership changes, HTTP transport.</span></span><span class="state done">Complete</span></div>
+      <div class="phase now"><span class="no">P6</span><span class="what"><b>Performance</b><span>Rust gather and top-k kernels shipped; native graph construction and mmap segments still open.</span></span><span class="state now">In progress</span></div>
+      <div class="phase"><span class="no">P7</span><span class="what"><b>Productisation</b><span>Multi-tenancy, ingestion pipelines, and a reproducible retrieval-evaluation surface built on snapshots.</span></span><span class="state next">Future</span></div>
+    </div>
+
+    <div class="col">
+      <h3>What is not claimed</h3>
+      <p>
+        Index <em>construction</em> is still the weak spot: 119 seconds for 20,000 inserts,
+        because the neighbour-selection heuristic runs per insert in Python. The Rust kernel
+        accelerated queries, not builds — moving construction across the FFI boundary is
+        tracked as open work, not quietly omitted. Raft has no pre-vote, no leadership
+        transfer and no read-index leases. There is one writer per collection.
+      </p>
+    </div>
+  </section>
+
+  <!-- ============================================================== START -->
+  <section id="start" style="border-bottom:none">
+    <div class="col">
+      <p class="eyebrow">Get started</p>
+      <h2>Everything on this page is reproducible</h2>
+    </div>
+<pre class="term">git clone https://github.com/nikhlgoel/pythonPJ &amp;&amp; cd pythonPJ
+make install          <span class="c"># venv + editable install with all extras</span>
+make test             <span class="c"># 249 tests, ~85 seconds</span>
+make bench            <span class="c"># the recall / latency table above</span>
+make kernel           <span class="c"># build the Rust extension, then re-run make bench</span>
+
+python examples/rag_pipeline.py        <span class="c"># hybrid retrieval end to end</span>
+python examples/http_cluster.py --id n1 --port 9101   <span class="c"># one real cluster node</span></pre>
+  </section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    Annex · embedded vector search engine · Apache-2.0 ·
+    <a href="https://github.com/nikhlgoel/pythonPJ">source</a> ·
+    <a href="https://github.com/nikhlgoel/pythonPJ/blob/main/docs/ARCHITECTURE.md">architecture</a> ·
+    <a href="https://github.com/nikhlgoel/pythonPJ/blob/main/docs/ALGORITHMS.md">algorithms</a> ·
+    <a href="https://github.com/nikhlgoel/pythonPJ/blob/main/docs/BENCHMARKS.md">benchmarks</a> ·
+    <a href="https://github.com/nikhlgoel/pythonPJ/blob/main/CONTRIBUTING.md">contributing</a><br>
+    Benchmarks measured on one container vCPU, Python 3.11, NumPy 2.4 — treat them as relative comparisons between strategies, not as competition with a SIMD C++ engine.
+  </div>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

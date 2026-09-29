@@ -1,0 +1,10 @@
+# Every change gets a review from the maintainer by default.
+*                       @nikhlgoel
+
+# Layers where a mistake is silent and expensive get called out explicitly,
+# so the reviewer knows to look for durability and consensus invariants.
+/src/annex/storage/     @nikhlgoel
+/src/annex/cluster/     @nikhlgoel
+/src/annex/mvcc.py      @nikhlgoel
+/kernel/                @nikhlgoel
+/.github/workflows/     @nikhlgoel
