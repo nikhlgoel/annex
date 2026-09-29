@@ -36,6 +36,8 @@ from .config import CollectionConfig, StorageConfig
 from .errors import ConflictError, NotFoundError, SchemaError, TransactionError
 from .index import build_index
 from .index.space import PQSpace
+from .kernel import info as kernel_info
+from .kernel import select as kernel_select
 from .mvcc import INF, Snapshot, SnapshotRegistry, Version
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
@@ -195,9 +197,7 @@ class Collection:
         with self._lock:
             return self._apply_upsert(doc_id, vector, metadata or {}, text)
 
-    def _apply_upsert(
-        self, doc_id: DocId, vector, metadata: Metadata, text: str | None
-    ) -> Seq:
+    def _apply_upsert(self, doc_id: DocId, vector, metadata: Metadata, text: str | None) -> Seq:
         if not isinstance(doc_id, str) or not doc_id:
             raise SchemaError("document id must be a non-empty string")
         vec = self._prepare(vector)
@@ -316,18 +316,14 @@ class Collection:
         return allow
 
     def _live_keys(self, snap: Seq, allow) -> np.ndarray:
-        return np.fromiter(
-            (k for k in self._versions if allow(k)), dtype=np.int64
-        )
+        return np.fromiter((k for k in self._versions if allow(k)), dtype=np.int64)
 
     def _exact_search(self, query: np.ndarray, k: int, keys: np.ndarray) -> list[tuple[int, float]]:
         if keys.size == 0:
             return []
         dists = self._index.space.exact_distances(query, keys)
-        kk = min(k, keys.size)
-        part = np.argpartition(dists, kk - 1)[:kk]
-        order = part[np.argsort(dists[part], kind="stable")]
-        return [(int(keys[i]), float(dists[i])) for i in order]
+        order, values = kernel_select(dists, k)
+        return [(int(keys[i]), float(v)) for i, v in zip(order, values, strict=True)]
 
     def search(
         self,
@@ -466,7 +462,9 @@ class Collection:
             bm25 = BM25Index(Tokenizer()) if self.config.enable_text_index else None
             for old_key, new_key in remap.items():
                 ver = self._versions[old_key]
-                versions[new_key] = Version(new_key, ver.doc_id, ver.born, INF, ver.metadata, ver.text)
+                versions[new_key] = Version(
+                    new_key, ver.doc_id, ver.born, INF, ver.metadata, ver.text
+                )
                 if bm25 is not None and ver.text:
                     bm25.add(new_key, ver.text)
             self._index = new_index
@@ -496,6 +494,7 @@ class Collection:
             "index": self._index.stats(),
             "storage": self._store.stats(),
             "text": self._bm25.stats() if self._bm25 else None,
+            "kernel": kernel_info(),
         }
 
     def __repr__(self) -> str:  # pragma: no cover
@@ -515,9 +514,7 @@ class Database:
         return self.path / name
 
     def list_collections(self) -> list[str]:
-        return sorted(
-            p.name for p in self.path.iterdir() if (p / CONFIG_FILE).exists()
-        )
+        return sorted(p.name for p in self.path.iterdir() if (p / CONFIG_FILE).exists())
 
     def create_collection(
         self,

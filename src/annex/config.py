@@ -76,10 +76,10 @@ class StorageConfig:
     """Durability and compaction knobs of the LSM storage engine."""
 
     memtable_max_records: int = 10_000
-    wal_sync: bool = False           # fsync on every append (slow, safest)
+    wal_sync: bool = False  # fsync on every append (slow, safest)
     wal_segment_bytes: int = 64 << 20
-    compaction_trigger: int = 4      # number of L0 segments before merge
-    checkpoint_every: int = 50_000   # mutations between manifest checkpoints
+    compaction_trigger: int = 4  # number of L0 segments before merge
+    checkpoint_every: int = 50_000  # mutations between manifest checkpoints
 
     def __post_init__(self) -> None:
         if self.memtable_max_records < 1:

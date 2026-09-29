@@ -21,7 +21,7 @@ def test_tokenizer_is_deterministic():
 
 
 def test_stemmer_conflates_forms():
-    assert stem("running") == stem("runner")[:len(stem("running"))] or stem("running") == "runn"
+    assert stem("running") == stem("runner")[: len(stem("running"))] or stem("running") == "runn"
     assert stem("studies") == "study"
     assert stem("cat") == "cat"
 

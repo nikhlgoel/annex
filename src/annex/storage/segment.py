@@ -76,11 +76,11 @@ class SegmentWriter:
     def finish(self) -> Path:
         """Atomically materialise the segment; returns its final path."""
         block = (
-            np.stack(self._vectors)
-            if self._vectors
-            else np.empty((0, self.dim), dtype=np.float32)
+            np.stack(self._vectors) if self._vectors else np.empty((0, self.dim), dtype=np.float32)
         )
-        body = b"\n".join(json.dumps(e, separators=(",", ":")).encode("utf-8") for e in self._entries)
+        body = b"\n".join(
+            json.dumps(e, separators=(",", ":")).encode("utf-8") for e in self._entries
+        )
         header = {
             "version": 1,
             "dim": self.dim,
@@ -123,9 +123,7 @@ class Segment:
         self.vectors = np.frombuffer(blob, dtype=np.float32).reshape(n, dim).copy()
         off += nbytes
         tail = raw[off:]
-        self.entries = [
-            SegmentEntry(**json.loads(line)) for line in tail.split(b"\n") if line
-        ]
+        self.entries = [SegmentEntry(**json.loads(line)) for line in tail.split(b"\n") if line]
 
     @property
     def max_seq(self) -> int:

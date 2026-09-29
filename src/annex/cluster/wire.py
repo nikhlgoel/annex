@@ -50,9 +50,11 @@ def encode_message(msg: Message) -> dict[str, Any]:
     kind = type(payload).__name__
     if kind not in _TYPES:
         raise ClusterError(f"cannot encode payload of type {kind}")
-    body = dict(payload.__dict__) if hasattr(payload, "__dict__") else {
-        f: getattr(payload, f) for f in payload.__slots__
-    }
+    body = (
+        dict(payload.__dict__)
+        if hasattr(payload, "__dict__")
+        else {f: getattr(payload, f) for f in payload.__slots__}
+    )
     if isinstance(payload, AppendEntries):
         body["entries"] = [encode_entry(e) for e in payload.entries]
     if isinstance(payload, InstallSnapshot):

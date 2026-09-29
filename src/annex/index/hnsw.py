@@ -170,9 +170,7 @@ class HNSWIndex(VectorIndex):
         self._distance_calls += 1
         return self.space.distance_between(a, b)
 
-    def _greedy_descend(
-        self, ctx, ep: int, ep_dist: float, level: int
-    ) -> tuple[int, float]:
+    def _greedy_descend(self, ctx, ep: int, ep_dist: float, level: int) -> tuple[int, float]:
         """Single-entry greedy walk used on the upper (sparse) layers."""
         layer = self._links[level]
         improved = True

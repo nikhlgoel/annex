@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "annex-kernel"
+description = "Optional native distance kernels for the Annex vector search engine"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "License :: OSI Approved :: Apache Software License",
+]
+dynamic = ["version"]
+
+[tool.maturin]
+module-name = "annex_kernel"
+features = ["pyo3/extension-module"]
+strip = true

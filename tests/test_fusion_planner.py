@@ -44,8 +44,14 @@ def test_weighted_fusion_normalises_scales():
 
 def plan(**kw):
     defaults = {
-        "k": 10, "live": 100_000, "filt": compile_filter(None), "has_vector": True,
-        "has_text": False, "ef": None, "default_ef": 64, "index_kind": "hnsw",
+        "k": 10,
+        "live": 100_000,
+        "filt": compile_filter(None),
+        "has_vector": True,
+        "has_text": False,
+        "ef": None,
+        "default_ef": 64,
+        "index_kind": "hnsw",
     }
     return QueryPlanner().plan(**{**defaults, **kw})
 

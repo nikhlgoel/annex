@@ -314,10 +314,10 @@
       </p>
       <div class="statusline">
         <span class="chip live"><span class="dot"></span>Phase 6 of 8 &middot; in progress</span>
-        <span class="chip">211 tests passing</span>
+        <span class="chip">249 python + 15 rust tests</span>
         <span class="chip">90% coverage</span>
         <span class="chip">mypy + ruff clean</span>
-        <span class="chip">5,362 lines of engine</span>
+        <span class="chip">Python + Rust</span>
       </div>
     </div>
   </div>
@@ -581,13 +581,22 @@
             <span class="phase-title">Performance</span>
             <span class="phase-state s-now">In progress</span>
           </div>
+          <p>
+            <b>Shipped:</b> a Rust kernel (<code>annex-kernel</code>, PyO3) for allocation-free
+            gathers and bounded top-k selection. The measurement came before the port and
+            contradicted the plan: NumPy's dense scan is a BLAS <code>sgemv</code> and beats
+            scalar Rust by 12&times;, while the 16&ndash;32-neighbour gather an HNSW expansion
+            actually performs is 2&times; faster in Rust. So the kernel took two operations and
+            left the scan alone &mdash; <b>+15% queries/second at ef=32, +37% at ef=128, recall
+            unchanged</b>.
+          </p>
           <ul>
-            <li>Native (Rust/Cython + SIMD) kernels for the layer-0 beam search and graph construction &mdash; the structure stays, only the inner loop moves</li>
+            <li><b>Remaining</b> &mdash; native graph <em>construction</em>: 119 s for 20,000 inserts, bound by the Python neighbour heuristic rather than by arithmetic, so the kernel did not touch it</li>
             <li><code>mmap</code>-backed segments, so startup is O(1) and a collection can exceed RAM</li>
             <li>Filter-aware graph entry points from per-field posting lists</li>
             <li>Histogram statistics to replace the planner's fixed selectivity prior</li>
           </ul>
-          <div class="phase-meta">target: 20&ndash;50&times; on query latency &middot; build time is the bigger gap today</div>
+          <div class="phase-meta">kernel: 15 rust tests, 38 cross-backend python tests &middot; tracked as issues #1, #2, #3, #6</div>
         </div>
       </div>
 
@@ -636,20 +645,20 @@
           </tr>
         </thead>
         <tbody>
-          <tr><td class="name">flat (exact)</td><td class="num">1.000</td><td class="num">403</td><td class="num">2.37 ms</td><td class="num">2.70 ms</td><td class="num">10.2 MB</td></tr>
-          <tr class="highlight"><td class="name">hnsw ef=32</td><td class="num">0.977</td><td class="num">1308</td><td class="num">0.77 ms</td><td class="num">1.02 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=64</td><td class="num">0.987</td><td class="num">979</td><td class="num">1.00 ms</td><td class="num">1.24 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=128</td><td class="num">0.994</td><td class="num">499</td><td class="num">1.90 ms</td><td class="num">2.54 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=256</td><td class="num">0.997</td><td class="num">274</td><td class="num">3.64 ms</td><td class="num">4.07 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw+pq, reranked</td><td class="num">0.986</td><td class="num">131</td><td class="num">7.54 ms</td><td class="num">8.49 ms</td><td class="num">10.9 MB</td></tr>
-          <tr><td class="name">hnsw+pq, codes only</td><td class="num">0.636</td><td class="num">114</td><td class="num">8.64 ms</td><td class="num">10.44 ms</td><td class="num">0.6 MB</td></tr>
+          <tr><td class="name">flat (exact)</td><td class="num">1.000</td><td class="num">398</td><td class="num">2.47 ms</td><td class="num">2.70 ms</td><td class="num">10.2 MB</td></tr>
+          <tr class="highlight"><td class="name">hnsw ef=32</td><td class="num">0.977</td><td class="num">1825</td><td class="num">0.50 ms</td><td class="num">0.74 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=64</td><td class="num">0.987</td><td class="num">1180</td><td class="num">0.82 ms</td><td class="num">1.06 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=128</td><td class="num">0.994</td><td class="num">636</td><td class="num">1.54 ms</td><td class="num">1.84 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw ef=256</td><td class="num">0.997</td><td class="num">329</td><td class="num">3.02 ms</td><td class="num">3.48 ms</td><td class="num">10.2 MB</td></tr>
+          <tr><td class="name">hnsw+pq, reranked</td><td class="num">0.986</td><td class="num">114</td><td class="num">8.69 ms</td><td class="num">9.68 ms</td><td class="num">10.9 MB</td></tr>
+          <tr><td class="name">hnsw+pq, codes only</td><td class="num">0.636</td><td class="num">108</td><td class="num">8.93 ms</td><td class="num">11.06 ms</td><td class="num">0.6 MB</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="caption">n = 20,000 &middot; dim = 128 &middot; k = 10 &middot; cosine &middot; one thread &middot; Python 3.11 + NumPy &middot; raw output committed at benchmarks/results-n20000-d128.json</p>
+    <p class="caption">n = 20,000 &middot; dim = 128 &middot; k = 10 &middot; cosine &middot; one thread &middot; Python 3.11 + NumPy + the Rust kernel &middot; raw output committed at benchmarks/results-n20000-d128.json</p>
 
     <figure class="svg-frame">
-      <svg viewBox="0 0 760 400" role="img" aria-label="Scatter plot of recall at 10 against queries per second. The exact flat scan sits at recall 1.000 and 403 queries per second. HNSW at ef=256 reaches 0.997 recall at 274 queries per second, ef=128 reaches 0.994 at 499, ef=64 reaches 0.987 at 979, and ef=32 reaches 0.977 at 1308 queries per second.">
+      <svg viewBox="0 0 760 400" role="img" aria-label="Scatter plot of recall at 10 against queries per second. The exact flat scan sits at recall 1.000 and 398 queries per second. HNSW at ef=256 reaches 0.997 recall at 329 queries per second, ef=128 reaches 0.994 at 636, ef=64 reaches 0.987 at 1180, and ef=32 reaches 0.977 at 1825 queries per second.">
         <g font-family="IBM Plex Mono, monospace" font-size="11">
           <!-- axes -->
           <line x1="70" y1="40" x2="70" y2="320" stroke="var(--rule-hard)"></line>
@@ -665,11 +674,12 @@
           <text x="60" y="324" fill="var(--muted)" text-anchor="end">0.970</text>
           <text x="22" y="184" fill="var(--muted)" transform="rotate(-90 22 184)" text-anchor="middle">recall@10</text>
 
-          <!-- x labels : 0 .. 1400 qps -->
+          <!-- x labels : 0 .. 2000 qps -->
           <text x="70"  y="342" fill="var(--muted)" text-anchor="middle">0</text>
-          <text x="291" y="342" fill="var(--muted)" text-anchor="middle">500</text>
-          <text x="513" y="342" fill="var(--muted)" text-anchor="middle">1000</text>
-          <text x="690" y="342" fill="var(--muted)" text-anchor="middle">1400</text>
+          <text x="225" y="342" fill="var(--muted)" text-anchor="middle">500</text>
+          <text x="380" y="342" fill="var(--muted)" text-anchor="middle">1000</text>
+          <text x="535" y="342" fill="var(--muted)" text-anchor="middle">1500</text>
+          <text x="690" y="342" fill="var(--muted)" text-anchor="middle">2000</text>
           <text x="385" y="366" fill="var(--muted)" text-anchor="middle">queries per second (single thread, higher is better)</text>
 
           <!-- pareto line through the four hnsw points -->
@@ -691,9 +701,9 @@
           <text x="262" y="45" fill="var(--amber)">flat (exact) flat &mdash; exact, 403 q/smdash; 403 q/s</text>
 
           <!-- annotation -->
-          <text x="360" y="300" fill="var(--muted)">3.2&times; the throughput of an exact scan</text>
-          <text x="360" y="315" fill="var(--muted)">at 97.7% of its recall</text>
-          <path d="M 520 296 L 610 262" stroke="var(--rule-hard)" fill="none"></path>
+          <text x="330" y="300" fill="var(--muted)">4.6&times; the throughput of an exact scan</text>
+          <text x="330" y="315" fill="var(--muted)">at 97.7% of its recall</text>
+          <path d="M 640 296 L 850 262" stroke="var(--rule-hard)" fill="none"></path>
         </g>
       </svg>
     </figure>
@@ -703,7 +713,7 @@
       <h3>Three results worth reading twice</h3>
       <p>
         <strong>1. <code>ef</code> is a clean, monotone dial.</strong> Going from 0.977 to
-        0.997 recall costs 4.8&times; the latency, and recall saturates long before latency
+        0.997 recall costs 5.5&times; the latency, and recall saturates long before latency
         does. That is why <code>ef</code> is exposed per query, not just per collection: a
         "find me anything relevant" query and a "this had better be exhaustive" query should
         not pay the same price.
@@ -711,7 +721,7 @@
       <p>
         <strong>2. The exact scan really does win on small collections.</strong> At n = 4,000
         the flat scan runs at 2,751 q/s against the graph's 2,025 &mdash; both at perfect
-        recall. A single BLAS-backed pass beats a Python graph walk until the corpus is big
+        recall. At n = 20,000 the graph is 4.6&times; faster than the scan. A single BLAS-backed pass beats a Python graph walk until the corpus is big
         enough to amortise the traversal. This is the entire justification for the query
         planner, and it is why <code>small_collection_threshold</code> defaults to 2,000
         rather than to zero.
@@ -758,13 +768,13 @@
     </div>
 
     <div class="figures">
-      <div class="fig"><div class="fig-v">211</div><div class="fig-k">tests passing</div></div>
+      <div class="fig"><div class="fig-v">249</div><div class="fig-k">python tests</div></div>
       <div class="fig"><div class="fig-v">90<span>%</span></div><div class="fig-k">line coverage</div></div>
       <div class="fig"><div class="fig-v">0</div><div class="fig-k">mypy errors</div></div>
       <div class="fig"><div class="fig-v">0</div><div class="fig-k">ruff violations</div></div>
       <div class="fig"><div class="fig-v">5,362</div><div class="fig-k">lines of engine</div></div>
       <div class="fig"><div class="fig-v">1,962</div><div class="fig-k">lines of tests</div></div>
-      <div class="fig"><div class="fig-v">1</div><div class="fig-k">runtime dependency</div></div>
+      <div class="fig"><div class="fig-v">15</div><div class="fig-k">rust tests</div></div>
       <div class="fig"><div class="fig-v">43</div><div class="fig-k">modules, 6 layers</div></div>
     </div>
     <p class="caption">Coverage is enforced at 80% in CI and currently sits at 90%. mypy runs in strict-enough mode that <code>Any</code> cannot be used to silence a real type error, and it is a hard CI gate, not advisory.</p>

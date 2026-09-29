@@ -13,6 +13,7 @@ import numpy as np
 
 from ..config import PQConfig
 from ..errors import IndexError_
+from ..kernel import gather as kernel_gather
 from ..types import Metric
 from ..util.math import distance_matrix, distance_pair
 from .pq import ProductQuantizer
@@ -101,9 +102,13 @@ class ExactSpace(VectorSpace):
         return self._data[key]
 
     def distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
-        if len(keys) == 0:
-            return np.empty(0, dtype=np.float32)
-        return distance_matrix(query, self._data[keys], self.metric)
+        """Distances to a scattered set of rows.
+
+        Routed through :mod:`annex.kernel`, which uses the native gather for the
+        small neighbour sets an HNSW expansion produces and NumPy (BLAS) for the
+        large ones.  Results are identical either way.
+        """
+        return kernel_gather(self._data, keys, query, self.metric)
 
     def distance_between(self, a: int, b: int) -> float:
         return distance_pair(self._data[a], self._data[b], self.metric)

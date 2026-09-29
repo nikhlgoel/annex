@@ -33,45 +33,80 @@ annex bench --n 20000 --dim 128
 ## Measured results
 
 `n=20,000`, `dim=128`, 200 queries, `k=10`, clustered data, single thread,
-Python 3.11 + NumPy on one container vCPU. Raw output:
-[`benchmarks/results-n20000-d128.txt`](../benchmarks/results-n20000-d128.txt),
+Python 3.11 + NumPy on one container vCPU, **with the native kernel enabled**.
+Raw output: [`benchmarks/results-n20000-d128.txt`](../benchmarks/results-n20000-d128.txt),
 machine-readable JSON alongside it.
 
 | Configuration | recall@10 | QPS | p50 | p95 | vector memory |
 |---|---:|---:|---:|---:|---:|
-| `flat (exact)` | **1.000** | 403 | 2.37 ms | 2.70 ms | 10.2 MB |
-| `hnsw ef=32` | 0.977 | **1308** | 0.77 ms | 1.02 ms | 10.2 MB |
-| `hnsw ef=64` | 0.987 | 979 | 1.00 ms | 1.24 ms | 10.2 MB |
-| `hnsw ef=128` | 0.994 | 499 | 1.90 ms | 2.54 ms | 10.2 MB |
-| `hnsw ef=256` | 0.997 | 274 | 3.64 ms | 4.07 ms | 10.2 MB |
-| `hnsw+pq ef=128` (rerank on originals) | 0.986 | 131 | 7.54 ms | 8.49 ms | 10.9 MB |
-| `hnsw+pq ef=128` (codes only) | 0.636 | 114 | 8.64 ms | 10.44 ms | **0.6 MB** |
+| `flat (exact)` | **1.000** | 398 | 2.47 ms | 2.70 ms | 10.2 MB |
+| `hnsw ef=32` | 0.977 | **1825** | 0.50 ms | 0.74 ms | 10.2 MB |
+| `hnsw ef=64` | 0.987 | 1180 | 0.82 ms | 1.06 ms | 10.2 MB |
+| `hnsw ef=128` | 0.994 | 636 | 1.54 ms | 1.84 ms | 10.2 MB |
+| `hnsw ef=256` | 0.997 | 329 | 3.02 ms | 3.48 ms | 10.2 MB |
+| `hnsw+pq ef=128` (rerank on originals) | 0.986 | 114 | 8.69 ms | 9.68 ms | 10.9 MB |
+| `hnsw+pq ef=128` (codes only) | 0.636 | 108 | 8.93 ms | 11.06 ms | **0.6 MB** |
+
+Index build time for the 20,000-vector graph: **120 s**. That is the number this
+project is least proud of, and it is tracked as
+[issue #1](https://github.com/nikhlgoel/pythonPJ/issues/1) rather than omitted.
 
 ### What these numbers say
 
-1. **`ef` is a clean recall/latency dial.** 0.977 → 0.997 recall costs 4.8× the
+1. **`ef` is a clean recall/latency dial.** 0.977 → 0.997 recall costs 5.5x the
    latency. Recall saturates long before latency does, which is why `ef` is
    exposed per query and not just per collection.
-2. **HNSW at `ef=32` is 3.2× the throughput of an exact scan at 97.7% recall** —
+2. **HNSW at `ef=32` is 4.6x the throughput of an exact scan at 97.7% recall** —
    and the crossover is real: at `n=4,000` the exact scan *wins outright*. That
    crossover is the entire justification for the query planner and for
    `small_collection_threshold = 2000`.
-3. **PQ buys 17× less vector memory (10.2 MB → 0.6 MB) at 0.64 recall on codes
+3. **PQ buys 17x less vector memory (10.2 MB → 0.6 MB) at 0.64 recall on codes
    alone; keeping originals for the rerank stage restores 0.986.** That is the
    honest PQ trade-off: the codes are for *navigation*, and exactness has to come
    from somewhere. The middle ground — codes in RAM, originals on disk, fetched
-   only for the `k × rerank_factor` finalists — is the production shape and is on
+   only for the `k x rerank_factor` finalists — is the production shape and is on
    the [roadmap](ROADMAP.md).
 4. **Sub-space granularity dominates PQ recall.** With `dim=128`, moving from
    8 sub-vectors (16 dims each) to 32 (4 dims each) took recall from 0.61 to
-   0.97 at essentially the same memory. The default is `dim // 4`.
+   0.97 at essentially the same memory. The default is `dim // 4`
+   ([issue #8](https://github.com/nikhlgoel/pythonPJ/issues/8)).
 
-Build times (121 s for 20k HNSW inserts) are the pure-Python tax: construction
-runs the neighbour-selection heuristic in Python for every insert. Query time is
-vectorised and therefore far healthier than build time. Native construction
-kernels are roadmap item #1.
+Query time is vectorised and healthy; build time is the pure-Python tax, since
+construction runs the neighbour-selection heuristic in Python for every insert.
+The native kernel did not change it — see the next section for why.
 
 ## Reproducibility
 
 Every dataset and index is seeded (`--seed`). The same command on the same
 machine produces the same recall to the digit; latency varies with the host.
+
+## Backend comparison
+
+`python benchmarks/backend_compare.py --n 50000 --dim 128` measures the NumPy
+and Rust paths per operation. Committed output:
+[`benchmarks/backend-compare-n50000-d128.txt`](../benchmarks/backend-compare-n50000-d128.txt).
+
+| Operation | NumPy | Rust | Speedup | Routed to |
+|---|---:|---:|---:|---|
+| gather 8 rows | 3.4 µs | 1.6 µs | 2.16× | **Rust** |
+| gather 16 rows | 3.7 µs | 2.2 µs | 1.68× | **Rust** |
+| gather 32 rows | 4.4 µs | 3.4 µs | 1.28× | **Rust** |
+| gather 64 rows | 5.3 µs | 5.8 µs | 0.92× | NumPy |
+| gather 256 rows | 13.3 µs | 19.4 µs | 0.69× | NumPy |
+| scan 50,000 rows | 311 µs | 3,881 µs | 0.08× | NumPy |
+| top-10 of 50,000 | 96.2 µs | 40.3 µs | 2.38× | **Rust** |
+| top-100 of 50,000 | 99.2 µs | 66.4 µs | 1.49× | **Rust** |
+
+The crossover at ~48 keys is why `annex.kernel.NATIVE_GATHER_MAX` exists. The
+reasoning, and why the dense scan was left on BLAS, is
+[ADR-0007](adr/0007-rust-kernel-scope.md).
+
+End to end on the same 20,000 × 128 corpus, recall unchanged to three decimals:
+
+| | NumPy | Rust kernel | Change |
+|---|---:|---:|---:|
+| q/s at `ef=32` | 1,568 | 1,796 | +15% |
+| q/s at `ef=128` | 437 | 597 | +37% |
+
+Index construction is *not* accelerated — it is dominated by the Python
+neighbour-selection heuristic, and moving it means moving the graph itself.

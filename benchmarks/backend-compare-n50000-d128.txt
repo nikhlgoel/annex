@@ -1,0 +1,19 @@
+
+Annex backend comparison - n=50000 dim=128 metric=cosine
+native backend: annex-kernel 0.1.0
+
+operation                                numpy        rust   speedup
+--------------------------------------------------------------------
+gather 8 rows                            3.4us       1.6us     2.16x
+gather 16 rows                           3.7us       2.2us     1.68x
+gather 32 rows                           4.4us       3.4us     1.28x
+gather 64 rows                           5.3us       5.8us     0.92x
+gather 256 rows                         13.3us      19.4us     0.69x
+gather 4096 rows                       351.8us     449.0us     0.78x
+scan all 50000 rows                    311.0us    3881.3us     0.08x
+top-10 of 50000                         96.2us      40.3us     2.38x
+top-100 of 50000                        99.2us      66.4us     1.49x
+
+Reading: the native gather wins for the small neighbour sets an HNSW
+expansion produces and loses to BLAS past ~64 rows, which is exactly
+why annex.kernel routes gathers natively only up to 48 keys.

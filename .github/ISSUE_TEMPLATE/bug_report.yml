@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in the engine behaves incorrectly
+labels: ["type:bug", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. Correctness bugs in a storage or index engine are the
+        most valuable reports we get — please include enough for us to write a
+        failing test.
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Which layer?
+      options:
+        - storage (WAL, segments, LSM, recovery)
+        - index (HNSW, product quantisation, spaces)
+        - query (filters, BM25, fusion, planner)
+        - concurrency (MVCC, snapshots, transactions)
+        - cluster (Raft, transports, state machine)
+        - server / CLI
+        - kernel (Rust extension)
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you observe, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Ideally a Python snippet we can paste into a test.
+      render: python
+      placeholder: |
+        import annex, numpy as np
+        db = annex.Database("/tmp/repro")
+        coll = db.create_collection("c", dim=8)
+        ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: "0.1.0 or a commit sha"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Python, OS, NumPy
+      placeholder: "3.11.9 / Ubuntu 24.04 / numpy 2.1.0"
+    validations:
+      required: true
+  - type: checkboxes
+    id: kernel
+    attributes:
+      label: Native kernel
+      options:
+        - label: "`annex-kernel` is installed (run `python -c 'from annex import kernel; print(kernel.info())'`)"
+  - type: textarea
+    id: plan
+    attributes:
+      label: Query plan, if this is a search result problem
+      description: Paste `result.plan` — it usually explains the behaviour immediately.
+      render: json

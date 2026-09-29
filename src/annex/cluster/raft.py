@@ -354,9 +354,7 @@ class RaftNode:
 
     def _on_append(self, src: NodeId, ae: AppendEntries, now: int) -> list[Message]:
         if ae.term < self.current_term:
-            return [
-                Message(self.id, src, AppendEntriesReply(self.current_term, False, self.id, 0))
-            ]
+            return [Message(self.id, src, AppendEntriesReply(self.current_term, False, self.id, 0))]
         if ae.term > self.current_term or self.role is not Role.FOLLOWER:
             self._become_follower(ae.term, now)
         self.leader_id = ae.leader_id
@@ -412,8 +410,9 @@ class RaftNode:
             self.next_index[reply.follower] = reply.match_index + 1
             self._advance_commit()
             return []
-        self.next_index[reply.follower] = max(1, reply.conflict_index or
-                                              self.next_index.get(reply.follower, 1) - 1)
+        self.next_index[reply.follower] = max(
+            1, reply.conflict_index or self.next_index.get(reply.follower, 1) - 1
+        )
         return self._append_to(reply.follower)
 
     # ------------------------------------------------------------------
@@ -452,9 +451,7 @@ class RaftNode:
         )
         return [Message(self.id, peer, ae)]
 
-    def _on_install_snapshot(
-        self, src: NodeId, snap: InstallSnapshot, now: int
-    ) -> list[Message]:
+    def _on_install_snapshot(self, src: NodeId, snap: InstallSnapshot, now: int) -> list[Message]:
         if snap.term < self.current_term:
             reply = InstallSnapshotReply(self.current_term, self.id, self.snapshot_index)
             return [Message(self.id, src, reply)]

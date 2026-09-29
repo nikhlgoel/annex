@@ -1,0 +1,35 @@
+name: Performance report
+description: A measured regression or a concrete optimisation opportunity
+labels: ["type:performance", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Performance issues need numbers. "It feels slow" cannot be acted on;
+        `make bench` output can.
+  - type: textarea
+    id: measurement
+    attributes:
+      label: Measurement
+      description: Output of `make bench` or `python benchmarks/backend_compare.py`.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: shape
+    attributes:
+      label: Corpus shape
+      placeholder: "n=200000, dim=768, hnsw, ef=128, cosine"
+    validations:
+      required: true
+  - type: textarea
+    id: expectation
+    attributes:
+      label: What did you expect, and why?
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      placeholder: "8 vCPU, 32 GB, no AVX-512"
