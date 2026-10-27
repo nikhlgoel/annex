@@ -71,3 +71,24 @@ def test_more_clauses_means_lower_selectivity():
     one = compile_filter({"venue": "NeurIPS"}).estimated_selectivity()
     two = compile_filter({"venue": "NeurIPS", "year": 2021}).estimated_selectivity()
     assert two < one
+
+
+# -- extracted index hints ---------------------------------------------------
+
+
+def test_ranges_are_extracted_from_conjunctions_only():
+    f = compile_filter(
+        {"a": {"$gte": 3, "$lt": 9}, "b": {"$between": [1, 2]}, "$or": [{"c": {"$lt": 1}}]}
+    )
+    assert f.ranges == {"a": (3, True, 9, False), "b": (1, True, 2, True)}
+    assert compile_filter({"$not": {"a": {"$lt": 1}}}).ranges == {}
+
+
+def test_repeated_bounds_keep_the_tightest():
+    f = compile_filter({"$and": [{"a": {"$gt": 1}}, {"a": {"$gt": 5}}]})
+    assert f.ranges == {"a": (5, False, None, True)}
+
+
+def test_non_numeric_bounds_are_not_indexable():
+    assert compile_filter({"a": {"$gt": "x"}}).ranges == {}
+    assert compile_filter({"a": {"$between": ["a", "z"]}}).ranges == {}

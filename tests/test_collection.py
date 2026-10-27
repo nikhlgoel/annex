@@ -473,3 +473,67 @@ def test_a_short_acorn_answer_falls_back_to_the_exact_result(numbered, vectors):
     assert res.plan["filter_mode"] == "acorn"
     assert sorted(h.id for h in res.hits) == sorted(f"d{i}" for i in range(8))
     assert "fallback" in res.plan
+
+
+# -- range index ---------------------------------------------------------------
+
+
+@pytest.fixture
+def ranged(db, vectors):
+    coll = db.create_collection("ranged", dim=32)
+    meta = [{"n": i} for i in range(300)]
+    meta[10] = {"n": True}  # bool compares as a number in the predicate
+    meta[11] = {"n": "text"}
+    meta[12] = {"other": 1}  # missing field
+    meta[13] = {"n": float("nan")}
+    meta[14] = {"n": 2.5}
+    for i, v in enumerate(vectors[:300]):
+        coll.upsert(f"d{i}", v, meta[i])
+    return coll, meta
+
+
+def _py(meta, pred):
+    out = []
+    for i, m in enumerate(meta):
+        try:
+            if "n" in m and pred(m["n"]):
+                out.append(f"d{i}")
+        except TypeError:
+            pass
+    return sorted(out)
+
+
+@pytest.mark.parametrize(
+    ("flt", "pred"),
+    [
+        ({"n": {"$lt": 20}}, lambda v: v < 20),
+        ({"n": {"$lte": 20}}, lambda v: v <= 20),
+        ({"n": {"$gt": 280}}, lambda v: v > 280),
+        ({"n": {"$gte": 3, "$lt": 9}}, lambda v: 3 <= v < 9),
+        ({"n": {"$between": [100, 105]}}, lambda v: 100 <= v <= 105),
+        ({"n": {"$lt": 2}}, lambda v: v < 2),
+    ],
+)
+def test_range_filters_match_an_unindexed_scan(ranged, vectors, flt, pred):
+    coll, meta = ranged
+    assert _filtered_docs(coll, vectors, flt) == _py(meta, pred)
+    assert "n" in coll._payload._sorted  # the range index was actually used
+
+
+def test_range_index_follows_writes(ranged, vectors):
+    coll, meta = ranged
+    _filtered_docs(coll, vectors, {"n": {"$lt": 20}})  # builds it
+    coll.upsert("d100", vectors[100], {"n": 1})
+    coll.delete("d15")
+    meta[100], meta[15] = {"n": 1}, {"other": 1}
+    assert _filtered_docs(coll, vectors, {"n": {"$lt": 20}}) == _py(meta, lambda v: v < 20)
+    coll.vacuum()
+    assert _filtered_docs(coll, vectors, {"n": {"$lt": 20}}) == _py(meta, lambda v: v < 20)
+    coll.rebuild_index()
+    assert _filtered_docs(coll, vectors, {"n": {"$lt": 20}}) == _py(meta, lambda v: v < 20)
+
+
+def test_or_ranges_are_not_narrowed(ranged, vectors):
+    coll, meta = ranged
+    flt = {"$or": [{"n": {"$lt": 3}}, {"n": {"$gt": 297}}]}
+    assert _filtered_docs(coll, vectors, flt) == _py(meta, lambda v: v < 3 or v > 297)
