@@ -83,6 +83,10 @@ class Filter:
     fields: frozenset[str] = field(default_factory=frozenset)
     equality_fields: frozenset[str] = field(default_factory=frozenset)
     clauses: int = 0
+    #: ``field -> allowed values`` for equality / ``$in`` constraints that every
+    #: match must satisfy (top-level and ``$and`` only, never under ``$or``/``$not``).
+    #: A payload index can use these to narrow candidates; the predicate still decides.
+    equalities: dict[str, tuple[Any, ...]] = field(default_factory=dict)
 
     def __call__(self, metadata: Metadata) -> bool:
         return self.predicate(metadata)
@@ -139,18 +143,19 @@ def compile_filter(spec: dict | None) -> Filter:
     fields: set[str] = set()
     eq_fields: set[str] = set()
     clauses = [0]
+    equalities: dict[str, tuple[Any, ...]] = {}
 
-    def build(node: Any) -> Predicate:  # noqa: C901 - a compiler is a dispatch table
+    def build(node: Any, conj: bool = True) -> Predicate:  # noqa: C901 - a compiler is a dispatch table
         if not isinstance(node, dict):
             raise QueryError(f"filter node must be a dict, got {type(node).__name__}")
         parts: list[Predicate] = []
         for key, value in node.items():
             if key == "$and":
-                parts.append(_all_of([build(v) for v in value]))
+                parts.append(_all_of([build(v, conj) for v in value]))
             elif key == "$or":
-                parts.append(_any_of([build(v) for v in value]))
+                parts.append(_any_of([build(v, False) for v in value]))
             elif key == "$not":
-                parts.append(_negate(build(value)))
+                parts.append(_negate(build(value, False)))
             elif key.startswith("$"):
                 raise QueryError(f"unknown top-level operator {key!r}")
             else:
@@ -158,12 +163,19 @@ def compile_filter(spec: dict | None) -> Filter:
                 clauses[0] += 1
                 if isinstance(value, dict) and any(k.startswith("$") for k in value):
                     ops = list(value.items())
-                    for op, _ in ops:
+                    for op, rhs in ops:
                         if op == "$eq":
                             eq_fields.add(key)
+                        if conj and key not in equalities:
+                            if op == "$eq":
+                                equalities[key] = (rhs,)
+                            elif op == "$in" and isinstance(rhs, (list, tuple, set)):
+                                equalities[key] = tuple(rhs)
                     parts.append(_ops_on(key, ops))
                 else:
                     eq_fields.add(key)
+                    if conj and key not in equalities:
+                        equalities[key] = (value,)
                     parts.append(_ops_on(key, [("$eq", value)]))
         if not parts:
             return _always_true
@@ -172,4 +184,4 @@ def compile_filter(spec: dict | None) -> Filter:
         return _all_of(parts)
 
     predicate = build(spec)
-    return Filter(predicate, frozenset(fields), frozenset(eq_fields), clauses[0])
+    return Filter(predicate, frozenset(fields), frozenset(eq_fields), clauses[0], equalities)

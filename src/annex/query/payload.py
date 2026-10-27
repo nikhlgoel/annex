@@ -1,0 +1,112 @@
+"""Equality payload index: ``field -> value -> {internal keys}``.
+
+Without it, every filtered exact scan evaluates the Python predicate on *every*
+version in the collection.  With it, a filter such as ``{"tenant": "acme"}``
+produces its candidate keys by dictionary lookup, and the full predicate is only
+evaluated on those candidates.
+
+Indexes are built lazily the first time a query constrains a field by equality,
+then kept current on every write.  A field whose values are almost all distinct
+(an id, a timestamp) is *refused*: an index there would cost memory and narrow
+nothing.  The index only ever narrows; the compiled predicate still decides, so a
+result can never differ from an unindexed scan.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from ..types import Metadata
+
+_MISSING = object()
+
+
+def _value(meta: Metadata, path: str) -> Any:
+    cur: Any = meta
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return _MISSING
+    return cur
+
+
+def _hashable(v: Any) -> bool:
+    try:
+        hash(v)
+    except TypeError:
+        return False
+    return True
+
+
+class PayloadIndex:
+    """Lazily built, write-maintained inverted lists for equality filters."""
+
+    #: a field is refused when distinct values exceed this fraction of versions
+    max_cardinality_ratio = 0.25
+    #: ...but small collections may always be indexed
+    min_distinct_allowed = 1_000
+
+    def __init__(self) -> None:
+        self._fields: dict[str, dict[Any, set[int]]] = {}
+        self._refused: set[str] = set()
+
+    def has(self, field: str) -> bool:
+        return field in self._fields
+
+    @property
+    def indexed_fields(self) -> list[str]:
+        return sorted(self._fields)
+
+    def ensure(self, field: str, versions: Mapping[int, Any]) -> bool:
+        """Build the index for ``field`` if absent. ``False`` means it was refused."""
+        if field in self._fields:
+            return True
+        if field in self._refused:
+            return False
+        lists: dict[Any, set[int]] = {}
+        limit = max(self.min_distinct_allowed, int(self.max_cardinality_ratio * len(versions)))
+        for key, ver in versions.items():
+            v = _value(ver.metadata, field)
+            if v is _MISSING or not _hashable(v):
+                continue
+            lists.setdefault(v, set()).add(key)
+            if len(lists) > limit:
+                self._refused.add(field)
+                return False
+        self._fields[field] = lists
+        return True
+
+    def add(self, key: int, meta: Metadata) -> None:
+        for field, lists in self._fields.items():
+            v = _value(meta, field)
+            if v is not _MISSING and _hashable(v):
+                lists.setdefault(v, set()).add(key)
+
+    def remove(self, key: int, meta: Metadata) -> None:
+        for field, lists in self._fields.items():
+            v = _value(meta, field)
+            if v is _MISSING or not _hashable(v):
+                continue
+            bucket = lists.get(v)
+            if bucket is not None:
+                bucket.discard(key)
+                if not bucket:
+                    del lists[v]
+
+    def lookup(self, field: str, values: Iterable[Any]) -> set[int] | None:
+        """Keys whose ``field`` equals any of ``values``; ``None`` if unusable."""
+        lists = self._fields.get(field)
+        if lists is None:
+            return None
+        out: set[int] = set()
+        for v in values:
+            if not _hashable(v):
+                return None
+            out |= lists.get(v, set())
+        return out
+
+    def clear(self) -> None:
+        self._fields.clear()
+        self._refused.clear()
