@@ -23,7 +23,9 @@ rebuilds the in-memory indexes deterministically.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
+import random
 import shutil
 import threading
 from collections.abc import Iterable, Iterator, Sequence
@@ -132,6 +134,9 @@ class Collection:
 
         self._versions: dict[int, Version] = {}
         self._payload = PayloadIndex()
+        self._sample: list[int] = []  # reservoir of keys for selectivity estimation
+        self._sample_seen = 0
+        self._sample_rng = random.Random(0)
         self._current: dict[DocId, int] = {}
         self._next_key = 0
         self._rebuild_from_store()
@@ -180,6 +185,7 @@ class Collection:
                 self._bm25.add(key, rec.text)
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
             self._payload.add(key, rec.metadata)
+            self._note_sample(key)
             self._current[rec.id] = key
 
     def _prepare(self, vector) -> np.ndarray:
@@ -219,6 +225,7 @@ class Collection:
             self._bm25.add(key, text)
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
         self._payload.add(key, metadata)
+        self._note_sample(key)
         self._current[doc_id] = key
         return seq
 
@@ -319,6 +326,45 @@ class Collection:
 
         return allow
 
+    SAMPLE_SIZE = 256
+
+    def _note_sample(self, key: int) -> None:
+        """Reservoir sampling (Algorithm R): O(1) per write, uniform over all keys seen."""
+        self._sample_seen += 1
+        if len(self._sample) < self.SAMPLE_SIZE:
+            self._sample.append(key)
+        else:
+            j = self._sample_rng.randrange(self._sample_seen)
+            if j < self.SAMPLE_SIZE:
+                self._sample[j] = key
+
+    def _estimate_selectivity(self, filt: Filter, cands: set[int] | None) -> float | None:
+        """Fraction of live documents the filter keeps, measured rather than guessed.
+
+        ``None`` for a trivial filter.  Exact when the payload index covers every
+        clause; otherwise the pass rate over a sample, with a half-count floor so a
+        filter that happened to match nothing in the sample is not priced as free.
+        """
+        if filt.is_trivial:
+            return None
+        total = max(1, len(self._versions))
+        if cands is not None:
+            if filt.clauses == len(filt.equalities):
+                return len(cands) / total
+            probe = list(itertools.islice(cands, 64))
+            if not probe:
+                return 0.0
+            hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
+            return len(cands) * (hits / len(probe)) / total
+        if len(self._current) <= self.SAMPLE_SIZE:
+            probe = list(self._current.values())
+        else:
+            probe = [k for k in self._sample if k in self._versions and self._versions[k].is_live]
+        if not probe:
+            return None
+        hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
+        return (hits + 0.5) / (len(probe) + 1)
+
     def _candidates(self, filt: Filter) -> set[int] | None:
         """Keys that may satisfy ``filt``, narrowed by the payload index.
 
@@ -384,6 +430,7 @@ class Collection:
             filt = compile_filter(filter)
             allow = self._visibility(snap, filt)
             has_vec = vector is not None
+            cands = None if filt.is_trivial else self._candidates(filt)
             plan = self.planner.plan(
                 k=k,
                 live=len(self._current),
@@ -394,6 +441,9 @@ class Collection:
                 default_ef=self.config.hnsw.ef_search,
                 index_kind=self.config.index.value,
                 oversample=oversample,
+                selectivity=self._estimate_selectivity(filt, cands),
+                candidates=None if cands is None else len(cands),
+                versions=len(self._versions),
             )
             scanned = 0
             dense: list[tuple[int, float]] = []
@@ -403,12 +453,22 @@ class Collection:
                     plan.strategy is Strategy.HYBRID
                     and plan.explain.get("vector_stage") == "exact_scan"
                 ):
-                    keys = self._live_keys(snap, allow, self._candidates(filt))
+                    keys = self._live_keys(snap, allow, cands)
                     scanned = int(keys.size)
                     dense = self._exact_search(q, plan.fetch_k, keys)
                 else:
-                    dense = self._index.search(q, plan.fetch_k, ef=plan.ef, allow=allow)
+                    mode = plan.explain.get("filter_mode", "traverse")
+                    dense = self._index.search(
+                        q, plan.fetch_k, ef=plan.ef, allow=allow, filter_mode=mode
+                    )
                     scanned = plan.ef
+                    if mode == "acorn" and len(dense) < plan.fetch_k:
+                        # the two-hop walk can strand on a sparse allowed set; a short
+                        # answer is not trusted, so fall back to the exact result
+                        keys = self._live_keys(snap, allow, cands)
+                        scanned = int(keys.size)
+                        dense = self._exact_search(q, plan.fetch_k, keys)
+                        plan.explain["fallback"] = "acorn returned too few hits; ran exact scan"
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
@@ -493,10 +553,13 @@ class Collection:
                     bm25.add(new_key, ver.text)
             self._index = new_index
             self._payload.clear()  # keys were renumbered; rebuilt lazily on next use
+            self._sample, self._sample_seen = [], 0
             self._versions = versions
             self._bm25 = bm25
             self._current = {v.doc_id: k for k, v in versions.items()}
             self._next_key = len(versions)
+            for key in versions:
+                self._note_sample(key)
 
     def _vector_of(self, key: int) -> np.ndarray:
         return self._index.space.get(key)
