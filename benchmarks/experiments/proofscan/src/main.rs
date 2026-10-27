@@ -7,6 +7,7 @@
 //! refinement level by level, ending with canonical exact distances (f64, original space, fixed order).
 //! Bounds are computed in the rotated space with widened intervals and a relative guard, so floating
 //! point rounding can only make them smaller.
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 use std::fs;
 use std::io::Write;
@@ -96,8 +97,10 @@ fn level_lb(d: &Data, level: usize, id: usize, y: &[f64]) -> f64 {
 /// First pass with 16-bit table entries (AVX-512BW `vpermw`): 8-bit entries saturate when the
 /// rotation concentrates distance in a few dimensions, which destroys pruning (measured: 68%
 /// survivors with u8 tables vs ~1% for the float bound).
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw")]
-unsafe fn pass_blocks(d: &Data, tabs: &[__m512i], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+unsafe fn pass_blocks(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    let tabs: Vec<__m512i> = tabs16.iter().map(|t| _mm512_loadu_si512(t.as_ptr() as *const _)).collect();
     let m4 = _mm_set1_epi8(0x0f);
     let g = d.g;
     let mut scanned = 0;
@@ -126,8 +129,42 @@ unsafe fn pass_blocks(d: &Data, tabs: &[__m512i], mask: &[u64], b0: usize, b1: u
     scanned
 }
 
+/// Portable first pass: the same saturating u16 additions, in the same group order, as the SIMD kernel,
+/// so it must produce bit-identical sums on every architecture.
+fn pass_blocks_scalar(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    let g = d.g;
+    let mut scanned = 0;
+    for b in b0..b1 {
+        let word = (mask[b / 2] >> ((b % 2) * 32)) as u32;
+        if word == 0 { continue; }
+        scanned += 1;
+        let base = b * g * 16;
+        let mut w = word;
+        while w != 0 {
+            let t = w.trailing_zeros() as usize;
+            w &= w - 1;
+            let mut acc: u16 = 0;
+            for (gi, tab) in tabs16.iter().enumerate().take(g) {
+                let byte = d.pass1[base + gi * 16 + (t % 16)];
+                let code = if t < 16 { byte & 15 } else { byte >> 4 };
+                acc = acc.saturating_add(tab[code as usize]);
+            }
+            if acc <= thr { out.push((acc, (b * 32 + t) as u32)); }
+        }
+    }
+    scanned
+}
+
+fn pass_dispatch(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if std::env::var("PS_SCALAR").is_err() && is_x86_feature_detected!("avx512bw") {
+        return unsafe { pass_blocks(d, tabs16, mask, b0, b1, thr, out) };
+    }
+    pass_blocks_scalar(d, tabs16, mask, b0, b1, thr, out)
+}
+
 /// Tables of lower bounds in units of `scale`, rounded down and capped: both only lower the bound.
-fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<__m512i>, f64) {
+fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<[u16; 32]>, f64) {
     let mut contrib = vec![[0.0f64; 16]; d.g];
     let mut total_max = 0.0f64;
     for gi in 0..d.g {
@@ -153,16 +190,16 @@ fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<__m512i
             let v = (contrib[gi][code] / scale).floor();
             e[code] = if v >= 65535.0 { 65535 } else if v <= 0.0 { 0 } else { v as u16 };
         }
-        unsafe { _mm512_loadu_si512(e.as_ptr() as *const _) }
+        e
     }).collect();
     (tabs, scale)
 }
 
-fn run_pass(d: &Data, tabs: &[__m512i], mask: &[u64], threads: usize, thr: u16) -> (Vec<(u16, u32)>, usize) {
+fn run_pass(d: &Data, tabs: &[[u16; 32]], mask: &[u64], threads: usize, thr: u16) -> (Vec<(u16, u32)>, usize) {
     let nblocks = d.npad / 32;
     if threads == 1 {
         let mut v = Vec::new();
-        let sc = unsafe { pass_blocks(d, tabs, mask, 0, nblocks, thr, &mut v) };
+        let sc = pass_dispatch(d, tabs, mask, 0, nblocks, thr, &mut v);
         return (v, sc);
     }
     let per = nblocks.div_ceil(threads);
@@ -171,7 +208,7 @@ fn run_pass(d: &Data, tabs: &[__m512i], mask: &[u64], threads: usize, thr: u16) 
     std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads).map(|ti| {
             let (b0, b1) = (ti * per, ((ti + 1) * per).min(nblocks));
-            s.spawn(move || { let mut v = Vec::new(); let sc = if b0 < b1 { unsafe { pass_blocks(d, tabs, mask, b0, b1, thr, &mut v) } } else { 0 }; (v, sc) })
+            s.spawn(move || { let mut v = Vec::new(); let sc = if b0 < b1 { pass_dispatch(d, tabs, mask, b0, b1, thr, &mut v) } else { 0 }; (v, sc) })
         }).collect();
         for h in hs { let (v, sc) = h.join().unwrap(); out.extend(v); total += sc; }
     });
@@ -188,7 +225,20 @@ fn plain(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>,
     let dd = d.d;
     let per = d.n.div_ceil(threads);
     let mut all: Vec<(f64, u32)> = Vec::new();
-    std::thread::scope(|s| {
+    let scan = |lo: usize, hi: usize| {
+        let mut best: Vec<(f64, u32)> = Vec::with_capacity(K + 1);
+        for i in lo..hi {
+            if (mask[i / 64] >> (i % 64)) & 1 == 0 { continue; }
+            let e = exact(&d.vectors[i * dd..(i + 1) * dd], q);
+            if best.len() < K || (e, i as u32) < best[best.len() - 1] {
+                let pos = best.partition_point(|x| *x < (e, i as u32));
+                best.insert(pos, (e, i as u32));
+                best.truncate(K);
+            }
+        }
+        best
+    };
+    if threads == 1 { all = scan(0, d.n); } else { std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads).map(|ti| {
             s.spawn(move || {
                 let (lo, hi) = (ti * per, ((ti + 1) * per).min(d.n));
@@ -206,7 +256,7 @@ fn plain(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>,
             })
         }).collect();
         for h in hs { all.extend(h.join().unwrap()); }
-    });
+    }); }
     all.sort_by(|a, b| a.partial_cmp(b).unwrap());
     all.truncate(K);
     let t = (Instant::now() - t0).as_secs_f64() * 1e6;
@@ -238,8 +288,7 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
     // M lowest bounds give tau1 >= tau, usually within a few percent of it
     let (tabs, scale) = build_lut(d, &y, tau0, w, shrink);
     let check = std::env::var("PS_CHECK_BOUNDS").is_ok();
-    let mut tab16 = vec![[0u16; 32]; if check { d.g } else { 0 }];
-    if check { for (gi, t) in tabs.iter().enumerate() { unsafe { _mm512_storeu_si512(tab16[gi].as_mut_ptr() as *mut _, *t) }; } }
+    let tab16 = &tabs;
     // bound-level self-check: every bound the engine uses must be <= the canonical exact distance.
     // Applied to every vector whose exact distance this query computes (sample, tightening set and
     // final survivors), which includes the near neighbours where violations would matter.
@@ -313,7 +362,6 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dir, mask_path, out_path) = (&a[1], &a[2], &a[3]);
     let threads: usize = a.get(4).map(|s| s.parse().unwrap()).unwrap_or(4);
-    assert!(is_x86_feature_detected!("avx512bw"));
     let d = Data::load(dir);
     let queries: Vec<f32> = read(&format!("{dir}/queries.f32"));
     let nq = queries.len() / d.d;
@@ -331,7 +379,9 @@ fn main() {
         let q = &queries[qi * d.d..(qi + 1) * d.d];
         let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads) } else { search(&d, q, &mask, threads) };
         write!(f, "{}", res.len()).unwrap();
-        for (id, dist) in &res { write!(f, " {} {:.17e}", id, dist).unwrap(); }
+        let hex = std::env::var("PS_HEX").is_ok();
+        for (id, dist) in &res { if hex { write!(f, " {} {:016x}", id, dist.to_bits()).unwrap(); } else { write!(f, " {} {:.17e}", id, dist).unwrap(); } }
+        if hex { write!(f, " | surv {} refined {:?} exact {}", st.pass1_survivors, st.refined, st.exact).unwrap(); }
         writeln!(f).unwrap();
         lat.push(st.t_us[3]);
         sum_surv += st.pass1_survivors; sum_exact += st.exact; sum_blocks += st.blocks;
