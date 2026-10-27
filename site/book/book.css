@@ -57,7 +57,7 @@ body {
 /* single-page mode */
 #book.single .leaf { left: 0; width: 100%; transform: none !important; transition: none; }
 #book.single .leaf .face { display: none; }
-#book.single .leaf.on .face.show { display: block; border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.5); animation: slide .35s ease; }
+#book.single .leaf.on .face.show { display: block; transform: none; border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.5); animation: slide .35s ease; }
 @keyframes slide { from { opacity: 0; transform: translateX(var(--dir, 30px)); } to { opacity: 1; transform: none; } }
 
 /* ---- page ---- */
