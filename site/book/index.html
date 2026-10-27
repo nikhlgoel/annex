@@ -19,13 +19,13 @@
   <a href="setup.html" title="Setup guide">setup</a>
   <button id="toc" title="Contents">contents</button>
   <button id="prev" title="Previous">&larr;</button>
-  <span>page <input id="pg" type="number" min="0" max="13" value="0" aria-label="Page number"> / 13</span>
+  <span>page <input id="pg" type="number" min="0" max="17" value="0" aria-label="Page number"> / 17</span>
   <button id="next" title="Next">&rarr;</button>
 </nav>
 <div id="pages" hidden>
 <section class="page cover nofoot" data-page="0"><div class="top"><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><span class="kicker">Vector search, from first principles</span></div><div class="mid"><h1>ANNEX</h1><hr><p class="tag">The Book: how it works, how it was built, what went wrong, and what it measured.</p></div><div class="meta"><span>nikhlgoel / pythonPJ</span><span>Python · Rust · static site</span></div></section>
 <section class="page colophon nofoot" data-page="1"><h3>About this book</h3><p>This is the working notebook of the ANNEX project, written alongside the code. Every number in it comes from a file in <code>benchmarks/</code> or <code>logs/</code>; every claim about behaviour is backed by a test.</p><p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the Contents. Links like <code>#p12</code> open a given page.</p><p class="note">Chapters are added as the features they describe are built, so the book never describes code that does not exist.</p></section>
-<section class="page contents" data-page="2"><h1>Contents</h1><ul class="toclist"><li class="ch"><a href="#p4" data-go="4"><span>1. What ANNEX is</span><span class="dots"></span><span class="n">4</span></a></li><li class="pg"><a href="#p5" data-go="5"><span>The problem in plain words</span><span class="dots"></span><span class="n">5</span></a></li><li class="pg"><a href="#p6" data-go="6"><span>What ANNEX provides</span><span class="dots"></span><span class="n">6</span></a></li><li class="pg"><a href="#p7" data-go="7"><span>Why from scratch</span><span class="dots"></span><span class="n">7</span></a></li><li class="ch"><a href="#p8" data-go="8"><span>2. Architecture</span><span class="dots"></span><span class="n">8</span></a></li><li class="pg"><a href="#p9" data-go="9"><span>The layers</span><span class="dots"></span><span class="n">9</span></a></li><li class="pg"><a href="#p10" data-go="10"><span>A query&#x27;s journey</span><span class="dots"></span><span class="n">10</span></a></li><li class="pg"><a href="#p11" data-go="11"><span>A write&#x27;s journey</span><span class="dots"></span><span class="n">11</span></a></li></ul><div class="foot"><span>ANNEX</span><span>2</span></div></section>
+<section class="page contents" data-page="2"><h1>Contents</h1><ul class="toclist"><li class="ch"><a href="#p4" data-go="4"><span>1. What ANNEX is</span><span class="dots"></span><span class="n">4</span></a></li><li class="pg"><a href="#p5" data-go="5"><span>The problem in plain words</span><span class="dots"></span><span class="n">5</span></a></li><li class="pg"><a href="#p6" data-go="6"><span>What ANNEX provides</span><span class="dots"></span><span class="n">6</span></a></li><li class="pg"><a href="#p7" data-go="7"><span>Why from scratch</span><span class="dots"></span><span class="n">7</span></a></li><li class="ch"><a href="#p8" data-go="8"><span>2. Architecture</span><span class="dots"></span><span class="n">8</span></a></li><li class="pg"><a href="#p9" data-go="9"><span>The layers</span><span class="dots"></span><span class="n">9</span></a></li><li class="pg"><a href="#p10" data-go="10"><span>A query&#x27;s journey</span><span class="dots"></span><span class="n">10</span></a></li><li class="pg"><a href="#p11" data-go="11"><span>A write&#x27;s journey</span><span class="dots"></span><span class="n">11</span></a></li><li class="ch"><a href="#p12" data-go="12"><span>3. Filtered search</span><span class="dots"></span><span class="n">12</span></a></li><li class="pg"><a href="#p13" data-go="13"><span>Why filters are hard</span><span class="dots"></span><span class="n">13</span></a></li><li class="pg"><a href="#p14" data-go="14"><span>What was really slow</span><span class="dots"></span><span class="n">14</span></a></li><li class="pg"><a href="#p15" data-go="15"><span>The fixes</span><span class="dots"></span><span class="n">15</span></a></li><li class="pg"><a href="#p16" data-go="16"><span>Results and a setback</span><span class="dots"></span><span class="n">16</span></a></li></ul><div class="foot"><span>ANNEX</span><span>2</span></div></section>
 <section class="page blank nofoot" data-page="3"></section>
 <section class="page opener" data-page="4"><div class="num">1</div><div class="kicker">Chapter 1</div>
 <h1>What ANNEX is, and why it exists</h1>
@@ -120,8 +120,64 @@
 <h3>Updates never overwrite</h3>
 <p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
 <div class="foot"><span>2. Architecture</span><span>11</span></div></section>
-<section class="page blank nofoot" data-page="12"></section>
-<section class="page back-cover nofoot" data-page="13"><div><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><p>ANNEX<br><span>2 chapters so far</span></p></div></section>
+<section class="page opener" data-page="12"><div class="num">3</div><div class="kicker">Chapter 3</div>
+<h1>Search with a filter</h1>
+<p class="lead">"The five closest documents, but only from this team, since 2020." Harder than it sounds, and where the first real speed-up came from.</p>
+<div class="foot"><span>3. Filtered search</span><span>12</span></div></section>
+<section class="page " data-page="13">
+<h2>Why filters are hard</h2>
+<p>The graph index finds close vectors without looking at most of the data. A filter breaks that: the closest vectors may all be excluded, so the walk spends its effort on nodes it must throw away.</p>
+<h3>Three ways to answer</h3>
+<table>
+<tr><th>Strategy</th><th>How</th><th>Costs</th></tr>
+<tr><td><b>Exact scan</b></td><td>Find the matching documents first, compare the query to each</td><td>Grows with the matches; always exact</td></tr>
+<tr><td><b>Traverse</b></td><td>Walk the whole graph, drop non-matching results at the end</td><td>Grows as 1 / selectivity</td></tr>
+<tr><td><b>Acorn</b></td><td>Only visit nodes that match; look two hops through ones that do not</td><td>Less distance work; can strand when matches are rare</td></tr>
+</table>
+<p><b>Selectivity</b> is the fraction of documents a filter keeps. Choosing among the three is the planner's job, and it needs that number.</p>
+<div class="note">Recall stays at 1.000 in every result here. The changes made the same answer cheaper; none traded accuracy for speed.</div>
+<div class="foot"><span>3. Filtered search</span><span>13</span></div></section>
+<section class="page " data-page="14">
+<h2>What was really slow</h2>
+<p>The plan was an ACORN-style graph walk. Before building more, the whole path a user runs was measured, on 20,000 SIFT vectors.</p>
+<table>
+<tr><th>Query</th><th>ms/query</th></tr>
+<tr><td>no filter</td><td>1.9</td></tr>
+<tr><td>filter keeping 50%</td><td>26</td></tr>
+<tr><td>filter keeping 1%</td><td>20</td></tr>
+</table>
+<p>Filtered queries were 10 to 15 times slower than unfiltered, and the graph was not to blame. Two things ran before the index was reached:</p>
+<ol>
+<li>The filter, a Python function, was evaluated on <b>every</b> document before each exact scan: about 20 ms whatever the filter.</li>
+<li>Selectivity was a fixed guess (each equality clause cuts 10x). It said 0.1 for filters whose true value was 0.5 and 0.01, so the planner chose blind.</li>
+</ol>
+<div class="foot"><span>3. Filtered search</span><span>14</span></div></section>
+<section class="page " data-page="15">
+<h2>The fixes</h2>
+<h3>Payload index</h3>
+<p>For equality and range filters, a dictionary (<code>field &rarr; value &rarr; keys</code>) or a sorted list gives the candidate documents directly. It is built the first time a query needs it and kept current on every write. It only narrows: the filter still decides each result, so an indexed query cannot differ from an unindexed one.</p>
+<h3>Measured selectivity</h3>
+<p>The planner now counts, or samples, instead of guessing. A reservoir sample updates in constant time per write.</p>
+<h3>Acorn, with a safety net</h3>
+<p>If the walk returns too few results, the collection runs the exact scan instead, so a stranded walk can never silently lose results.</p>
+<h3>Three-way costing</h3>
+<p><code>EXPLAIN</code> now reports scan, traverse and acorn costs side by side, with the reason for the choice.</p>
+<div class="foot"><span>3. Filtered search</span><span>15</span></div></section>
+<section class="page " data-page="16">
+<h2>Results</h2>
+<table>
+<tr><th>Filter keeps</th><th>Before</th><th>After</th></tr>
+<tr><td>50%, equality</td><td>26.1 ms</td><td>3.3 ms</td></tr>
+<tr><td>10%, range</td><td>22.9 ms</td><td>3.1 ms</td></tr>
+<tr><td>1%, equality</td><td>19.6 ms</td><td>0.47 ms</td></tr>
+<tr><td>0.5%, two equalities</td><td>28.8 ms</td><td>0.51 ms</td></tr>
+<tr><td>7%, <code>$or</code> (no index)</td><td>48.0 ms</td><td>25.0 ms</td></tr>
+</table>
+<h3>What went wrong</h3>
+<p>The graph work alone cut distance computations 35 times at 2% selectivity yet moved wall-clock only 1.1 times: the Python filter call, not the distance, dominated. The first cost model fitted time to filter calls and underpriced the walk 2.5 times once the real, dearer filter was included. It was refitted against the end-to-end numbers.</p>
+<p class="note">Lesson: profile the path the user runs, not the component you were asked about.</p>
+<div class="foot"><span>3. Filtered search</span><span>16</span></div></section>
+<section class="page back-cover nofoot" data-page="17"><div><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><p>ANNEX<br><span>3 chapters so far</span></p></div></section>
 </div>
 <script src="book.js"></script>
 </body>
