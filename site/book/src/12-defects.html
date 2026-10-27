@@ -1,0 +1,54 @@
+<!-- chapter: 12 | What the test suites found -->
+<section class="page opener">
+<h1>What the test suites found</h1>
+<p class="lead">Suites written to act like careless and hostile AI clients found defects in the engine that years of ordinary tests would not have. Two of them deleted data.</p>
+</section>
+
+<section class="page" data-title="Deleting the wrong directory">
+<h2>Deleting the wrong directory</h2>
+<p>Collections are directories. Deleting one runs <code>rmtree(data_dir / name)</code>, and the name came straight from the URL.</p>
+<pre>DELETE /v1/collections/%2E%2E
+  → name = ".."  (the server decodes %2E%2E)
+  → rmtree(data_dir / "..")
+  → the folder that CONTAINS the database
+    is deleted; then: 500 Internal Error</pre>
+<p>The API had no password unless <code>ANNEX_API_KEY</code> was set, so anyone who could reach the port could do this. From Python it was worse:</p>
+<table>
+<tr><th>Call</th><th>What it deleted</th></tr>
+<tr><td><code>drop_collection("../../x")</code></td><td>any directory, relative</td></tr>
+<tr><td><code>drop_collection("/abs/path")</code></td><td>any directory, absolute</td></tr>
+<tr><td><code>drop_collection("")</code></td><td><b>the whole database</b></td></tr>
+</table>
+<p><b>Fix:</b> names are validated wherever they become paths. Without an API key the server now answers only the local machine, keys are compared in constant time, and the replication endpoint, which accepted forged Raft messages from anyone, now requires the key too.</p>
+</section>
+
+<section class="page" data-title="The id that dropped a collection">
+<h2>The id that dropped a collection</h2>
+<p>Documents are addressed in the URL too. An agent stored a document with id <code>..</code> (ids come from file names and URLs) and later deleted it:</p>
+<pre>client.delete("/v1/collections/c/documents/..")
+  HTTP clients normalise "dot segments"
+  (RFC 3986), so what is actually sent is:
+DELETE /v1/collections/c
+  → 204: the whole collection is dropped</pre>
+<p>This happens in the client library, before ANNEX sees the request. The opposite problem hit ids containing <code>/</code>, such as <code>https://example.com/a/b</code>: they could be written but never fetched or deleted, so an erasure request for them could not be carried out.</p>
+<p><b>Fix:</b> ids with <code>.</code> or <code>..</code> path segments are refused at write; ids with slashes are served; erasure takes ids in the request <i>body</i>, where nothing rewrites them (rule R18).</p>
+</section>
+
+<section class="page" data-title="All the defects">
+<h2>All the defects, one table</h2>
+<table>
+<tr><th>Defect</th><th>Severity</th><th>Status</th></tr>
+<tr><td>Path traversal deletes directories</td><td>critical</td><td>fixed</td></tr>
+<tr><td>Id <code>..</code> drops the collection</td><td>critical</td><td>fixed</td></tr>
+<tr><td>Raft endpoint unauthenticated</td><td>critical</td><td>fixed</td></tr>
+<tr><td>URL-shaped ids unreachable</td><td>high</td><td>fixed</td></tr>
+<tr><td>Transactions applied partially</td><td>high</td><td>fixed</td></tr>
+<tr><td>Snapshots see half a transaction</td><td>high</td><td>fixed</td></tr>
+<tr><td>Delete leaves data on disk</td><td>high</td><td>erase added</td></tr>
+<tr><td>Lost updates and lost deletes</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Inputs silently coerced</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Filter typos fail silently</td><td>medium</td><td>diagnostics</td></tr>
+<tr><td>Book: odd pages blank on phones</td><td>medium</td><td>fixed</td></tr>
+</table>
+<p>Each fix has a regression test, and each test was run against the engine before the fix to confirm it fails there: 80 of 85 new tests did; the other 5 pin behaviour that was already right.</p>
+</section>

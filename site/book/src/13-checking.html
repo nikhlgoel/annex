@@ -1,0 +1,50 @@
+<!-- chapter: 13 | How claims are checked -->
+<section class="page opener">
+<h1>How claims are checked</h1>
+<p class="lead">Every chapter makes claims. This one is about why they can be trusted, and about the times the checking itself was wrong.</p>
+</section>
+
+<section class="page" data-title="Zero trust in practice">
+<h2>Zero trust, in practice</h2>
+<table>
+<tr><th>Check</th><th>What it catches</th></tr>
+<tr><td>An independent verifier (float64, another code path)</td><td>wrong answers the engine is sure of</td></tr>
+<tr><td>Bound self-check on every evaluated vector</td><td>a broken proof that still gives right answers</td></tr>
+<tr><td>Deliberate faults injected into the bounds</td><td>checks that cannot fail</td></tr>
+<tr><td>Adversarial data (duplicates, cancellation, drift)</td><td>bugs real data never triggers</td></tr>
+<tr><td>400 generated scenarios</td><td>shapes nobody thought of (n = 1, d = 1)</td></tr>
+<tr><td>Exhaustive model checking</td><td>rare interleavings (the sync bug)</td></tr>
+<tr><td>Bit-for-bit runs on 3 architectures</td><td>platform-dependent answers</td></tr>
+<tr><td>Raw-disk scans, SIGKILL storms</td><td>data the file view hides; crash bugs</td></tr>
+<tr><td>Published attacks, reproduced first</td><td>defences that only stop strawmen</td></tr>
+</table>
+<p>Each test added for a defect is run against the engine <i>before</i> the fix, to prove it can fail.</p>
+</section>
+
+<section class="page" data-title="When the checking was wrong">
+<h2>When the checking was wrong</h2>
+<p>The most useful findings were mistakes in the checks themselves:</p>
+<ul>
+<li>A verifier passed a <b>stale result file</b> after the engine had crashed. Now every run deletes old outputs and checks line counts.</li>
+<li>Scripted edits <b>matched nothing</b> and changed nothing, silently. Every edit now asserts it matched exactly once.</li>
+<li>Two model checkers computed their invariants from the same definitions as the code under test: <b>circular</b>. Only checking an implementation against a separate specification counts.</li>
+<li>The first MINJA simulation <b>looked safe because its setting was wrong</b>.</li>
+<li>A stress test reported lost writes that were really <b>erasures in flight</b> when the process was killed.</li>
+<li>The book's own page checker measured overflow but not <b>visibility</b>: every odd page was blank on phones.</li>
+</ul>
+<div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
+</section>
+
+<section class="page" data-title="What is still open">
+<h2>What is still open</h2>
+<ul>
+<li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
+<li><b>Write authority per scope</b> (rule R20), the real answer to memory injection.</li>
+<li><b>The TLA+ specification</b> has not been run by TLC.</li>
+<li><b>Speed</b>: a faster first-pass kernel, ARM NEON and AVX2 versions (each must pass the determinism suite), and the tuner in Rust.</li>
+<li><b>Large k, inner product and range queries</b>: untested.</li>
+<li><b>End-to-end quality</b> on agent-memory benchmarks with a fixed language model.</li>
+</ul>
+<p>The engine in these pages is the Python reference; PROVE moves its hot paths to the Rust prototype, keeping every rule and every suite.</p>
+<p class="kicker">Framework: docs/framework/PROVE.md · Evidence: benchmarks/experiments/RESULTS.md</p>
+</section>

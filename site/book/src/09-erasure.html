@@ -1,0 +1,77 @@
+<!-- chapter: 9 | Erasure, end to end -->
+<section class="page opener">
+<h1>Erasure, end to end</h1>
+<p class="lead">"Forget this" must mean the bytes are gone: from memory, from every file, from the disk blocks underneath, from replicas and from backups. Here is where they hide, and how each place was checked.</p>
+</section>
+
+<section class="page" data-title="Delete is not erase">
+<h2>Delete is not erase</h2>
+<p>Deleting a document hides it. Its bytes stay in nine places:</p>
+<svg viewBox="0 0 400 290" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" font-weight="600"><text x="6" y="14">IN MEMORY</text><text x="140" y="14">IN FILES</text><text x="274" y="14">BEYOND THE FILES</text></g>
+<g fill="#fff" stroke="#c85f1a" stroke-width="1.2">
+<rect x="4" y="22" width="126" height="44" rx="5"/><rect x="4" y="74" width="126" height="44" rx="5"/><rect x="4" y="126" width="126" height="44" rx="5"/><rect x="4" y="178" width="126" height="44" rx="5"/>
+<rect x="138" y="22" width="126" height="44" rx="5"/><rect x="138" y="74" width="126" height="44" rx="5"/>
+<rect x="272" y="22" width="124" height="44" rx="5"/><rect x="272" y="74" width="124" height="44" rx="5"/><rect x="272" y="126" width="124" height="44" rx="5"/></g>
+<g fill="#1c2422">
+<text x="12" y="40" font-weight="600">Index vector row</text><text x="12" y="54">kept as a graph waypoint</text>
+<text x="12" y="92" font-weight="600">Old versions</text><text x="12" y="106">held for open snapshots</text>
+<text x="12" y="144" font-weight="600">Trained models</text><text x="12" y="158">PQ codebooks fit on it</text>
+<text x="12" y="196" font-weight="600">Raft history</text><text x="12" y="210">log entries, applied list</text>
+<text x="146" y="40" font-weight="600">Write-ahead log</text><text x="146" y="54">until it rotates</text>
+<text x="146" y="92" font-weight="600">Segments</text><text x="146" y="106">until full compaction</text>
+<text x="280" y="40" font-weight="600">Freed disk blocks</text><text x="280" y="54">after rotation, compaction</text>
+<text x="280" y="92" font-weight="600">Backups</text><text x="280" y="106">copied before the erase</text>
+<text x="280" y="144" font-weight="600">Replicas</text><text x="280" y="158">offline ones catch up late</text></g>
+<rect x="4" y="232" width="392" height="54" rx="6" fill="#00938a" fill-opacity=".1" stroke="#00938a"/>
+<g fill="#1c2422"><text x="14" y="250" font-weight="600">erase(id) reaches all nine:</text>
+<text x="14" y="265">wipe rows, re-link the graph, drop every version, refit models, rewrite and zero-fill files,</text>
+<text x="14" y="279">replay the journal on backups, replicate through Raft, then scan every file to verify</text></g>
+</svg>
+<p>The receipt also lists what no engine can reach: exports and logs of the calling application, freed process memory, and copy-on-write filesystems, SSD firmware and storage snapshots.</p>
+</section>
+
+<section class="page" data-title="The erase protocol">
+<h2>The erase protocol, and crashes in the middle</h2>
+<svg viewBox="0 0 400 188" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.2">
+<rect x="4" y="8" width="72" height="54" rx="5"/><rect x="84" y="8" width="72" height="54" rx="5"/><rect x="164" y="8" width="72" height="54" rx="5"/><rect x="244" y="8" width="72" height="54" rx="5"/><rect x="324" y="8" width="72" height="54" rx="5"/></g>
+<g fill="#1c2422" text-anchor="middle"><text x="40" y="24" font-weight="600">1 log it</text><text x="40" y="38">digest only,</text><text x="40" y="50">no id, no data</text>
+<text x="120" y="24" font-weight="600">2 rewrite</text><text x="120" y="38">segments that</text><text x="120" y="50">hold the id</text>
+<text x="200" y="24" font-weight="600">3 switch</text><text x="200" y="38">manifest points</text><text x="200" y="50">to new files</text>
+<text x="280" y="24" font-weight="600">4 shred</text><text x="280" y="38">zero-fill old</text><text x="280" y="50">files and log</text>
+<text x="360" y="24" font-weight="600">5 verify</text><text x="360" y="38">scan every file</text><text x="360" y="50">for the bytes</text></g>
+<g fill="#c85f1a"><path d="M76 72l4 8 4-8z"/><path d="M156 72l4 8 4-8z"/><path d="M236 72l4 8 4-8z"/><path d="M316 72l4 8 4-8z"/></g>
+<text x="200" y="96" text-anchor="middle" fill="#c85f1a" font-weight="600">a SIGKILL may land at any ▼</text>
+<rect x="4" y="108" width="392" height="74" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="126" font-weight="600">Recovery after a crash</text>
+<text x="14" y="142">• the logged digest marks the erasure unfinished: records older than it are dropped</text>
+<text x="14" y="156">• steps 2-5 run again; files the manifest no longer lists are orphans and are shredded</text>
+<text x="14" y="170">• a re-add made after the erasure carries a later position and is kept</text></g>
+</svg>
+<p>Tested by killing the process at each step (unit tests), and by a stress run that killed a writer-eraser with SIGKILL at random moments 50 times (35 during work, 15 during recovery from the previous kill), reopening each time: <b>0 lost acknowledged writes, 0 resurrected erasures, 0 erased bytes left</b> over 2,828 writes and 1,060 erasures.</p>
+</section>
+
+<section class="page" data-title="Checked on the disk itself">
+<h2>Checked on the disk itself</h2>
+<p>A file scan only sees files. To see freed blocks, the store ran on a fresh ext4 filesystem in a loop device; after unmounting, the raw image was searched for the erased vector's bytes.</p>
+<!-- include: charts/erasure_disk.svg -->
+<p>The old engine's strongest option, delete plus a full compaction, left the file view clean and <b>3-4 copies</b> on the disk. Erase without zero-filling freed files still left 4. With <code>shred_freed</code> (now the default) and erase: none. A naive backup keeps a copy until it is restored with the live store's erasure journal.</p>
+<p class="kicker">Source: erasure/media-results.json · ext4 overwrites in place; SSDs and copy-on-write filesystems need encryption with destroyed keys (planned)</p>
+</section>
+
+<section class="page" data-title="Backups, replicas and the receipt">
+<h2>Backups, replicas and the receipt</h2>
+<p><b>Backups.</b> Each erasure appends a keyed digest of the id, never the id itself, to an erasure journal. Opening a restored backup with the live journal re-applies every erasure made after the backup, before any query is served.</p>
+<p><b>Replicas.</b> Erasure is a replicated command. After applying it, each node compacts its Raft log, so log entries holding the payload are gone, and snapshots carry digests of erased ids. A replica that was offline catches up by snapshot and erases what it still held.</p>
+<p>The receipt from the disk experiment (two versions of the victim):</p>
+<pre>{ "stage": "purged", "verified": true,
+  "versions": 2, "files_rewritten": 1,
+  "files_shredded": 2, "redacted_snapshots": 0,
+  "derived": {"vector_index": "rows wiped;
+              graph re-linked around them"},
+  "residual": ["backups taken before this
+     erasure: open them with erasures=...",
+     "process memory: ...", "disk blocks: ..."]}</pre>
+<p>"Purged" is promised only when the scan found nothing; otherwise the receipt says "applied" and names the files. On a compressed (PQ) index the codebook trained on the data is refit, and the receipt says so.</p>
+</section>

@@ -55,3 +55,11 @@
 <h3>Updates never overwrite</h3>
 <p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
 </section>
+
+<section class="page" data-title="How it compares today">
+<h2>How it compares today</h2>
+<p>Same data, same graph settings (M = 16, efConstruction = 200), one thread, against two C++ libraries.</p>
+<!-- include: charts/baseline.svg -->
+<p>ANNEX reaches the same recall, but its Python graph walk is <b>10 to 20 times slower</b> per query, and it inserts only about <b>130 vectors a second</b>. That gap is why the framework in the next chapters moves the hot path to a Rust kernel and asks a sharper question than speed: can the answer be <i>proved</i>?</p>
+<p class="kicker" style="margin-top:.6em">Source: benchmarks/baseline-sift-n20000.json</p>
+</section>

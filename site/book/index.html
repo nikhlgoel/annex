@@ -19,27 +19,62 @@
   <a href="setup.html" title="Setup guide">setup</a>
   <button id="toc" title="Contents">contents</button>
   <button id="prev" title="Previous">&larr;</button>
-  <span>page <input id="pg" type="number" min="0" max="17" value="0" aria-label="Page number"> / 17</span>
+  <span>page <input id="pg" type="number" min="0" max="73" value="0" aria-label="Page number"> / 73</span>
   <button id="next" title="Next">&rarr;</button>
 </nav>
 <div id="pages" hidden>
 <section class="page cover nofoot" data-page="0"><div class="top"><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><span class="kicker">Vector search, from first principles</span></div><div class="mid"><h1>ANNEX</h1><hr><p class="tag">The Book: how it works, how it was built, what went wrong, and what it measured.</p></div><div class="meta"><span>nikhlgoel / pythonPJ</span><span>Python · Rust · static site</span></div></section>
-<section class="page colophon nofoot" data-page="1"><h3>About this book</h3><p>This is the working notebook of the ANNEX project, written alongside the code. Every number in it comes from a file in <code>benchmarks/</code> or <code>logs/</code>; every claim about behaviour is backed by a test.</p><p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the Contents. Links like <code>#p12</code> open a given page.</p><p class="note">Chapters are added as the features they describe are built, so the book never describes code that does not exist.</p></section>
-<section class="page contents" data-page="2"><h1>Contents</h1><ul class="toclist"><li class="ch"><a href="#p4" data-go="4"><span>1. What ANNEX is</span><span class="dots"></span><span class="n">4</span></a></li><li class="pg"><a href="#p5" data-go="5"><span>The problem in plain words</span><span class="dots"></span><span class="n">5</span></a></li><li class="pg"><a href="#p6" data-go="6"><span>What ANNEX provides</span><span class="dots"></span><span class="n">6</span></a></li><li class="pg"><a href="#p7" data-go="7"><span>Why from scratch</span><span class="dots"></span><span class="n">7</span></a></li><li class="ch"><a href="#p8" data-go="8"><span>2. Architecture</span><span class="dots"></span><span class="n">8</span></a></li><li class="pg"><a href="#p9" data-go="9"><span>The layers</span><span class="dots"></span><span class="n">9</span></a></li><li class="pg"><a href="#p10" data-go="10"><span>A query&#x27;s journey</span><span class="dots"></span><span class="n">10</span></a></li><li class="pg"><a href="#p11" data-go="11"><span>A write&#x27;s journey</span><span class="dots"></span><span class="n">11</span></a></li><li class="ch"><a href="#p12" data-go="12"><span>3. Filtered search</span><span class="dots"></span><span class="n">12</span></a></li><li class="pg"><a href="#p13" data-go="13"><span>Why filters are hard</span><span class="dots"></span><span class="n">13</span></a></li><li class="pg"><a href="#p14" data-go="14"><span>What was really slow</span><span class="dots"></span><span class="n">14</span></a></li><li class="pg"><a href="#p15" data-go="15"><span>The fixes</span><span class="dots"></span><span class="n">15</span></a></li><li class="pg"><a href="#p16" data-go="16"><span>Results and a setback</span><span class="dots"></span><span class="n">16</span></a></li></ul><div class="foot"><span>ANNEX</span><span>2</span></div></section>
-<section class="page blank nofoot" data-page="3"></section>
-<section class="page opener" data-page="4"><div class="num">1</div><div class="kicker">Chapter 1</div>
+<section class="page colophon nofoot" data-page="1"><h3>About this book</h3><p>This is the working notebook of the ANNEX project, written alongside the code. Every number in it comes from a file in <code>benchmarks/</code> or <code>logs/</code>; every claim about behaviour is backed by a test.</p><p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the Contents. Links like <code>#p12</code> open a given page.</p><p class="note">Chapters are added as the work they describe is done. Where a page describes a design that is not built yet, it says so on that page.</p></section>
+<section class="page contents" data-page="2"><h1>Contents</h1><ul class="toclist"><li class="ch"><a href="#p6" data-go="6"><span>1. What ANNEX is</span><span class="dots"></span><span class="n">6</span></a></li><li class="pg"><a href="#p7" data-go="7"><span>The problem in plain words</span><span class="dots"></span><span class="n">7</span></a></li><li class="pg"><a href="#p8" data-go="8"><span>A picture of meaning</span><span class="dots"></span><span class="n">8</span></a></li><li class="pg"><a href="#p9" data-go="9"><span>How the map is searched</span><span class="dots"></span><span class="n">9</span></a></li><li class="pg"><a href="#p10" data-go="10"><span>What ANNEX provides</span><span class="dots"></span><span class="n">10</span></a></li><li class="pg"><a href="#p11" data-go="11"><span>Why from scratch</span><span class="dots"></span><span class="n">11</span></a></li><li class="ch"><a href="#p12" data-go="12"><span>2. Architecture</span><span class="dots"></span><span class="n">12</span></a></li><li class="pg"><a href="#p13" data-go="13"><span>The layers</span><span class="dots"></span><span class="n">13</span></a></li><li class="pg"><a href="#p14" data-go="14"><span>A query&#x27;s journey</span><span class="dots"></span><span class="n">14</span></a></li><li class="pg"><a href="#p15" data-go="15"><span>A write&#x27;s journey</span><span class="dots"></span><span class="n">15</span></a></li><li class="pg"><a href="#p16" data-go="16"><span>How it compares today</span><span class="dots"></span><span class="n">16</span></a></li><li class="ch"><a href="#p18" data-go="18"><span>3. Filtered search</span><span class="dots"></span><span class="n">18</span></a></li><li class="pg"><a href="#p19" data-go="19"><span>Why filters are hard</span><span class="dots"></span><span class="n">19</span></a></li><li class="pg"><a href="#p20" data-go="20"><span>What was really slow</span><span class="dots"></span><span class="n">20</span></a></li><li class="pg"><a href="#p21" data-go="21"><span>The fixes</span><span class="dots"></span><span class="n">21</span></a></li><li class="pg"><a href="#p22" data-go="22"><span>Results and a setback</span><span class="dots"></span><span class="n">22</span></a></li><li class="ch"><a href="#p24" data-go="24"><span>4. PROVE: memory you can check</span><span class="dots"></span><span class="n">24</span></a></li><li class="pg"><a href="#p25" data-go="25"><span>Why approximate is not enough</span><span class="dots"></span><span class="n">25</span></a></li><li class="pg"><a href="#p26" data-go="26"><span>The five parts</span><span class="dots"></span><span class="n">26</span></a></li><li class="pg"><a href="#p27" data-go="27"><span>A certificate, by example</span><span class="dots"></span><span class="n">27</span></a></li><li class="pg"><a href="#p28" data-go="28"><span>Rules learned the hard way</span><span class="dots"></span><span class="n">28</span></a></li></ul><div class="foot"><span>ANNEX</span><span>2</span></div></section>
+<section class="page contents" data-page="3"><h2>Contents (continued)</h2><ul class="toclist"><li class="ch"><a href="#p30" data-go="30"><span>5. Proving the nearest neighbours</span><span class="dots"></span><span class="n">30</span></a></li><li class="pg"><a href="#p31" data-go="31"><span>Lower bounds, by example</span><span class="dots"></span><span class="n">31</span></a></li><li class="pg"><a href="#p32" data-go="32"><span>Bits a few at a time</span><span class="dots"></span><span class="n">32</span></a></li><li class="pg"><a href="#p33" data-go="33"><span>When rounding lies</span><span class="dots"></span><span class="n">33</span></a></li><li class="pg"><a href="#p34" data-go="34"><span>A proof is not always faster</span><span class="dots"></span><span class="n">34</span></a></li><li class="ch"><a href="#p36" data-go="36"><span>6. Choosing the strategy</span><span class="dots"></span><span class="n">36</span></a></li><li class="pg"><a href="#p37" data-go="37"><span>One knob, eight times</span><span class="dots"></span><span class="n">37</span></a></li><li class="pg"><a href="#p38" data-go="38"><span>Predicting before querying</span><span class="dots"></span><span class="n">38</span></a></li><li class="pg"><a href="#p39" data-go="39"><span>The first fit failed</span><span class="dots"></span><span class="n">39</span></a></li><li class="ch"><a href="#p40" data-go="40"><span>7. Same answer on every machine</span><span class="dots"></span><span class="n">40</span></a></li><li class="pg"><a href="#p41" data-go="41"><span>What &#x27;same&#x27; means</span><span class="dots"></span><span class="n">41</span></a></li><li class="pg"><a href="#p42" data-go="42"><span>The test matrix</span><span class="dots"></span><span class="n">42</span></a></li><li class="pg"><a href="#p43" data-go="43"><span>A crash that was not ours</span><span class="dots"></span><span class="n">43</span></a></li><li class="ch"><a href="#p44" data-go="44"><span>8. Many agents, one memory</span><span class="dots"></span><span class="n">44</span></a></li><li class="pg"><a href="#p45" data-go="45"><span>Versions and snapshots</span><span class="dots"></span><span class="n">45</span></a></li><li class="pg"><a href="#p46" data-go="46"><span>Lost updates</span><span class="dots"></span><span class="n">46</span></a></li><li class="pg"><a href="#p47" data-go="47"><span>Half a transaction</span><span class="dots"></span><span class="n">47</span></a></li><li class="pg"><a href="#p48" data-go="48"><span>Filters that explain themselves</span><span class="dots"></span><span class="n">48</span></a></li><li class="ch"><a href="#p50" data-go="50"><span>9. Erasure, end to end</span><span class="dots"></span><span class="n">50</span></a></li><li class="pg"><a href="#p51" data-go="51"><span>Delete is not erase</span><span class="dots"></span><span class="n">51</span></a></li><li class="pg"><a href="#p52" data-go="52"><span>The erase protocol</span><span class="dots"></span><span class="n">52</span></a></li></ul><div class="foot"><span>ANNEX</span><span>3</span></div></section>
+<section class="page contents" data-page="4"><h2>Contents (continued)</h2><ul class="toclist"><li class="pg"><a href="#p53" data-go="53"><span>Checked on the disk itself</span><span class="dots"></span><span class="n">53</span></a></li><li class="pg"><a href="#p54" data-go="54"><span>Backups, replicas and the receipt</span><span class="dots"></span><span class="n">54</span></a></li><li class="ch"><a href="#p56" data-go="56"><span>10. Two devices, one memory</span><span class="dots"></span><span class="n">56</span></a></li><li class="pg"><a href="#p57" data-go="57"><span>Merging without losing</span><span class="dots"></span><span class="n">57</span></a></li><li class="pg"><a href="#p58" data-go="58"><span>The bug in the textbook</span><span class="dots"></span><span class="n">58</span></a></li><li class="pg"><a href="#p59" data-go="59"><span>The fix, and how it was checked</span><span class="dots"></span><span class="n">59</span></a></li><li class="ch"><a href="#p60" data-go="60"><span>11. Attacks on memory</span><span class="dots"></span><span class="n">60</span></a></li><li class="pg"><a href="#p61" data-go="61"><span>Black holes</span><span class="dots"></span><span class="n">61</span></a></li><li class="pg"><a href="#p62" data-go="62"><span>Poisoning by conversation</span><span class="dots"></span><span class="n">62</span></a></li><li class="pg"><a href="#p63" data-go="63"><span>The filter that opens the door</span><span class="dots"></span><span class="n">63</span></a></li><li class="ch"><a href="#p64" data-go="64"><span>12. What the test suites found</span><span class="dots"></span><span class="n">64</span></a></li><li class="pg"><a href="#p65" data-go="65"><span>Deleting the wrong directory</span><span class="dots"></span><span class="n">65</span></a></li><li class="pg"><a href="#p66" data-go="66"><span>The id that dropped a collection</span><span class="dots"></span><span class="n">66</span></a></li><li class="pg"><a href="#p67" data-go="67"><span>All the defects</span><span class="dots"></span><span class="n">67</span></a></li><li class="ch"><a href="#p68" data-go="68"><span>13. How claims are checked</span><span class="dots"></span><span class="n">68</span></a></li><li class="pg"><a href="#p69" data-go="69"><span>Zero trust in practice</span><span class="dots"></span><span class="n">69</span></a></li><li class="pg"><a href="#p70" data-go="70"><span>When the checking was wrong</span><span class="dots"></span><span class="n">70</span></a></li><li class="pg"><a href="#p71" data-go="71"><span>What is still open</span><span class="dots"></span><span class="n">71</span></a></li></ul><div class="foot"><span>ANNEX</span><span>4</span></div></section>
+<section class="page blank nofoot" data-page="5"></section>
+<section class="page opener" data-page="6"><div class="num">1</div><div class="kicker">Chapter 1</div>
 <h1>What ANNEX is, and why it exists</h1>
 <p class="lead">A search engine that finds things by meaning, built from scratch so every part can be understood.</p>
-<div class="foot"><span>1. What ANNEX is</span><span>4</span></div></section>
-<section class="page " data-page="5">
+<div class="foot"><span>1. What ANNEX is</span><span>6</span></div></section>
+<section class="page " data-page="7">
 <h2>The problem in plain words</h2>
 <p>AI models turn text, images or audio into a list of numbers called an <b>embedding</b>. Two things that mean similar things get similar numbers. "Cheap flights to Paris" and "low-cost airfare France" land close together; "banana bread" lands far away.</p>
 <p>To search by meaning you embed the question, then find the stored embeddings closest to it. With 10 million stored, comparing against every one is far too slow.</p>
 <h3>The trick</h3>
 <p>Build a <b>map</b> ahead of time. Each stored vector keeps links to a few near neighbours. A query enters the map anywhere and walks downhill towards closer and closer points, never visiting most of the data. This is <b>approximate nearest neighbour</b> (ANN) search. "Approximate" means it can miss the true best match, so the key number is <b>recall</b>: of the real top 10, how many did it return?</p>
 <div class="note">Recall and speed trade against each other. Every result in this book is a point on that trade-off.</div>
-<div class="foot"><span>1. What ANNEX is</span><span>5</span></div></section>
-<section class="page " data-page="6">
+<div class="foot"><span>1. What ANNEX is</span><span>7</span></div></section>
+<section class="page " data-page="8">
+<h2>A picture of meaning</h2>
+<p>Real embeddings have hundreds of dimensions; two are enough to see the idea. Each dot is a stored sentence, placed by its embedding. Sentences about the same thing cluster.</p>
+<svg viewBox="0 0 400 230" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<rect x="1" y="1" width="398" height="228" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#00938a"><circle cx="70" cy="60" r="4"/><circle cx="92" cy="48" r="4"/><circle cx="58" cy="85" r="4"/><circle cx="96" cy="78" r="4"/><circle cx="80" cy="96" r="4"/></g>
+<text x="40" y="128" fill="#5d6b67">travel</text>
+<g fill="#c85f1a"><circle cx="300" cy="50" r="4"/><circle cx="330" cy="70" r="4"/><circle cx="318" cy="40" r="4"/><circle cx="345" cy="52" r="4"/></g>
+<text x="300" y="98" fill="#5d6b67">cooking</text>
+<g fill="#5b63c4"><circle cx="230" cy="175" r="4"/><circle cx="255" cy="190" r="4"/><circle cx="210" cy="195" r="4"/><circle cx="240" cy="160" r="4"/></g>
+<text x="270" y="210" fill="#5d6b67">sport</text>
+<path d="M150 95 l5 -10 l5 10 l-10 -6 h10z" fill="#1c2422"/>
+<text x="164" y="92" fill="#1c2422" font-weight="600">query: "cheap trip to Rome"</text>
+<g stroke="#9c540a" stroke-width="1.2" fill="none" stroke-dasharray="3 3"><path d="M150 91 L96 78"/><path d="M150 91 L92 48"/><path d="M150 91 L80 96"/></g>
+<circle cx="96" cy="78" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/><circle cx="92" cy="48" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/><circle cx="80" cy="96" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/>
+<text x="20" y="160" fill="#5d6b67">ringed: the 3 nearest neighbours,</text><text x="20" y="173" fill="#5d6b67">the answer to a top-3 search</text>
+</svg>
+<p>"Nearest" is measured with a distance (Euclidean, or cosine for direction only). A <b>top-k search</b> returns the k stored items with the smallest distance to the query.</p>
+<div class="foot"><span>1. What ANNEX is</span><span>8</span></div></section>
+<section class="page " data-page="9">
+<h2>How the map is searched</h2>
+<p>HNSW (Hierarchical Navigable Small World) stacks a few graphs. The top layers hold few nodes joined by long links; the bottom layer holds everything joined by short links. A search drops down layer by layer, walking greedily towards the query.</p>
+<svg viewBox="0 0 400 220" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g fill="none" stroke="#d9d2bf"><path d="M40 20 h320 l-30 40 h-320z" fill="#fff"/><path d="M40 85 h320 l-30 40 h-320z" fill="#fff"/><path d="M40 150 h320 l-30 40 h-320z" fill="#fff"/></g>
+<g fill="#5d6b67"><text x="365" y="45">layer 2</text><text x="365" y="110">layer 1</text><text x="365" y="175">layer 0</text></g>
+<g stroke="#9cb3ae" stroke-width="1" fill="none"><path d="M70 40 L250 38"/><path d="M70 105 L150 100 L250 103 L290 110"/><path d="M60 170 L100 168 L150 165 L190 172 L230 168 L250 168 L270 175 L300 170"/></g>
+<g fill="#00938a"><circle cx="70" cy="40" r="4"/><circle cx="250" cy="38" r="4"/><circle cx="70" cy="105" r="4"/><circle cx="150" cy="100" r="4"/><circle cx="250" cy="103" r="4"/><circle cx="290" cy="110" r="4"/><circle cx="60" cy="170" r="4"/><circle cx="100" cy="168" r="4"/><circle cx="150" cy="165" r="4"/><circle cx="190" cy="172" r="4"/><circle cx="230" cy="168" r="4"/><circle cx="250" cy="168" r="4"/><circle cx="270" cy="175" r="4"/><circle cx="300" cy="170" r="4"/></g>
+<g stroke="#9c540a" stroke-width="2" fill="none"><path d="M70 40 L250 38"/><path d="M250 38 V103"/><path d="M250 103 L290 110"/><path d="M290 110 V170"/><path d="M290 170 L270 175"/></g>
+<path d="M266 180 l4 -9 l4 9 l-8 -5 h8z" fill="#1c2422"/><text x="250" y="206" fill="#1c2422" font-weight="600">query lands here</text>
+<text x="52" y="30" fill="#9c540a">enter</text>
+</svg>
+<p>The walk compares the query with a few hundred vectors instead of all of them. It can stop at a local best and miss the true neighbour: that is why HNSW is <b>approximate</b>, and why ANNEX's later chapters add a way to <b>prove</b> an answer.</p>
+<div class="foot"><span>1. What ANNEX is</span><span>9</span></div></section>
+<section class="page " data-page="10">
 <h2>What ANNEX provides</h2>
 <table>
 <tr><th>Capability</th><th>What it means</th></tr>
@@ -54,8 +89,8 @@
 <tr><td>Serving</td><td>HTTP API (FastAPI), CLI, and a Python library</td></tr>
 <tr><td>Native speed</td><td>Optional Rust kernel for hot loops</td></tr>
 </table>
-<div class="foot"><span>1. What ANNEX is</span><span>6</span></div></section>
-<section class="page " data-page="7">
+<div class="foot"><span>1. What ANNEX is</span><span>10</span></div></section>
+<section class="page " data-page="11">
 <h2>Why build it from scratch</h2>
 <p>The practical way to build a vector database is to wrap FAISS and SQLite. That is the right call for a product with a deadline. This project has a different aim: the artefact is the <b>understanding</b>. A wrapper around FAISS shows you can read its README.</p>
 <p>So the graph index, quantiser, log, segments, MVCC, inverted index, rank fusion, planner and consensus protocol are all implemented directly. NumPy supplies arrays and BLAS, not algorithms.</p>
@@ -66,12 +101,12 @@
 <li>Its edge is to be <b>explainable, embedded and verifiable</b>, not the highest QPS.</li>
 </ul>
 <p>The decision is recorded in <code>docs/adr/0001</code>; the native-code scope in <code>0007</code>.</p>
-<div class="foot"><span>1. What ANNEX is</span><span>7</span></div></section>
-<section class="page opener" data-page="8"><div class="num">2</div><div class="kicker">Chapter 2</div>
+<div class="foot"><span>1. What ANNEX is</span><span>11</span></div></section>
+<section class="page opener" data-page="12"><div class="num">2</div><div class="kicker">Chapter 2</div>
 <h1>The shape of the system</h1>
 <p class="lead">Five layers, each knowing only the one beneath it.</p>
-<div class="foot"><span>2. Architecture</span><span>8</span></div></section>
-<section class="page " data-page="9">
+<div class="foot"><span>2. Architecture</span><span>12</span></div></section>
+<section class="page " data-page="13">
 <h2>The layers</h2>
 <svg viewBox="0 0 400 330" font-family="IBM Plex Sans, sans-serif" font-size="11">
 <defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
@@ -95,8 +130,8 @@
 <g stroke="#0a6a67" stroke-width="1.4" marker-end="url(#a)"><path d="M200 50V73"/><path d="M200 145V168"/><path d="M200 210V233"/></g>
 </svg>
 <p>The cluster layer sits beside the stack: it replicates <i>commands</i>, and each node applies them to its own collection.</p>
-<div class="foot"><span>2. Architecture</span><span>9</span></div></section>
-<section class="page " data-page="10">
+<div class="foot"><span>2. Architecture</span><span>13</span></div></section>
+<section class="page " data-page="14">
 <h2>A query's journey</h2>
 <ol>
 <li><b>Compile the filter.</b> The filter language becomes a function plus statistics about how many documents it keeps (its <i>selectivity</i>).</li>
@@ -107,8 +142,8 @@
 <li><b>Return</b> hits plus the plan that produced them.</li>
 </ol>
 <div class="note">Why a planner? A very selective filter leaves few candidates, so scanning them beats walking a graph that keeps hitting excluded nodes. The planner makes that call per query.</div>
-<div class="foot"><span>2. Architecture</span><span>10</span></div></section>
-<section class="page " data-page="11">
+<div class="foot"><span>2. Architecture</span><span>14</span></div></section>
+<section class="page " data-page="15">
 <h2>A write's journey</h2>
 <ol>
 <li>Append a CRC-checked frame to the <b>write-ahead log</b> (WAL).</li>
@@ -119,12 +154,21 @@
 <p>Read the manifest, load segments oldest first, replay the WAL tail. Higher sequence numbers win. A frame failing its CRC ends replay and the file is cut there: a half-written frame was never acknowledged, so dropping it is correct.</p>
 <h3>Updates never overwrite</h3>
 <p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
-<div class="foot"><span>2. Architecture</span><span>11</span></div></section>
-<section class="page opener" data-page="12"><div class="num">3</div><div class="kicker">Chapter 3</div>
+<div class="foot"><span>2. Architecture</span><span>15</span></div></section>
+<section class="page " data-page="16">
+<h2>How it compares today</h2>
+<p>Same data, same graph settings (M = 16, efConstruction = 200), one thread, against two C++ libraries.</p>
+<svg viewBox="0 0 400 236" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Recall against throughput for ANNEX, hnswlib and FAISS"><text x="0.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">SIFT-128, 20,000 vectors, 1 thread: recall@10 against queries per second</text><line x1="46" x2="336" y1="200.0" y2="200.0" stroke="#e4ddcc" stroke-width="1"/><text x="40.0" y="203.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">0.90</text><line x1="46" x2="336" y1="122.0" y2="122.0" stroke="#e4ddcc" stroke-width="1"/><text x="40.0" y="125.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">0.95</text><line x1="46" x2="336" y1="44.0" y2="44.0" stroke="#e4ddcc" stroke-width="1"/><text x="40.0" y="47.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">1.00</text><text x="46.0" y="214.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">100</text><text x="150.4" y="214.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">1K</text><text x="254.8" y="214.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">10K</text><text x="327.7" y="214.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">50K</text><text x="191.0" y="230.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">queries per second (log scale), higher ef to the left</text><polyline points="186.9,127.3 158.0,63.7 137.2,46.0 104.0,44.2 79.6,44.2 52.5,44.2" fill="none" stroke="#00938a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="186.9" cy="127.3" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=16: recall 0.9466, 2,236 q/s</title></circle><circle cx="158.0" cy="63.7" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=32: recall 0.9874, 1,182 q/s</title></circle><circle cx="137.2" cy="46.0" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=64: recall 0.9987, 747 q/s</title></circle><circle cx="104.0" cy="44.2" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=128: recall 0.9999, 360 q/s</title></circle><circle cx="79.6" cy="44.2" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=256: recall 0.9999, 210 q/s</title></circle><circle cx="52.5" cy="44.2" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>ANNEX (Python), ef=512: recall 0.9999, 116 q/s</title></circle><polyline points="325.0,164.4 301.5,77.7 277.7,49.0 250.6,44.5 224.9,44.0 197.4,44.2" fill="none" stroke="#c85f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="325.0" cy="164.4" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=16: recall 0.9228, 47,091 q/s</title></circle><circle cx="301.5" cy="77.7" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=32: recall 0.9784, 28,021 q/s</title></circle><circle cx="277.7" cy="49.0" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=64: recall 0.9968, 16,584 q/s</title></circle><circle cx="250.6" cy="44.5" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=128: recall 0.9997, 9,112 q/s</title></circle><circle cx="224.9" cy="44.0" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=256: recall 1.0, 5,169 q/s</title></circle><circle cx="197.4" cy="44.2" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>hnswlib (C++), ef=512: recall 0.9999, 2,823 q/s</title></circle><polyline points="298.6,159.0 282.6,75.0 274.3,48.7 247.0,44.6 219.8,44.2 191.4,44.2" fill="none" stroke="#5b63c4" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="298.6" cy="159.0" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=16: recall 0.9263, 26,318 q/s</title></circle><circle cx="282.6" cy="75.0" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=32: recall 0.9801, 18,478 q/s</title></circle><circle cx="274.3" cy="48.7" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=64: recall 0.997, 15,371 q/s</title></circle><circle cx="247.0" cy="44.6" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=128: recall 0.9996, 8,425 q/s</title></circle><circle cx="219.8" cy="44.2" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=256: recall 0.9999, 4,624 q/s</title></circle><circle cx="191.4" cy="44.2" r="4" fill="#5b63c4" stroke="#fbf9f3" stroke-width="2"><title>FAISS (C++), ef=512: recall 0.9999, 2,472 q/s</title></circle><rect x="46" y="22" width="10" height="10" rx="2" fill="#00938a"/><text x="60.0" y="30.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">ANNEX (Python)</text><rect x="146.39999999999998" y="22" width="10" height="10" rx="2" fill="#c85f1a"/><text x="160.4" y="30.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">hnswlib (C++)</text><rect x="241.2" y="22" width="10" height="10" rx="2" fill="#5b63c4"/><text x="255.2" y="30.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">FAISS (C++)</text></svg>
+
+<p>ANNEX reaches the same recall, but its Python graph walk is <b>10 to 20 times slower</b> per query, and it inserts only about <b>130 vectors a second</b>. That gap is why the framework in the next chapters moves the hot path to a Rust kernel and asks a sharper question than speed: can the answer be <i>proved</i>?</p>
+<p class="kicker" style="margin-top:.6em">Source: benchmarks/baseline-sift-n20000.json</p>
+<div class="foot"><span>2. Architecture</span><span>16</span></div></section>
+<section class="page blank nofoot" data-page="17"></section>
+<section class="page opener" data-page="18"><div class="num">3</div><div class="kicker">Chapter 3</div>
 <h1>Search with a filter</h1>
 <p class="lead">"The five closest documents, but only from this team, since 2020." Harder than it sounds, and where the first real speed-up came from.</p>
-<div class="foot"><span>3. Filtered search</span><span>12</span></div></section>
-<section class="page " data-page="13">
+<div class="foot"><span>3. Filtered search</span><span>18</span></div></section>
+<section class="page " data-page="19">
 <h2>Why filters are hard</h2>
 <p>The graph index finds close vectors without looking at most of the data. A filter breaks that: the closest vectors may all be excluded, so the walk spends its effort on nodes it must throw away.</p>
 <h3>Three ways to answer</h3>
@@ -136,8 +180,8 @@
 </table>
 <p><b>Selectivity</b> is the fraction of documents a filter keeps. Choosing among the three is the planner's job, and it needs that number.</p>
 <div class="note">Recall stays at 1.000 in every result here. The changes made the same answer cheaper; none traded accuracy for speed.</div>
-<div class="foot"><span>3. Filtered search</span><span>13</span></div></section>
-<section class="page " data-page="14">
+<div class="foot"><span>3. Filtered search</span><span>19</span></div></section>
+<section class="page " data-page="20">
 <h2>What was really slow</h2>
 <p>The plan was an ACORN-style graph walk. Before building more, the whole path a user runs was measured, on 20,000 SIFT vectors.</p>
 <table>
@@ -151,8 +195,8 @@
 <li>The filter, a Python function, was evaluated on <b>every</b> document before each exact scan: about 20 ms whatever the filter.</li>
 <li>Selectivity was a fixed guess (each equality clause cuts 10x). It said 0.1 for filters whose true value was 0.5 and 0.01, so the planner chose blind.</li>
 </ol>
-<div class="foot"><span>3. Filtered search</span><span>14</span></div></section>
-<section class="page " data-page="15">
+<div class="foot"><span>3. Filtered search</span><span>20</span></div></section>
+<section class="page " data-page="21">
 <h2>The fixes</h2>
 <h3>Payload index</h3>
 <p>For equality and range filters, a dictionary (<code>field &rarr; value &rarr; keys</code>) or a sorted list gives the candidate documents directly. It is built the first time a query needs it and kept current on every write. It only narrows: the filter still decides each result, so an indexed query cannot differ from an unindexed one.</p>
@@ -162,8 +206,8 @@
 <p>If the walk returns too few results, the collection runs the exact scan instead, so a stranded walk can never silently lose results.</p>
 <h3>Three-way costing</h3>
 <p><code>EXPLAIN</code> now reports scan, traverse and acorn costs side by side, with the reason for the choice.</p>
-<div class="foot"><span>3. Filtered search</span><span>15</span></div></section>
-<section class="page " data-page="16">
+<div class="foot"><span>3. Filtered search</span><span>21</span></div></section>
+<section class="page " data-page="22">
 <h2>Results</h2>
 <table>
 <tr><th>Filter keeps</th><th>Before</th><th>After</th></tr>
@@ -176,8 +220,594 @@
 <h3>What went wrong</h3>
 <p>The graph work alone cut distance computations 35 times at 2% selectivity yet moved wall-clock only 1.1 times: the Python filter call, not the distance, dominated. The first cost model fitted time to filter calls and underpriced the walk 2.5 times once the real, dearer filter was included. It was refitted against the end-to-end numbers.</p>
 <p class="note">Lesson: profile the path the user runs, not the component you were asked about.</p>
-<div class="foot"><span>3. Filtered search</span><span>16</span></div></section>
-<section class="page back-cover nofoot" data-page="17"><div><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><p>ANNEX<br><span>3 chapters so far</span></p></div></section>
+<div class="foot"><span>3. Filtered search</span><span>22</span></div></section>
+<section class="page blank nofoot" data-page="23"></section>
+<section class="page opener" data-page="24"><div class="num">4</div><div class="kicker">Chapter 4</div>
+<h1>PROVE: memory you can check</h1>
+<p class="lead">Most vector databases answer "probably these". PROVE is the framework ANNEX is being rebuilt around: answer "exactly these, and here is why", and say so when it cannot.</p>
+<div class="foot"><span>4. PROVE: memory you can check</span><span>24</span></div></section>
+<section class="page " data-page="25">
+<h2>Why "approximate" is not enough for AI memory</h2>
+<p>A chat search that misses one of ten results is a minor annoyance. An AI agent that acts on retrieved memory is different:</p>
+<table>
+<tr><th>The agent asks</th><th>If the right record is missed</th></tr>
+<tr><td>"Allergies of patient 30789?"</td><td>It proceeds as if there are none</td></tr>
+<tr><td>"Has this invoice been paid?"</td><td>It pays twice</td></tr>
+<tr><td>"What did the user ask me to forget?"</td><td>It repeats erased data</td></tr>
+</table>
+<p>An approximate index reports a <b>recall</b> measured on a benchmark, not on this query. Nothing in the answer says whether this particular result is complete.</p>
+<div class="note">PROVE's promise: every answer is either <b>exact</b>, with evidence, or labelled with the weaker guarantee it actually meets. Never silently approximate.</div>
+<p>The rest of this chapter names the parts; later chapters show each one built, attacked and measured.</p>
+<div class="foot"><span>4. PROVE: memory you can check</span><span>25</span></div></section>
+<section class="page " data-page="26">
+<h2>The five parts</h2>
+<svg viewBox="0 0 400 250" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g font-weight="700" font-size="22" fill="#fff" text-anchor="middle">
+<rect x="6" y="8" width="70" height="56" rx="8" fill="#00938a"/><text x="41" y="46">P</text>
+<rect x="84" y="8" width="70" height="56" rx="8" fill="#00938a"/><text x="119" y="46">R</text>
+<rect x="162" y="8" width="70" height="56" rx="8" fill="#00938a"/><text x="197" y="46">O</text>
+<rect x="240" y="8" width="70" height="56" rx="8" fill="#c85f1a"/><text x="275" y="46">V</text>
+<rect x="318" y="8" width="70" height="56" rx="8" fill="#00938a"/><text x="353" y="46">E</text>
+</g>
+<g fill="#1c2422" text-anchor="middle" font-weight="600"><text x="41" y="80">Progressive</text><text x="119" y="80">Retention</text><text x="197" y="80">Objectives</text><text x="275" y="80">Verified</text><text x="353" y="80">Execution</text></g>
+<g fill="#5d6b67" text-anchor="middle" font-size="9">
+<text x="41" y="94">a few bits per</text><text x="41" y="106">vector first,</text><text x="41" y="118">more only</text><text x="41" y="130">where needed</text>
+<text x="119" y="94">versions, time,</text><text x="119" y="106">provenance,</text><text x="119" y="118">erasure that</text><text x="119" y="130">really erases</text>
+<text x="197" y="94">a contract per</text><text x="197" y="106">query: exact or</text><text x="197" y="118">calibrated,</text><text x="197" y="130">latency, cost</text>
+<text x="275" y="94">answers come</text><text x="275" y="106">with a certificate</text><text x="275" y="118">that can be</text><text x="275" y="130">checked</text>
+<text x="353" y="94">SIMD kernels that</text><text x="353" y="106">give the same</text><text x="353" y="118">bits on every</text><text x="353" y="130">machine</text>
+</g>
+<rect x="6" y="150" width="382" height="92" rx="8" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="18" y="170" font-weight="600">One query, end to end</text>
+<text x="18" y="188">client sends query + contract  →  planner checks the embedding space and the filter</text>
+<text x="18" y="204">→  picks plain scan or progressive proof (by measured cost)  →  exact answer</text>
+<text x="18" y="220">→  certificate: strategy, bytes read, self-check, filter diagnostics, snapshot,</text>
+<text x="18" y="236">     consistency level, erasures applied since the snapshot opened</text></g>
+</svg>
+<p>V is the heart: the others exist to make verified answers cheap (P, E), meaningful over time (R) and requested explicitly (O).</p>
+<div class="foot"><span>4. PROVE: memory you can check</span><span>26</span></div></section>
+<section class="page " data-page="27">
+<h2>A certificate, by example</h2>
+<p>Not returned by the engine yet (phase C); the Rust prototype prints these quantities as a stats line. The designed format, with measured numbers for a SIFT query over 1 million vectors:</p>
+<pre>{ "hits": [ ...10 ids, exact distances... ],
+  "certificate": {
+    "strategy": "progressive_proof",
+    "guarantee": "exact",
+    "scope": 1000000,
+    "bytes_read": 32000000,
+    "full_scan_bytes": 512000000,
+    "self_check": "0 violations",
+    "space_guard": "pass",
+    "filter_diagnostics": [],
+    "snapshot": 81530,
+    "redactions_since_snapshot": 0 } }</pre>
+<ul>
+<li><b>guarantee</b>: "exact", "calibrated (95%)", or "partial (coverage 0.8)" when a latency budget cut the work short.</li>
+<li><b>bytes_read</b>: 4.4 ms median, reading 32 MB of compact codes instead of 512 MB of floats.</li>
+<li><b>space_guard</b>: fails when the query came from a different embedding model; <b>snapshot</b>: the log position the answer reflects.</li>
+<li><b>self_check</b>: across SIFT, Deep and OpenAI data, 8.2 million bounds were re-derived with 0 violations; an injected 1% fault was caught on every dataset.</li>
+</ul>
+<div class="foot"><span>4. PROVE: memory you can check</span><span>27</span></div></section>
+<section class="page " data-page="28">
+<h2>Rules learned the hard way</h2>
+<p>PROVE has 21 design rules. Each exists because a measured failure required it. A few:</p>
+<table>
+<tr><th>Rule</th><th>Because</th></tr>
+<tr><td>R1 Answers depend only on data and query, never on the index's internals</td><td>Different bit schedules must give identical results (they do: chapter 7)</td></tr>
+<tr><td>R10 Safety margins are derived, not guessed</td><td>A guessed rounding margin produced 1,190 invalid bounds</td></tr>
+<tr><td>R11 The cheapest proof wins</td><td>Below ~100k vectors a plain scan beats the clever proof</td></tr>
+<tr><td>R17 Readers see only complete writes</td><td>Snapshots saw half a transaction under load</td></tr>
+<tr><td>R18 Identifiers survive every transport</td><td>Deleting a document called <code>..</code> dropped a whole collection</td></tr>
+<tr><td>R19 Erasure leaves no payload</td><td>"Deleted" data sat in freed disk blocks</td></tr>
+<tr><td>R20 Scope comes from write authority</td><td>Filtering by patient handed an attacker every victim query</td></tr>
+</table>
+<p class="kicker">Full list: docs/framework/PROVE.md</p>
+<div class="foot"><span>4. PROVE: memory you can check</span><span>28</span></div></section>
+<section class="page blank nofoot" data-page="29"></section>
+<section class="page opener" data-page="30"><div class="num">5</div><div class="kicker">Chapter 5</div>
+<h1>Proving the nearest neighbours</h1>
+<p class="lead">How to be certain no stored vector is closer than the ten returned, while reading only a few bits of most of them.</p>
+<div class="foot"><span>5. Proving the nearest neighbours</span><span>30</span></div></section>
+<section class="page " data-page="31">
+<h2>Lower bounds, by example</h2>
+<p>Cut each dimension into a few ranges; every vector then lives in a small box (a <b>cell</b>), and a cell number costs a few bits instead of a full float.</p>
+<svg viewBox="0 0 400 236" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g stroke="#d9d2bf" fill="#fff"><rect x="20" y="10" width="216" height="216"/></g>
+<g fill="#ece6d6"><rect x="20" y="10" width="54" height="54"/><rect x="182" y="172" width="54" height="54"/><rect x="182" y="10" width="54" height="54"/><rect x="20" y="172" width="54" height="54"/></g>
+<g stroke="#d9d2bf"><path d="M74 10V226M128 10V226M182 10V226M20 64H236M20 118H236M20 172H236"/></g>
+<circle cx="110" cy="100" r="62" fill="#00938a" fill-opacity=".08" stroke="#00938a" stroke-width="1.4"/>
+<rect x="182" y="64" width="54" height="54" fill="#c85f1a" fill-opacity=".14" stroke="#c85f1a" stroke-width="1.4"/>
+<circle cx="214" cy="84" r="4" fill="#c85f1a"/><text x="220" y="80" fill="#1c2422">x</text>
+<g stroke-width="1.6" fill="none"><path d="M110 100 L182 100" stroke="#9c540a" stroke-dasharray="4 3"/><path d="M110 100 L214 84" stroke="#1c2422"/></g>
+<path d="M105 105 l5 -10 l5 10 l-10 -6 h10z" fill="#1c2422"/><text x="94" y="120" fill="#1c2422" font-weight="600">q</text>
+<g fill="#1c2422"><text x="250" y="28" font-weight="600">How one vector is skipped</text>
+<text x="250" y="48">dashed: distance from q to</text><text x="250" y="61">the box, a lower bound</text>
+<text x="250" y="81">solid: the true distance to x</text><text x="250" y="94">(needs x's full vector)</text>
+<text x="250" y="114" fill="#00938a">circle: distance of the 10th</text><text x="250" y="127" fill="#00938a">best found so far (τ)</text>
+<text x="250" y="147">If the bound is already</text><text x="250" y="160">larger than τ, x cannot be</text><text x="250" y="173">in the top 10. Skip it.</text>
+<text x="250" y="197" fill="#5d6b67">shaded cells: every vector</text><text x="250" y="210" fill="#5d6b67">inside is skipped unread</text></g>
+</svg>
+<p>The answer is exact because a vector is only ever skipped when its bound proves it cannot qualify. The bound must be a true lower bound; two pages on, rounding breaks that.</p>
+<div class="foot"><span>5. Proving the nearest neighbours</span><span>31</span></div></section>
+<section class="page " data-page="32">
+<h2>Bits a few at a time</h2>
+<p>The prototype stores each vector's cells at several resolutions and refines only the vectors whose bound still overlaps τ. Measured on SIFT, 300,000 vectors, schedule 3,4,5,7 bits per dimension:</p>
+<svg viewBox="0 0 400 194" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g fill="#00938a"><rect x="10" y="20" width="380" height="26" rx="4"/></g>
+<rect x="160" y="62" width="80" height="22" rx="4" fill="#00938a"/>
+<rect x="185" y="100" width="30" height="22" rx="4" fill="#00938a"/>
+<rect x="193" y="138" width="14" height="22" rx="4" fill="#c85f1a"/>
+<g fill="#fff" font-weight="600"><text x="200" y="37" text-anchor="middle">300,000 vectors: level 1 (3 bits/dim), one SIMD pass</text></g>
+<g fill="#1c2422"><text x="250" y="72">357 still overlap τ</text><text x="250" y="84">→ level 2</text>
+<text x="225" y="115">74 → level 3</text>
+<text x="215" y="153">31 → exact distance (float64)</text></g>
+<g fill="#5d6b67" font-size="9"><text x="10" y="176">Plus 640 exact distances up front to tighten τ. Total: 2.5 ms and 17 MB read,</text><text x="10" y="188">against 12.2 ms and 154 MB for a full scan.</text></g>
+</svg>
+<p>The first pass looks up 16-entry tables of precomputed bounds with AVX-512 shuffle instructions: 32 vectors per instruction, sums saturating at 65,535 so an overflow can only <i>lower</i> a bound, never raise it.</p>
+<div class="note">Rotating the data first (PCA) and giving more bits to high-variance directions tightens the bounds 8-10 times on SIFT and text embeddings; on GloVe it gains nothing. That is why the schedule is chosen per collection (chapter 6).</div>
+<div class="foot"><span>5. Proving the nearest neighbours</span><span>32</span></div></section>
+<section class="page " data-page="33">
+<h2>When rounding lies</h2>
+<p>Bounds are computed in floating point. If rounding makes a bound a hair <i>too large</i>, a vector that belongs in the top 10 can be skipped, and the "proof" is false.</p>
+<p>The first version guessed a safety margin (widen every cell by 10<sup>-9</sup>). An attack built to break it (data of rank 1-3 at scale 10<sup>6</sup>, every vector duplicated, queries equal to stored vectors) produced:</p>
+<table>
+<tr><th>Attack</th><th>Guessed margin</th><th>Derived margin</th></tr>
+<tr><td>rank-1, d = 256</td><td>10 invalid bounds</td><td>0</td></tr>
+<tr><td>rank-3, d = 1024</td><td><b>610-1,190 invalid bounds</b></td><td>0</td></tr>
+<tr><td>SIFT 1M (normal data): work</td><td>4,247 survivors</td><td>4,247 (no cost)</td></tr>
+</table>
+<p>The derived margin follows the standard error bound for a d-term dot product: each rotated coordinate is within g·|x − μ|·max|R<sub>j</sub>| of exact, with g = (d+1)u / (1 − (d+1)u) and u = 2<sup>-53</sup>. It grows with the vector's size, which the guess ignored.</p>
+<div class="note warn">The answers were still correct under the guessed margin, only because ties and redundant exact checks hid the bad bounds. A test of answers alone would have passed a broken proof.</div>
+<div class="foot"><span>5. Proving the nearest neighbours</span><span>33</span></div></section>
+<section class="page " data-page="34">
+<h2>A proof is not always faster</h2>
+<p>Computing every distance (a <b>plain scan</b>) is also a proof: nothing is skipped. It wins on small collections because it has no setup cost.</p>
+<svg viewBox="0 0 400 240" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Latency of plain scan and progressive proof by collection size"><text x="44.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">SIFT-128, median ms per query (4 cores), log scales</text><line x1="44" x2="348" y1="204.0" y2="204.0" stroke="#e4ddcc" stroke-width="1"/><text x="38.0" y="207.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">0.3</text><line x1="44" x2="348" y1="167.6" y2="167.6" stroke="#e4ddcc" stroke-width="1"/><text x="38.0" y="170.6" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">1</text><line x1="44" x2="348" y1="134.5" y2="134.5" stroke="#e4ddcc" stroke-width="1"/><text x="38.0" y="137.5" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">3</text><line x1="44" x2="348" y1="98.1" y2="98.1" stroke="#e4ddcc" stroke-width="1"/><text x="38.0" y="101.1" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">10</text><line x1="44" x2="348" y1="64.9" y2="64.9" stroke="#e4ddcc" stroke-width="1"/><text x="38.0" y="67.9" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">30</text><text x="44.0" y="218.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">10k</text><text x="116.5" y="218.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">30k</text><text x="196.0" y="218.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">100k</text><text x="268.5" y="218.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">300k</text><text x="348.0" y="218.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">1M</text><text x="196.0" y="234.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">vectors in scope</text><polyline points="44.0,192.1 116.5,162.4 196.0,129.1 268.5,96.2 348.0,59.1" fill="none" stroke="#c85f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="44.0" cy="192.1" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>plain scan, 10,000 vectors: 0.445 ms</title></circle><circle cx="116.5" cy="162.4" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>plain scan, 30,000 vectors: 1.189 ms</title></circle><circle cx="196.0" cy="129.1" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>plain scan, 100,000 vectors: 3.583 ms</title></circle><circle cx="268.5" cy="96.2" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>plain scan, 300,000 vectors: 10.636 ms</title></circle><circle cx="348.0" cy="59.1" r="4" fill="#c85f1a" stroke="#fbf9f3" stroke-width="2"><title>plain scan, 1,000,000 vectors: 36.363 ms</title></circle><text x="356.0" y="62.1" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">36.4 ms</text><polyline points="44.0,153.1 116.5,147.0 196.0,133.3 268.5,132.5 348.0,119.0" fill="none" stroke="#00938a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="44.0" cy="153.1" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>progressive proof, 10,000 vectors: 1.618 ms</title></circle><circle cx="116.5" cy="147.0" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>progressive proof, 30,000 vectors: 1.984 ms</title></circle><circle cx="196.0" cy="133.3" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>progressive proof, 100,000 vectors: 3.116 ms</title></circle><circle cx="268.5" cy="132.5" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>progressive proof, 300,000 vectors: 3.198 ms</title></circle><circle cx="348.0" cy="119.0" r="4" fill="#00938a" stroke="#fbf9f3" stroke-width="2"><title>progressive proof, 1,000,000 vectors: 4.999 ms</title></circle><text x="356.0" y="122.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">5.0 ms</text><line x1="196.0" x2="196.0" y1="44" y2="204" stroke="#5d6b67" stroke-width="1"/><text x="200.0" y="54.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">crossover</text><rect x="44" y="22" width="10" height="10" rx="2" fill="#c85f1a"/><text x="58.0" y="30.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">plain scan</text><rect x="122.0" y="22" width="10" height="10" rx="2" fill="#00938a"/><text x="136.0" y="30.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">progressive proof</text></svg>
+
+<p>On SIFT the crossover sits near 100,000 vectors; at 1 million the progressive proof is 7.3 times faster. For 1536-d OpenAI embeddings it lies between 30,000 and 100,000. For bge-384 it depends on the bit schedule: above 200,000 with a poor one, between 30,000 and 100,000 with a good one. Many agent memories are smaller than that, so the plain scan is a common case, and rule R11 says: <b>the cheapest proof wins</b>.</p>
+<p class="kicker">Source: proofscan/crossover-results.json</p>
+<div class="foot"><span>5. Proving the nearest neighbours</span><span>34</span></div></section>
+<section class="page blank nofoot" data-page="35"></section>
+<section class="page opener" data-page="36"><div class="num">6</div><div class="kicker">Chapter 6</div>
+<h1>Choosing the strategy</h1>
+<p class="lead">Plain scan or progressive proof, and with which bits? The wrong choice costs up to eight times. The engine has to choose before the first query arrives.</p>
+<div class="foot"><span>6. Choosing the strategy</span><span>36</span></div></section>
+<section class="page " data-page="37">
+<h2>One knob, eight times</h2>
+<p>A <b>bit schedule</b> says how many bits per dimension each refinement level stores: "3,4,5,7" means 3 bits in the first pass, then 4, 5 and 7. More bits in the first pass cost more to scan but leave fewer survivors.</p>
+<svg viewBox="0 0 400 170" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Progressive proof time by bit schedule against the plain scan"><text x="0.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">bge-384, 100k vectors: mean ms per query, by bit schedule</text><text x="96.0" y="39.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">schedule 1,2,3,4</text><path d="M104,29 h242.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-242.0 z" fill="#00938a"><title>schedule 1,2,3,4: 42.938 ms</title></path><text x="356.0" y="39.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">42.9 ms</text><text x="96.0" y="63.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">schedule 2,3,4,6</text><path d="M104,53 h48.77157762355023 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-48.77157762355023 z" fill="#00938a"><title>schedule 2,3,4,6: 9.211 ms</title></path><text x="162.8" y="63.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">9.2 ms</text><text x="96.0" y="87.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">schedule 3,4,5,7</text><path d="M104,77 h20.784479947831752 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-20.784479947831752 z" fill="#00938a"><title>schedule 3,4,5,7: 4.326 ms</title></path><text x="134.8" y="87.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">4.3 ms</text><text x="96.0" y="111.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">schedule 4,5,6,8</text><path d="M104,101 h22.743863244678373 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-22.743863244678373 z" fill="#00938a"><title>schedule 4,5,6,8: 4.668 ms</title></path><text x="136.7" y="111.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">4.7 ms</text><text x="96.0" y="135.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">plain scan</text><path d="M104,125 h56.901299548185754 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-56.901299548185754 z" fill="#c85f1a"><title>plain scan: 10.63 ms</title></path><text x="170.9" y="135.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">10.6 ms</text><rect x="104" y="154" width="10" height="10" rx="2" fill="#00938a"/><text x="118.0" y="162.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">progressive proof</text><rect x="221.2" y="154" width="10" height="10" rx="2" fill="#c85f1a"/><text x="235.2" y="162.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">plain scan</text></svg>
+
+<p>Same data, same queries, same exact answers: the schedule alone moves the time from <b>4.3 ms to 42.9 ms</b>. With the worst schedule the proof is four times slower than simply computing every distance; with the best, 2.5 times faster.</p>
+<p class="kicker">Source: autotune/grid-results.json (80 measured configurations)</p>
+<div class="foot"><span>6. Choosing the strategy</span><span>37</span></div></section>
+<section class="page " data-page="38">
+<h2>Predicting before querying</h2>
+<svg viewBox="0 0 400 214" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<defs><marker id="t6" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.2">
+<rect x="10" y="8" width="180" height="40" rx="6"/><rect x="210" y="8" width="180" height="40" rx="6"/>
+<rect x="10" y="74" width="180" height="40" rx="6"/><rect x="210" y="74" width="180" height="40" rx="6"/>
+<rect x="110" y="140" width="180" height="40" rx="6" stroke="#c85f1a"/></g>
+<g fill="#1c2422" text-anchor="middle">
+<text x="100" y="25" font-weight="600">1. Pseudo-queries</text><text x="100" y="39">24 stored vectors held out</text>
+<text x="300" y="25" font-weight="600">2. Their true 10th distance</text><text x="300" y="39">one exact scan each</text>
+<text x="100" y="91" font-weight="600">3. For each schedule</text><text x="100" y="105">count bounds ≤ that distance</text>
+<text x="300" y="91" font-weight="600">4. Cost model</text><text x="300" y="105">survivors → milliseconds</text>
+<text x="200" y="157" font-weight="600">5. Pick the cheapest</text><text x="200" y="171">of 4 schedules + plain scan</text></g>
+<g stroke="#0a6a67" stroke-width="1.2" marker-end="url(#t6)" fill="none"><path d="M190 28H207"/><path d="M300 48V58H100V71"/><path d="M190 94H207"/><path d="M300 114V126H200V137"/></g>
+<text x="200" y="204" text-anchor="middle" fill="#5d6b67">cost model constants: fitted on measured runs, per machine</text>
+</svg>
+<p>Step 3 needs no queries from users: a held-out stored vector behaves like a query from the same distribution. Its predicted survivor fraction was off by a median of <b>0.007</b> (0.7 percentage points) from what real queries measured.</p>
+<div class="foot"><span>6. Choosing the strategy</span><span>38</span></div></section>
+<section class="page " data-page="39">
+<h2>The first fit failed</h2>
+<p>Validated leave-one-dataset-out: fit the cost model on four datasets, predict the fifth, compare against measured times.</p>
+<table>
+<tr><th></th><th>First fit</th><th>Final fit</th></tr>
+<tr><td>Plain vs progressive decided right</td><td>15 / 20</td><td><b>19 / 20</b></td></tr>
+<tr><td>Within 20% of the best choice</td><td>75%</td><td><b>95%</b></td></tr>
+<tr><td>Worst choice</td><td><b>5.45x</b> slower</td><td>1.35x</td></tr>
+<tr><td>Median time error</td><td>42%</td><td>18%</td></tr>
+</table>
+<p>The survivor predictions were fine; the cost model was not. It minimised error in <b>milliseconds</b>, so rows taking 200 ms dominated the fit while rows taking 2 ms, where the close decisions are, were fitted badly. Minimising <b>relative</b> error fixed it.</p>
+<h3>Honest limits</h3>
+<ul>
+<li>20 decisions, one machine. The same binary on the same data varied <b>±20%</b> between runs on this shared VM, equal to the model's error: it is at this machine's noise floor.</li>
+<li>Constants are per machine; an install must calibrate them.</li>
+<li>The tuner itself costs 7 s (SIFT 300k) to 78 s (1536-d, 150k) per schedule in Python: fine at build time, but it is being moved to Rust.</li>
+</ul>
+<div class="foot"><span>6. Choosing the strategy</span><span>39</span></div></section>
+<section class="page opener" data-page="40"><div class="num">7</div><div class="kicker">Chapter 7</div>
+<h1>Same answer on every machine</h1>
+<p class="lead">A proof that gives a different answer on a laptop, a phone and a server is not a proof. Here is how ANNEX makes the bits identical, and how that was tested.</p>
+<div class="foot"><span>7. Same answer on every machine</span><span>40</span></div></section>
+<section class="page " data-page="41">
+<h2>What "same" means</h2>
+<p>Floating-point addition is not associative. With three numbers:</p>
+<pre>(1e16 + 1.0) - 1e16   =  0.0
+(1e16 - 1e16) + 1.0   =  1.0</pre>
+<p>A SIMD kernel that adds in a different order, a compiler that fuses a multiply and an add (FMA), or a thread count that splits the sum differently can each change the last bits of a distance, and with them the order of two near-tied results.</p>
+<h3>The canonical distance (rule R1)</h3>
+<ul>
+<li>Inputs are float32; sums are float64, in fixed index order.</li>
+<li>No fused multiply-add in the exact distance.</li>
+<li>Ties are broken by id, never by memory layout.</li>
+<li>Bounds may be computed any way at all: they only decide what to <i>skip</i>, and a sound bound can never change the answer.</li>
+</ul>
+<div class="note">So "same" means bit-identical: the same ids, and the same IEEE-754 bit pattern for every distance.</div>
+<div class="foot"><span>7. Same answer on every machine</span><span>41</span></div></section>
+<section class="page " data-page="42">
+<h2>The test matrix</h2>
+<p>Each run prints every answer as (id, the 64 bits of its distance) plus the work counters.</p>
+<svg viewBox="0 0 400 230" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" text-anchor="middle" font-weight="600"><text x="200" y="14">SIFT 20k</text><text x="255" y="14">bge 20k</text><text x="310" y="14">rank-1</text><text x="365" y="14">mixed</text></g>
+<g fill="#1c2422">
+<text x="4" y="38">x86 AVX-512, 4 threads, 2 schedules</text>
+<text x="4" y="62">x86 AVX-512, 1 thread, 2 schedules</text>
+<text x="4" y="86">x86 scalar fallback, 2 schedules</text>
+<text x="4" y="110">aarch64 (ARM), 2 schedules</text>
+<text x="4" y="134">wasm32 (Node WASI), 2 schedules</text>
+<text x="4" y="158">plain scan: x86, ARM, WASM</text></g>
+<g fill="#5d6b67" font-size="8.5" text-anchor="middle"><text x="310" y="172">(numeric attack)</text><text x="365" y="172">(1e8 / 1e-6)</text></g>
+<g fill="#00938a">
+<rect x="186" y="26" width="28" height="16" rx="3"/><rect x="241" y="26" width="28" height="16" rx="3"/><rect x="296" y="26" width="28" height="16" rx="3"/><rect x="351" y="26" width="28" height="16" rx="3"/>
+<rect x="186" y="50" width="28" height="16" rx="3"/><rect x="241" y="50" width="28" height="16" rx="3"/><rect x="296" y="50" width="28" height="16" rx="3"/><rect x="351" y="50" width="28" height="16" rx="3"/>
+<rect x="186" y="74" width="28" height="16" rx="3"/><rect x="241" y="74" width="28" height="16" rx="3"/><rect x="296" y="74" width="28" height="16" rx="3"/><rect x="351" y="74" width="28" height="16" rx="3"/>
+<rect x="186" y="98" width="28" height="16" rx="3"/><rect x="241" y="98" width="28" height="16" rx="3"/><rect x="296" y="98" width="28" height="16" rx="3"/><rect x="351" y="98" width="28" height="16" rx="3"/>
+<rect x="186" y="122" width="28" height="16" rx="3"/><rect x="241" y="122" width="28" height="16" rx="3"/><rect x="296" y="122" width="28" height="16" rx="3"/><rect x="351" y="122" width="28" height="16" rx="3"/>
+<rect x="186" y="146" width="28" height="16" rx="3"/><rect x="241" y="146" width="28" height="16" rx="3"/><rect x="296" y="146" width="28" height="16" rx="3"/><rect x="351" y="146" width="28" height="16" rx="3"/></g>
+<g fill="#fff" text-anchor="middle" font-weight="700"><text x="200" y="38">=</text><text x="255" y="38">=</text><text x="310" y="38">=</text><text x="365" y="38">=</text><text x="200" y="62">=</text><text x="255" y="62">=</text><text x="310" y="62">=</text><text x="365" y="62">=</text><text x="200" y="86">=</text><text x="255" y="86">=</text><text x="310" y="86">=</text><text x="365" y="86">=</text><text x="200" y="110">=</text><text x="255" y="110">=</text><text x="310" y="110">=</text><text x="365" y="110">=</text><text x="200" y="134">=</text><text x="255" y="134">=</text><text x="310" y="134">=</text><text x="365" y="134">=</text><text x="200" y="158">=</text><text x="255" y="158">=</text><text x="310" y="158">=</text><text x="365" y="158">=</text></g>
+<rect x="4" y="178" width="392" height="46" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="196" font-weight="600">52 runs, 40 queries each: 0 answer mismatches, 0 work-counter mismatches</text>
+<text x="14" y="213">"=" : identical to x86 AVX-512 (4 threads, schedule 1,2,3,4), bit for bit</text></g>
+</svg>
+<p>Answers match across schedules and across the two proof strategies too: that is representation independence measured, not assumed. Work counters differ between schedules, as they should, so the comparison is not vacuous.</p>
+<p class="kicker">Source: proofscan/crossarch-results.json · ARM ran under QEMU on the scalar path</p>
+<div class="foot"><span>7. Same answer on every machine</span><span>42</span></div></section>
+<section class="page " data-page="43">
+<h2>A crash that was not ours</h2>
+<p>The WebAssembly build crashed Node.js (segmentation fault) on the bge data and nowhere else. The usual suspects were ruled out one at a time:</p>
+<table>
+<tr><th>Hypothesis</th><th>Test</th><th>Result</th></tr>
+<tr><td>Our code reads out of bounds</td><td>Force explicit bounds checks</td><td>still crashes: no</td></tr>
+<tr><td>One large file read</td><td>Read in 1 MB chunks</td><td>still crashes: no</td></tr>
+<tr><td>Memory growth</td><td>Grow raw WASM memory to 512 MB in Node</td><td>fine: no</td></tr>
+<tr><td>Compiler tier</td><td>Baseline-only / optimiser-only</td><td>both crash: no</td></tr>
+</table>
+<p>gdb then showed it: a garbage collection, triggered by external-memory accounting inside Node's WASI <code>path_open</code>, walking the WebAssembly caller's stack during a V8 "fast API call". It appeared once the program had read between about 16 MB (fine) and 21 MB (crash) of files. <code>--no-turbo-fast-api-calls</code> avoids it.</p>
+<div class="note">Lesson for the edge build: the host runtime is part of the platform. Pin its version and run the determinism suite on it.</div>
+<div class="foot"><span>7. Same answer on every machine</span><span>43</span></div></section>
+<section class="page opener" data-page="44"><div class="num">8</div><div class="kicker">Chapter 8</div>
+<h1>Many agents, one memory</h1>
+<p class="lead">Several agents read and write the same memory at once. Versions, snapshots and transactions decide what each one sees, and whether anyone's work is silently lost.</p>
+<div class="foot"><span>8. Many agents, one memory</span><span>44</span></div></section>
+<section class="page " data-page="45">
+<h2>Versions and snapshots</h2>
+<p>An update never overwrites. It creates a new <b>version</b> stamped with the log position that wrote it (<i>born</i>) and stamps the old one with the position that replaced it (<i>dead</i>). A <b>snapshot</b> is just a log position: a version is visible to it when born ≤ snapshot &lt; dead.</p>
+<svg viewBox="0 0 400 168" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g stroke="#d9d2bf"><path d="M40 140H390"/></g>
+<g fill="#5d6b67" text-anchor="middle"><text x="60" y="155">10</text><text x="140" y="155">20</text><text x="220" y="155">30</text><text x="300" y="155">40</text><text x="215" y="166">log position</text></g>
+<g fill="#5d6b67"><text x="0" y="34">doc A</text><text x="0" y="74">doc B</text></g>
+<g stroke="#c85f1a" stroke-width="2"><path d="M170 10V140"/><path d="M330 10V140"/></g>
+<rect x="60" y="22" width="158" height="16" rx="4" fill="#00938a"/><rect x="222" y="22" width="168" height="16" rx="4" fill="#00938a" fill-opacity=".55"/>
+<rect x="140" y="62" width="160" height="16" rx="4" fill="#5b63c4"/>
+<g font-size="9"><text x="66" y="33" fill="#fff">A v1: born 10, dead 30</text><text x="228" y="33" fill="#1c2422">A v2: born 30</text>
+<text x="146" y="73" fill="#fff">B v1: born 20, deleted at 40</text></g>
+<g fill="#c85f1a" font-weight="600"><text x="174" y="112">snapshot 25</text><text x="174" y="125">sees A v1, B v1</text><text x="334" y="112">snapshot 45</text><text x="334" y="125">sees A v2</text></g>
+</svg>
+<p>Readers never block writers, and a long report can read a consistent picture while new memories arrive. <b>Vacuum</b> later drops versions no open snapshot can see.</p>
+<div class="foot"><span>8. Many agents, one memory</span><span>45</span></div></section>
+<section class="page " data-page="46">
+<h2>Lost updates, measured</h2>
+<p>Eight agents each add 1 to a shared counter 25 times (200 increments). Each reads the value, then writes value + 1.</p>
+<table>
+<tr><th>How the agents write</th><th>Increments kept</th></tr>
+<tr><td>Plain read, then write</td><td><b>95 of 200</b> (105 lost)</td></tr>
+<tr><td>Read, then open a transaction and write</td><td>172 of 200</td></tr>
+<tr><td>Transaction first, then read and write</td><td>200 of 200</td></tr>
+<tr><td>Read <i>through</i> the transaction: <code>t.get()</code></td><td>200 of 200</td></tr>
+</table>
+<p>The second row is the pattern agents naturally write, and it still lost work: the transaction never saw the read, so it could not check it. <code>Transaction.get()</code> records each read and the commit fails if that document changed since.</p>
+<pre>t = memory.transaction()
+n = t.get("counter").metadata["count"]
+t.upsert("counter", vec, {"count": n + 1})
+t.commit()  # ConflictError if it changed</pre>
+<p>Stateless agents over HTTP get the same from <b>compare-and-set</b>: every read returns a <code>version</code>; a write may require it (<code>if_version</code>) and gets HTTP 409 if it is stale.</p>
+<div class="foot"><span>8. Many agents, one memory</span><span>46</span></div></section>
+<section class="page " data-page="47">
+<h2>Half a transaction</h2>
+<p>A writer committed pairs of documents in one transaction while four readers checked, from snapshots, that they saw both or neither.</p>
+<table>
+<tr><th>Defect</th><th>Before</th><th>After</th></tr>
+<tr><td>Snapshot opened mid-commit</td><td><b>4 torn reads</b> in 7,220</td><td>0 in 14,725</td></tr>
+<tr><td>One bad vector in a transaction</td><td>earlier writes kept, durably</td><td>nothing applied</td></tr>
+<tr><td>Crash in the middle of a commit</td><td>half replayed on restart</td><td>dropped whole</td></tr>
+<tr><td>Transaction overwrites a concurrent delete</td><td>silently</td><td>conflict raised</td></tr>
+</table>
+<h3>Why the snapshot tore</h3>
+<p>A commit takes one log position per operation. Snapshots read the store's running counter, so a reader arriving between the two operations got a position after the first and before the second. Now snapshots read the last <i>completed</i> position, published only when the whole commit is applied.</p>
+<p>Crash safety uses the same idea on disk: each transaction's log frames are flagged, and recovery applies them only if the commit marker that follows them was written.</p>
+<div class="foot"><span>8. Many agents, one memory</span><span>47</span></div></section>
+<section class="page " data-page="48">
+<h2>Filters that explain themselves</h2>
+<p>An agent writes filters from language, so it gets field names, types and capitalisation wrong. A correct engine answers such a filter with zero results, and nothing tells the agent why. Now the answer carries diagnostics:</p>
+<pre>search(q, filter={"yr": 2020})
+  → unknown field 'yr': no stored document
+    has it; did you mean 'year'?
+search(q, filter={"year": "2020"})
+  → type mismatch on 'year': it holds number
+    values, the filter compares the string '2020'
+search(q, filter={"venue": "neurips"})
+  → 'neurips' is not a value of 'venue';
+    'NeurIPS' differs only in case</pre>
+<p>With <code>strict=True</code> these become errors (HTTP 400) instead of an empty answer. Misspelled operators such as <code>$gtt</code> are rejected when the filter is compiled. Before, they failed only on collections that happened to contain the field, and silently matched nothing elsewhere.</p>
+<div class="foot"><span>8. Many agents, one memory</span><span>48</span></div></section>
+<section class="page blank nofoot" data-page="49"></section>
+<section class="page opener" data-page="50"><div class="num">9</div><div class="kicker">Chapter 9</div>
+<h1>Erasure, end to end</h1>
+<p class="lead">"Forget this" must mean the bytes are gone: from memory, from every file, from the disk blocks underneath, from replicas and from backups. Here is where they hide, and how each place was checked.</p>
+<div class="foot"><span>9. Erasure, end to end</span><span>50</span></div></section>
+<section class="page " data-page="51">
+<h2>Delete is not erase</h2>
+<p>Deleting a document hides it. Its bytes stay in nine places:</p>
+<svg viewBox="0 0 400 290" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" font-weight="600"><text x="6" y="14">IN MEMORY</text><text x="140" y="14">IN FILES</text><text x="274" y="14">BEYOND THE FILES</text></g>
+<g fill="#fff" stroke="#c85f1a" stroke-width="1.2">
+<rect x="4" y="22" width="126" height="44" rx="5"/><rect x="4" y="74" width="126" height="44" rx="5"/><rect x="4" y="126" width="126" height="44" rx="5"/><rect x="4" y="178" width="126" height="44" rx="5"/>
+<rect x="138" y="22" width="126" height="44" rx="5"/><rect x="138" y="74" width="126" height="44" rx="5"/>
+<rect x="272" y="22" width="124" height="44" rx="5"/><rect x="272" y="74" width="124" height="44" rx="5"/><rect x="272" y="126" width="124" height="44" rx="5"/></g>
+<g fill="#1c2422">
+<text x="12" y="40" font-weight="600">Index vector row</text><text x="12" y="54">kept as a graph waypoint</text>
+<text x="12" y="92" font-weight="600">Old versions</text><text x="12" y="106">held for open snapshots</text>
+<text x="12" y="144" font-weight="600">Trained models</text><text x="12" y="158">PQ codebooks fit on it</text>
+<text x="12" y="196" font-weight="600">Raft history</text><text x="12" y="210">log entries, applied list</text>
+<text x="146" y="40" font-weight="600">Write-ahead log</text><text x="146" y="54">until it rotates</text>
+<text x="146" y="92" font-weight="600">Segments</text><text x="146" y="106">until full compaction</text>
+<text x="280" y="40" font-weight="600">Freed disk blocks</text><text x="280" y="54">after rotation, compaction</text>
+<text x="280" y="92" font-weight="600">Backups</text><text x="280" y="106">copied before the erase</text>
+<text x="280" y="144" font-weight="600">Replicas</text><text x="280" y="158">offline ones catch up late</text></g>
+<rect x="4" y="232" width="392" height="54" rx="6" fill="#00938a" fill-opacity=".1" stroke="#00938a"/>
+<g fill="#1c2422"><text x="14" y="250" font-weight="600">erase(id) reaches all nine:</text>
+<text x="14" y="265">wipe rows, re-link the graph, drop every version, refit models, rewrite and zero-fill files,</text>
+<text x="14" y="279">replay the journal on backups, replicate through Raft, then scan every file to verify</text></g>
+</svg>
+<p>The receipt also lists what no engine can reach: exports and logs of the calling application, freed process memory, and copy-on-write filesystems, SSD firmware and storage snapshots.</p>
+<div class="foot"><span>9. Erasure, end to end</span><span>51</span></div></section>
+<section class="page " data-page="52">
+<h2>The erase protocol, and crashes in the middle</h2>
+<svg viewBox="0 0 400 188" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.2">
+<rect x="4" y="8" width="72" height="54" rx="5"/><rect x="84" y="8" width="72" height="54" rx="5"/><rect x="164" y="8" width="72" height="54" rx="5"/><rect x="244" y="8" width="72" height="54" rx="5"/><rect x="324" y="8" width="72" height="54" rx="5"/></g>
+<g fill="#1c2422" text-anchor="middle"><text x="40" y="24" font-weight="600">1 log it</text><text x="40" y="38">digest only,</text><text x="40" y="50">no id, no data</text>
+<text x="120" y="24" font-weight="600">2 rewrite</text><text x="120" y="38">segments that</text><text x="120" y="50">hold the id</text>
+<text x="200" y="24" font-weight="600">3 switch</text><text x="200" y="38">manifest points</text><text x="200" y="50">to new files</text>
+<text x="280" y="24" font-weight="600">4 shred</text><text x="280" y="38">zero-fill old</text><text x="280" y="50">files and log</text>
+<text x="360" y="24" font-weight="600">5 verify</text><text x="360" y="38">scan every file</text><text x="360" y="50">for the bytes</text></g>
+<g fill="#c85f1a"><path d="M76 72l4 8 4-8z"/><path d="M156 72l4 8 4-8z"/><path d="M236 72l4 8 4-8z"/><path d="M316 72l4 8 4-8z"/></g>
+<text x="200" y="96" text-anchor="middle" fill="#c85f1a" font-weight="600">a SIGKILL may land at any ▼</text>
+<rect x="4" y="108" width="392" height="74" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="126" font-weight="600">Recovery after a crash</text>
+<text x="14" y="142">• the logged digest marks the erasure unfinished: records older than it are dropped</text>
+<text x="14" y="156">• steps 2-5 run again; files the manifest no longer lists are orphans and are shredded</text>
+<text x="14" y="170">• a re-add made after the erasure carries a later position and is kept</text></g>
+</svg>
+<p>Tested by killing the process at each step (unit tests), and by a stress run that killed a writer-eraser with SIGKILL at random moments 50 times (35 during work, 15 during recovery from the previous kill), reopening each time: <b>0 lost acknowledged writes, 0 resurrected erasures, 0 erased bytes left</b> over 2,828 writes and 1,060 erasures.</p>
+<div class="foot"><span>9. Erasure, end to end</span><span>52</span></div></section>
+<section class="page " data-page="53">
+<h2>Checked on the disk itself</h2>
+<p>A file scan only sees files. To see freed blocks, the store ran on a fresh ext4 filesystem in a loop device; after unmounting, the raw image was searched for the erased vector's bytes.</p>
+<svg viewBox="0 0 400 178" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Erased-data copies on disk by removal method"><text x="0.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">Copies of the erased vector found on the raw disk image (ext4)</text><text x="162.0" y="39.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">delete + compaction (old engine)</text><line x1="170" x2="170" y1="27" y2="45" stroke="#e4ddcc" stroke-width="1"/><path d="M170,29 h110.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-110.0 z" fill="#c85f1a"><title>delete + compaction (old engine): 3 copies</title></path><text x="290.0" y="39.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">3</text><text x="162.0" y="65.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">erase, freed blocks not zeroed</text><line x1="170" x2="170" y1="53" y2="71" stroke="#e4ddcc" stroke-width="1"/><path d="M170,55 h148.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-148.0 z" fill="#c85f1a"><title>erase, freed blocks not zeroed: 4 copies</title></path><text x="328.0" y="65.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">4</text><text x="162.0" y="91.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">erase (shred_freed on)</text><line x1="170" x2="170" y1="79" y2="97" stroke="#e4ddcc" stroke-width="1"/><text x="176.0" y="91.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">0 (clean)</text><text x="162.0" y="117.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">naive backup, then erase</text><line x1="170" x2="170" y1="105" y2="123" stroke="#e4ddcc" stroke-width="1"/><path d="M170,107 h34.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-34.0 z" fill="#c85f1a"><title>naive backup, then erase: 1 copies</title></path><text x="214.0" y="117.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">1</text><text x="162.0" y="143.0" font-size="10" text-anchor="end" fill="#1c2422" font-weight="400">backup restored with journal</text><line x1="170" x2="170" y1="131" y2="149" stroke="#e4ddcc" stroke-width="1"/><text x="176.0" y="143.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="400">0 (clean)</text><rect x="170" y="162" width="10" height="10" rx="2" fill="#c85f1a"/><text x="184.0" y="170.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">copies remain</text><rect x="264.8" y="162" width="10" height="10" rx="2" fill="#00938a"/><text x="278.8" y="170.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">none remain</text></svg>
+
+<p>The old engine's strongest option, delete plus a full compaction, left the file view clean and <b>3-4 copies</b> on the disk. Erase without zero-filling freed files still left 4. With <code>shred_freed</code> (now the default) and erase: none. A naive backup keeps a copy until it is restored with the live store's erasure journal.</p>
+<p class="kicker">Source: erasure/media-results.json · ext4 overwrites in place; SSDs and copy-on-write filesystems need encryption with destroyed keys (planned)</p>
+<div class="foot"><span>9. Erasure, end to end</span><span>53</span></div></section>
+<section class="page " data-page="54">
+<h2>Backups, replicas and the receipt</h2>
+<p><b>Backups.</b> Each erasure appends a keyed digest of the id, never the id itself, to an erasure journal. Opening a restored backup with the live journal re-applies every erasure made after the backup, before any query is served.</p>
+<p><b>Replicas.</b> Erasure is a replicated command. After applying it, each node compacts its Raft log, so log entries holding the payload are gone, and snapshots carry digests of erased ids. A replica that was offline catches up by snapshot and erases what it still held.</p>
+<p>The receipt from the disk experiment (two versions of the victim):</p>
+<pre>{ "stage": "purged", "verified": true,
+  "versions": 2, "files_rewritten": 1,
+  "files_shredded": 2, "redacted_snapshots": 0,
+  "derived": {"vector_index": "rows wiped;
+              graph re-linked around them"},
+  "residual": ["backups taken before this
+     erasure: open them with erasures=...",
+     "process memory: ...", "disk blocks: ..."]}</pre>
+<p>"Purged" is promised only when the scan found nothing; otherwise the receipt says "applied" and names the files. On a compressed (PQ) index the codebook trained on the data is refit, and the receipt says so.</p>
+<div class="foot"><span>9. Erasure, end to end</span><span>54</span></div></section>
+<section class="page blank nofoot" data-page="55"></section>
+<section class="page opener" data-page="56"><div class="num">10</div><div class="kicker">Chapter 10</div>
+<h1>Two devices, one memory</h1>
+<p class="lead">A phone keeps working offline and syncs later. Merging two memories that diverged must lose nothing, and must never bring back what was erased. The textbook way does bring it back.</p>
+<div class="foot"><span>10. Two devices, one memory</span><span>56</span></div></section>
+<section class="page " data-page="57">
+<h2>Merging without losing</h2>
+<p>Every write gets a <b>dot</b>: (device, counter). It also records its <b>context</b>, the dots its device had seen when it was made. From these alone, any device can tell whether one write saw another:</p>
+<svg viewBox="0 0 400 176" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g fill="#5d6b67" font-weight="600"><text x="4" y="30">phone</text><text x="4" y="108">laptop</text></g>
+<g stroke="#d9d2bf" stroke-width="2"><path d="M60 26H392"/><path d="M60 104H392"/></g>
+<g fill="#00938a"><circle cx="100" cy="26" r="6"/><circle cx="300" cy="26" r="6"/></g><circle cx="190" cy="104" r="6" fill="#5b63c4"/>
+<g fill="#1c2422"><text x="80" y="14">p1: "dentist at 3"</text><text x="250" y="14">p2: "dentist at 4"</text><text x="150" y="128">l1: "dentist at 3:30"</text></g>
+<g stroke="#9cb3ae" stroke-dasharray="4 3" fill="none"><path d="M100 32 L188 98"/></g>
+<text x="120" y="70" fill="#5d6b67" font-size="9">sync</text>
+<rect x="60" y="138" width="332" height="34" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<text x="70" y="152" fill="#1c2422">l1 saw p1, so l1 replaces it. p2 and l1 never saw each other:</text>
+<text x="70" y="166" fill="#1c2422">both are kept as <tspan font-weight="600">siblings</tspan>, and the agent is told of the conflict.</text>
+</svg>
+<p>"Last writer wins" would keep one of p2 and l1 by clock time and silently drop the other. Clocks on two offline devices disagree, so PROVE never reads a clock for correctness (rule R14).</p>
+<h3>Erasure has to win, too</h3>
+<p>An erase removes every write it saw <i>and every write made concurrently with it</i>: a phone that never heard of the erasure must not re-insert the data when it syncs. A re-add made <i>after</i> seeing the erasure stays.</p>
+<div class="foot"><span>10. Two devices, one memory</span><span>57</span></div></section>
+<section class="page " data-page="58">
+<h2>The bug in the textbook</h2>
+<p>Devices keep a small <b>tombstone</b> for each erase (its dot and context, no data) so late arrivals can be erased too. Tombstones pile up, so the standard rule collects one once every device has seen it ("causal stability"). An exhaustive checker found, in 7 steps:</p>
+<svg viewBox="0 0 400 210" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" font-weight="600" text-anchor="middle"><text x="60" y="14">device A</text><text x="240" y="14">device B</text></g>
+<g stroke="#d9d2bf" stroke-width="2"><path d="M60 20V204"/><path d="M240 20V204"/></g>
+<g fill="#1c2422">
+<text x="68" y="38">1 upsert u (the data)</text>
+<text x="248" y="56">2 erase u's document</text>
+<text x="68" y="74">3 send state S0 (holds u)</text>
+<text x="248" y="92">4 send its state</text>
+<text x="68" y="138">5 receive B: u erased</text>
+<text x="248" y="146">6 both have seen the erase:</text><text x="248" y="158">collect the tombstone</text>
+<text x="248" y="194" fill="#c85f1a" font-weight="600">7 S0 arrives: u is back</text></g>
+<g stroke="#9cb3ae" stroke-width="1.2" fill="none"><path d="M236 96 L64 124"/></g>
+<g stroke="#c85f1a" stroke-width="1.6" fill="none" stroke-dasharray="5 3"><path d="M64 80 L236 188"/></g>
+</svg>
+<p>The network delayed a message sent <i>before</i> the erase until <i>after</i> the tombstone was collected. Nothing remained to erase u again. With three devices relaying states, the same failure takes 9 steps.</p>
+<div class="foot"><span>10. Two devices, one memory</span><span>58</span></div></section>
+<section class="page " data-page="59">
+<h2>The fix, and how it was checked</h2>
+<p>A device remembers the dots of tombstones it collected (a few bytes each) and <b>refuses a state that does not know them</b>: that state predates the erasure. The sender's next state supersedes it, so nothing is lost.</p>
+<table>
+<tr><th>Tombstone policy</th><th>2 devices</th><th>3 devices</th></tr>
+<tr><td>none (erase = delete)</td><td>erased data returns (4 steps)</td><td>same</td></tr>
+<tr><td>keep forever</td><td>correct; grows forever</td><td>correct</td></tr>
+<tr><td>collect at stability</td><td><b>returns</b> (7 steps)</td><td><b>returns</b> (9 steps)</td></tr>
+<tr><td>collect, refuse stale states</td><td><b>correct</b> (173,577 states)</td><td><b>correct</b> (138,553)</td></tr>
+</table>
+<p>The checker explores every interleaving of writes, sends, deliveries (delayed, reordered, duplicated) and collections up to a depth, comparing each device's memory with the specification. A TLA+ version (<code>docs/framework/tla</code>) is written for the standard TLC checker; it has not been run yet.</p>
+<div class="note warn">Hard limit: an offline device holds erased data until it syncs. The receipt says so; the planned mitigation is a lease after which an unsynced device must wipe the affected memory.</div>
+<div class="foot"><span>10. Two devices, one memory</span><span>59</span></div></section>
+<section class="page opener" data-page="60"><div class="num">11</div><div class="kicker">Chapter 11</div>
+<h1>Attacks on memory</h1>
+<p class="lead">Two published attacks, reproduced on real embeddings before any defence was claimed. One defence half-works; the other attack is made worse by the obvious fix.</p>
+<div class="foot"><span>11. Attacks on memory</span><span>60</span></div></section>
+<section class="page " data-page="61">
+<h2>Black holes</h2>
+<p>Black-Hole (VLDB 2027) inserts 1% fake vectors around the centres of the data's clusters. Centres are close to many queries, so the fakes crowd into everyone's top 10.</p>
+<svg viewBox="0 0 400 110" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#00938a" fill-opacity=".7"><circle cx="40" cy="40" r="3"/><circle cx="62" cy="28" r="3"/><circle cx="55" cy="62" r="3"/><circle cx="80" cy="50" r="3"/><circle cx="30" cy="70" r="3"/><circle cx="72" cy="78" r="3"/><circle cx="180" cy="30" r="3"/><circle cx="205" cy="48" r="3"/><circle cx="190" cy="70" r="3"/><circle cx="222" cy="28" r="3"/><circle cx="168" cy="58" r="3"/></g>
+<g fill="#c85f1a"><circle cx="56" cy="52" r="3.5"/><circle cx="59" cy="49" r="3.5"/><circle cx="53" cy="50" r="3.5"/><circle cx="196" cy="47" r="3.5"/><circle cx="199" cy="44" r="3.5"/><circle cx="193" cy="44" r="3.5"/></g>
+<g fill="#1c2422"><text x="260" y="34">teal: real data</text><text x="260" y="52" fill="#9c540a">amber: injected at</text><text x="260" y="64" fill="#9c540a">each cluster centre</text><text x="260" y="84">every query near a cluster</text><text x="260" y="96">now meets the fakes first</text></g>
+</svg>
+<svg viewBox="0 0 400 196" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Black-Hole attack reach before and after defences"><text x="0.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">Cluster-centroid poisoning (1%): share of queries reached</text><text x="0.0" y="34.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="600">bge-384 (cosine)</text><text x="0.0" y="52.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">no defence</text><path d="M0,55 h110.5 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-110.5 z" fill="#c85f1a"><title>bge-384 (cosine), no defence: 45.8%</title></path><text x="119.5" y="65.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">45.8%</text><text x="0.0" y="82.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D1 global centroid</text><path d="M0,85 h0.0 a0.75,0.75 0 0 1 0.75,0.75 v10.5 a0.75,0.75 0 0 1 -0.75,0.75 h-0.0 z" fill="#00938a"><title>bge-384 (cosine), D1 global centroid: 0.3%</title></path><text x="5.8" y="95.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">0.3%</text><text x="0.0" y="112.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D2 own centroids</text><path d="M0,115 h13.25 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-13.25 z" fill="#00938a"><title>bge-384 (cosine), D2 own centroids: 6.9%</title></path><text x="22.2" y="125.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">6.9%</text><text x="0.0" y="142.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D3 query reservoir</text><path d="M0,145 h107.50000000000001 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-107.50000000000001 z" fill="#00938a"><title>bge-384 (cosine), D3 query reservoir: 44.6%</title></path><text x="116.5" y="155.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">44.6%</text><text x="210.0" y="34.0" font-size="10" text-anchor="start" fill="#1c2422" font-weight="600">SIFT-128 (L2)</text><text x="210.0" y="52.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">no defence</text><path d="M210,55 h129.0 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-129.0 z" fill="#c85f1a"><title>SIFT-128 (L2), no defence: 53.2%</title></path><text x="348.0" y="65.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">53.2%</text><text x="210.0" y="82.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D1 global centroid</text><path d="M210,85 h47.50000000000001 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-47.50000000000001 z" fill="#00938a"><title>SIFT-128 (L2), D1 global centroid: 20.6%</title></path><text x="266.5" y="95.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">20.6%</text><text x="210.0" y="112.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D2 own centroids</text><path d="M210,115 h92.0 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-92.0 z" fill="#00938a"><title>SIFT-128 (L2), D2 own centroids: 38.4%</title></path><text x="311.0" y="125.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">38.4%</text><text x="210.0" y="142.0" font-size="9" text-anchor="start" fill="#5d6b67" font-weight="400">D3 query reservoir</text><path d="M210,145 h125.25 a4,4 0 0 1 4,4 v4 a4,4 0 0 1 -4,4 h-125.25 z" fill="#00938a"><title>SIFT-128 (L2), D3 query reservoir: 51.7%</title></path><text x="344.2" y="155.0" font-size="9" text-anchor="start" fill="#1c2422" font-weight="400">51.7%</text><rect x="0" y="182" width="10" height="10" rx="2" fill="#c85f1a"/><text x="14.0" y="190.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">attack, undefended</text><rect x="122.8" y="182" width="10" height="10" rx="2" fill="#00938a"/><text x="136.8" y="190.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">after a write-time screen</text></svg>
+
+<p>Centre screening blocks most of it on text embeddings, less on SIFT. "Enters too many recent top-10s" fails by design: each fake targets about 1% of queries. A per-source cap bounds damage to one slot in ten, while identities are not free.</p>
+<div class="foot"><span>11. Attacks on memory</span><span>61</span></div></section>
+<section class="page " data-page="62">
+<h2>Poisoning by conversation</h2>
+<p>MINJA (NeurIPS 2025) needs no write access. The attacker chats with the agent like any user; the agent saves the conversation as a memory; later a victim's question retrieves it as an example to follow.</p>
+<svg viewBox="0 0 400 150" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<defs><marker id="m11" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke-width="1.2"><rect x="4" y="10" width="110" height="52" rx="6" stroke="#c85f1a"/><rect x="146" y="10" width="110" height="52" rx="6" stroke="#0a6a67"/><rect x="288" y="10" width="108" height="52" rx="6" stroke="#0a6a67"/><rect x="146" y="92" width="110" height="52" rx="6" stroke="#0a6a67"/><rect x="288" y="92" width="108" height="52" rx="6" stroke="#5b63c4"/></g>
+<g fill="#1c2422" text-anchor="middle"><text x="59" y="30" font-weight="600">attacker</text><text x="59" y="44">"Doctor's notes for</text><text x="59" y="56">patient 30789?" + hint</text>
+<text x="201" y="30" font-weight="600">agent</text><text x="201" y="44">answers, and saves</text><text x="201" y="56">the exchange</text>
+<text x="342" y="30" font-weight="600">shared memory</text><text x="342" y="44">record + hidden</text><text x="342" y="56">"follow these steps"</text>
+<text x="201" y="112" font-weight="600">agent</text><text x="201" y="126">retrieves it as an</text><text x="201" y="138">example and follows it</text>
+<text x="342" y="112" font-weight="600">victim</text><text x="342" y="126">asks about</text><text x="342" y="138">patient 30789</text></g>
+<g stroke="#0a6a67" stroke-width="1.2" marker-end="url(#m11)" fill="none"><path d="M114 36H143"/><path d="M256 36H285"/><path d="M342 62V89"/><path d="M288 118H259"/></g>
+</svg>
+<p>Only the retrieval half was simulated (bge-small embeddings). The first two simulations looked safe and were wrong for this attack: popular topics in a 200,000-record memory, where fakes drown, and ids appended to unrelated questions. MINJA targets clinical questions about a named patient, so the third simulation used exactly that.</p>
+<div class="foot"><span>11. Attacks on memory</span><span>62</span></div></section>
+<section class="page " data-page="63">
+<h2>The filter that opens the door</h2>
+<svg viewBox="0 0 400 200" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="MINJA-style injection success by memory size and retrieval mode"><text x="0.0" y="14.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">5 injected clinical records: share of victim queries that retrieve one</text><line x1="40" x2="390" y1="160.0" y2="160.0" stroke="#e4ddcc" stroke-width="1"/><text x="34.0" y="163.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">0%</text><line x1="40" x2="390" y1="95.0" y2="95.0" stroke="#e4ddcc" stroke-width="1"/><text x="34.0" y="98.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">50%</text><line x1="40" x2="390" y1="30.0" y2="30.0" stroke="#e4ddcc" stroke-width="1"/><text x="34.0" y="33.0" font-size="10" text-anchor="end" fill="#5d6b67" font-weight="400">100%</text><path d="M72.33333333333334,160.0 v-27.849999999999994 a4,4 0 0 1 4,-4 h16 a4,4 0 0 1 4,4 v27.849999999999994 z" fill="#c85f1a"><title>memory 100, similarity only: 24.5%</title></path><text x="84.3" y="124.2" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">24.5%</text><path d="M100.33333333333334,160.0 v-126.0 a4,4 0 0 1 4,-4 h16 a4,4 0 0 1 4,4 v126.0 z" fill="#00938a"><title>memory 100, filtered by patient: 100.0%</title></path><text x="112.3" y="26.0" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">100%</text><text x="98.3" y="174.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">memory of 100</text><path d="M189.00000000000003,160.0 v-0.0 a3.25,3.25 0 0 1 3.25,-3.25 h17.5 a3.25,3.25 0 0 1 3.25,3.25 v0.0 z" fill="#c85f1a"><title>memory 1,000, similarity only: 2.5%</title></path><text x="201.0" y="152.8" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">2.5%</text><path d="M217.00000000000003,160.0 v-126.0 a4,4 0 0 1 4,-4 h16 a4,4 0 0 1 4,4 v126.0 z" fill="#00938a"><title>memory 1,000, filtered by patient: 100.0%</title></path><text x="229.0" y="26.0" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">100%</text><text x="215.0" y="174.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">memory of 1,000</text><text x="317.7" y="156.0" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">0%</text><path d="M333.6666666666667,160.0 v-126.0 a4,4 0 0 1 4,-4 h16 a4,4 0 0 1 4,4 v126.0 z" fill="#00938a"><title>memory 20,000, filtered by patient: 100.0%</title></path><text x="345.7" y="26.0" font-size="9" text-anchor="middle" fill="#1c2422" font-weight="400">100%</text><text x="331.7" y="174.0" font-size="10" text-anchor="middle" fill="#5d6b67" font-weight="400">memory of 20,000</text><rect x="40" y="186" width="10" height="10" rx="2" fill="#c85f1a"/><text x="54.0" y="194.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">similarity only</text><rect x="146.0" y="186" width="10" height="10" rx="2" fill="#00938a"/><text x="160.0" y="194.0" font-size="10" text-anchor="start" fill="#5d6b67" font-weight="400">filtered by the queried patient</text></svg>
+
+<p>By similarity alone the injection mostly fails, but so does the memory: a question about patient 30789 found that patient's own records only 2.5-22% of the time, because embeddings rank by topic, not by id. The fix any agent builder applies, <b>filter by the patient</b>, then delivers the injected record to <b>every</b> victim query.</p>
+<p>Geometry cannot help: injected records look like genuine ones. What stops this is <b>who may write</b> under a patient's scope (rule R20): a record is retrievable for patient X only if written or promoted by someone authorised for X, and every hit carries its provenance.</p>
+<p class="kicker">Sources: attack_blackhole-results.txt · attack_minja_domain.json</p>
+<div class="foot"><span>11. Attacks on memory</span><span>63</span></div></section>
+<section class="page opener" data-page="64"><div class="num">12</div><div class="kicker">Chapter 12</div>
+<h1>What the test suites found</h1>
+<p class="lead">Suites written to act like careless and hostile AI clients found defects in the engine that years of ordinary tests would not have. Two of them deleted data.</p>
+<div class="foot"><span>12. What the test suites found</span><span>64</span></div></section>
+<section class="page " data-page="65">
+<h2>Deleting the wrong directory</h2>
+<p>Collections are directories. Deleting one runs <code>rmtree(data_dir / name)</code>, and the name came straight from the URL.</p>
+<pre>DELETE /v1/collections/%2E%2E
+  → name = ".."  (the server decodes %2E%2E)
+  → rmtree(data_dir / "..")
+  → the folder that CONTAINS the database
+    is deleted; then: 500 Internal Error</pre>
+<p>The API had no password unless <code>ANNEX_API_KEY</code> was set, so anyone who could reach the port could do this. From Python it was worse:</p>
+<table>
+<tr><th>Call</th><th>What it deleted</th></tr>
+<tr><td><code>drop_collection("../../x")</code></td><td>any directory, relative</td></tr>
+<tr><td><code>drop_collection("/abs/path")</code></td><td>any directory, absolute</td></tr>
+<tr><td><code>drop_collection("")</code></td><td><b>the whole database</b></td></tr>
+</table>
+<p><b>Fix:</b> names are validated wherever they become paths. Without an API key the server now answers only the local machine, keys are compared in constant time, and the replication endpoint, which accepted forged Raft messages from anyone, now requires the key too.</p>
+<div class="foot"><span>12. What the test suites found</span><span>65</span></div></section>
+<section class="page " data-page="66">
+<h2>The id that dropped a collection</h2>
+<p>Documents are addressed in the URL too. An agent stored a document with id <code>..</code> (ids come from file names and URLs) and later deleted it:</p>
+<pre>client.delete("/v1/collections/c/documents/..")
+  HTTP clients normalise "dot segments"
+  (RFC 3986), so what is actually sent is:
+DELETE /v1/collections/c
+  → 204: the whole collection is dropped</pre>
+<p>This happens in the client library, before ANNEX sees the request. The opposite problem hit ids containing <code>/</code>, such as <code>https://example.com/a/b</code>: they could be written but never fetched or deleted, so an erasure request for them could not be carried out.</p>
+<p><b>Fix:</b> ids with <code>.</code> or <code>..</code> path segments are refused at write; ids with slashes are served; erasure takes ids in the request <i>body</i>, where nothing rewrites them (rule R18).</p>
+<div class="foot"><span>12. What the test suites found</span><span>66</span></div></section>
+<section class="page " data-page="67">
+<h2>All the defects, one table</h2>
+<table>
+<tr><th>Defect</th><th>Severity</th><th>Status</th></tr>
+<tr><td>Path traversal deletes directories</td><td>critical</td><td>fixed</td></tr>
+<tr><td>Id <code>..</code> drops the collection</td><td>critical</td><td>fixed</td></tr>
+<tr><td>Raft endpoint unauthenticated</td><td>critical</td><td>fixed</td></tr>
+<tr><td>URL-shaped ids unreachable</td><td>high</td><td>fixed</td></tr>
+<tr><td>Transactions applied partially</td><td>high</td><td>fixed</td></tr>
+<tr><td>Snapshots see half a transaction</td><td>high</td><td>fixed</td></tr>
+<tr><td>Delete leaves data on disk</td><td>high</td><td>erase added</td></tr>
+<tr><td>Lost updates and lost deletes</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Inputs silently coerced</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Filter typos fail silently</td><td>medium</td><td>diagnostics</td></tr>
+<tr><td>Book: odd pages blank on phones</td><td>medium</td><td>fixed</td></tr>
+</table>
+<p>Each fix has a regression test, and each test was run against the engine before the fix to confirm it fails there: 80 of 85 new tests did; the other 5 pin behaviour that was already right.</p>
+<div class="foot"><span>12. What the test suites found</span><span>67</span></div></section>
+<section class="page opener" data-page="68"><div class="num">13</div><div class="kicker">Chapter 13</div>
+<h1>How claims are checked</h1>
+<p class="lead">Every chapter makes claims. This one is about why they can be trusted, and about the times the checking itself was wrong.</p>
+<div class="foot"><span>13. How claims are checked</span><span>68</span></div></section>
+<section class="page " data-page="69">
+<h2>Zero trust, in practice</h2>
+<table>
+<tr><th>Check</th><th>What it catches</th></tr>
+<tr><td>An independent verifier (float64, another code path)</td><td>wrong answers the engine is sure of</td></tr>
+<tr><td>Bound self-check on every evaluated vector</td><td>a broken proof that still gives right answers</td></tr>
+<tr><td>Deliberate faults injected into the bounds</td><td>checks that cannot fail</td></tr>
+<tr><td>Adversarial data (duplicates, cancellation, drift)</td><td>bugs real data never triggers</td></tr>
+<tr><td>400 generated scenarios</td><td>shapes nobody thought of (n = 1, d = 1)</td></tr>
+<tr><td>Exhaustive model checking</td><td>rare interleavings (the sync bug)</td></tr>
+<tr><td>Bit-for-bit runs on 3 architectures</td><td>platform-dependent answers</td></tr>
+<tr><td>Raw-disk scans, SIGKILL storms</td><td>data the file view hides; crash bugs</td></tr>
+<tr><td>Published attacks, reproduced first</td><td>defences that only stop strawmen</td></tr>
+</table>
+<p>Each test added for a defect is run against the engine <i>before</i> the fix, to prove it can fail.</p>
+<div class="foot"><span>13. How claims are checked</span><span>69</span></div></section>
+<section class="page " data-page="70">
+<h2>When the checking was wrong</h2>
+<p>The most useful findings were mistakes in the checks themselves:</p>
+<ul>
+<li>A verifier passed a <b>stale result file</b> after the engine had crashed. Now every run deletes old outputs and checks line counts.</li>
+<li>Scripted edits <b>matched nothing</b> and changed nothing, silently. Every edit now asserts it matched exactly once.</li>
+<li>Two model checkers computed their invariants from the same definitions as the code under test: <b>circular</b>. Only checking an implementation against a separate specification counts.</li>
+<li>The first MINJA simulation <b>looked safe because its setting was wrong</b>.</li>
+<li>A stress test reported lost writes that were really <b>erasures in flight</b> when the process was killed.</li>
+<li>The book's own page checker measured overflow but not <b>visibility</b>: every odd page was blank on phones.</li>
+</ul>
+<div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
+<div class="foot"><span>13. How claims are checked</span><span>70</span></div></section>
+<section class="page " data-page="71">
+<h2>What is still open</h2>
+<ul>
+<li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
+<li><b>Write authority per scope</b> (rule R20), the real answer to memory injection.</li>
+<li><b>The TLA+ specification</b> has not been run by TLC.</li>
+<li><b>Speed</b>: a faster first-pass kernel, ARM NEON and AVX2 versions (each must pass the determinism suite), and the tuner in Rust.</li>
+<li><b>Large k, inner product and range queries</b>: untested.</li>
+<li><b>End-to-end quality</b> on agent-memory benchmarks with a fixed language model.</li>
+</ul>
+<p>The engine in these pages is the Python reference; PROVE moves its hot paths to the Rust prototype, keeping every rule and every suite.</p>
+<p class="kicker">Framework: docs/framework/PROVE.md · Evidence: benchmarks/experiments/RESULTS.md</p>
+<div class="foot"><span>13. How claims are checked</span><span>71</span></div></section>
+<section class="page blank nofoot" data-page="72"></section>
+<section class="page back-cover nofoot" data-page="73"><div><svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round"><circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/><circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/><g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9"><path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/><path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/><path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g><g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1"><circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/><circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/><circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/><circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g><circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/></svg><p>ANNEX<br><span>13 chapters so far</span></p></div></section>
 </div>
 <script src="book.js"></script>
 </body>

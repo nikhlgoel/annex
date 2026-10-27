@@ -13,6 +13,41 @@
 <div class="note">Recall and speed trade against each other. Every result in this book is a point on that trade-off.</div>
 </section>
 
+<section class="page" data-title="A picture of meaning">
+<h2>A picture of meaning</h2>
+<p>Real embeddings have hundreds of dimensions; two are enough to see the idea. Each dot is a stored sentence, placed by its embedding. Sentences about the same thing cluster.</p>
+<svg viewBox="0 0 400 230" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<rect x="1" y="1" width="398" height="228" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#00938a"><circle cx="70" cy="60" r="4"/><circle cx="92" cy="48" r="4"/><circle cx="58" cy="85" r="4"/><circle cx="96" cy="78" r="4"/><circle cx="80" cy="96" r="4"/></g>
+<text x="40" y="128" fill="#5d6b67">travel</text>
+<g fill="#c85f1a"><circle cx="300" cy="50" r="4"/><circle cx="330" cy="70" r="4"/><circle cx="318" cy="40" r="4"/><circle cx="345" cy="52" r="4"/></g>
+<text x="300" y="98" fill="#5d6b67">cooking</text>
+<g fill="#5b63c4"><circle cx="230" cy="175" r="4"/><circle cx="255" cy="190" r="4"/><circle cx="210" cy="195" r="4"/><circle cx="240" cy="160" r="4"/></g>
+<text x="270" y="210" fill="#5d6b67">sport</text>
+<path d="M150 95 l5 -10 l5 10 l-10 -6 h10z" fill="#1c2422"/>
+<text x="164" y="92" fill="#1c2422" font-weight="600">query: "cheap trip to Rome"</text>
+<g stroke="#9c540a" stroke-width="1.2" fill="none" stroke-dasharray="3 3"><path d="M150 91 L96 78"/><path d="M150 91 L92 48"/><path d="M150 91 L80 96"/></g>
+<circle cx="96" cy="78" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/><circle cx="92" cy="48" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/><circle cx="80" cy="96" r="8" fill="none" stroke="#9c540a" stroke-width="1.4"/>
+<text x="20" y="160" fill="#5d6b67">ringed: the 3 nearest neighbours,</text><text x="20" y="173" fill="#5d6b67">the answer to a top-3 search</text>
+</svg>
+<p>"Nearest" is measured with a distance (Euclidean, or cosine for direction only). A <b>top-k search</b> returns the k stored items with the smallest distance to the query.</p>
+</section>
+
+<section class="page" data-title="How the map is searched">
+<h2>How the map is searched</h2>
+<p>HNSW (Hierarchical Navigable Small World) stacks a few graphs. The top layers hold few nodes joined by long links; the bottom layer holds everything joined by short links. A search drops down layer by layer, walking greedily towards the query.</p>
+<svg viewBox="0 0 400 220" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g fill="none" stroke="#d9d2bf"><path d="M40 20 h320 l-30 40 h-320z" fill="#fff"/><path d="M40 85 h320 l-30 40 h-320z" fill="#fff"/><path d="M40 150 h320 l-30 40 h-320z" fill="#fff"/></g>
+<g fill="#5d6b67"><text x="365" y="45">layer 2</text><text x="365" y="110">layer 1</text><text x="365" y="175">layer 0</text></g>
+<g stroke="#9cb3ae" stroke-width="1" fill="none"><path d="M70 40 L250 38"/><path d="M70 105 L150 100 L250 103 L290 110"/><path d="M60 170 L100 168 L150 165 L190 172 L230 168 L250 168 L270 175 L300 170"/></g>
+<g fill="#00938a"><circle cx="70" cy="40" r="4"/><circle cx="250" cy="38" r="4"/><circle cx="70" cy="105" r="4"/><circle cx="150" cy="100" r="4"/><circle cx="250" cy="103" r="4"/><circle cx="290" cy="110" r="4"/><circle cx="60" cy="170" r="4"/><circle cx="100" cy="168" r="4"/><circle cx="150" cy="165" r="4"/><circle cx="190" cy="172" r="4"/><circle cx="230" cy="168" r="4"/><circle cx="250" cy="168" r="4"/><circle cx="270" cy="175" r="4"/><circle cx="300" cy="170" r="4"/></g>
+<g stroke="#9c540a" stroke-width="2" fill="none"><path d="M70 40 L250 38"/><path d="M250 38 V103"/><path d="M250 103 L290 110"/><path d="M290 110 V170"/><path d="M290 170 L270 175"/></g>
+<path d="M266 180 l4 -9 l4 9 l-8 -5 h8z" fill="#1c2422"/><text x="250" y="206" fill="#1c2422" font-weight="600">query lands here</text>
+<text x="52" y="30" fill="#9c540a">enter</text>
+</svg>
+<p>The walk compares the query with a few hundred vectors instead of all of them. It can stop at a local best and miss the true neighbour: that is why HNSW is <b>approximate</b>, and why ANNEX's later chapters add a way to <b>prove</b> an answer.</p>
+</section>
+
 <section class="page" data-title="What ANNEX provides">
 <h2>What ANNEX provides</h2>
 <table>

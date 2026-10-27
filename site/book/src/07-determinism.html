@@ -1,0 +1,64 @@
+<!-- chapter: 7 | Same answer on every machine -->
+<section class="page opener">
+<h1>Same answer on every machine</h1>
+<p class="lead">A proof that gives a different answer on a laptop, a phone and a server is not a proof. Here is how ANNEX makes the bits identical, and how that was tested.</p>
+</section>
+
+<section class="page" data-title="What 'same' means">
+<h2>What "same" means</h2>
+<p>Floating-point addition is not associative. With three numbers:</p>
+<pre>(1e16 + 1.0) - 1e16   =  0.0
+(1e16 - 1e16) + 1.0   =  1.0</pre>
+<p>A SIMD kernel that adds in a different order, a compiler that fuses a multiply and an add (FMA), or a thread count that splits the sum differently can each change the last bits of a distance, and with them the order of two near-tied results.</p>
+<h3>The canonical distance (rule R1)</h3>
+<ul>
+<li>Inputs are float32; sums are float64, in fixed index order.</li>
+<li>No fused multiply-add in the exact distance.</li>
+<li>Ties are broken by id, never by memory layout.</li>
+<li>Bounds may be computed any way at all: they only decide what to <i>skip</i>, and a sound bound can never change the answer.</li>
+</ul>
+<div class="note">So "same" means bit-identical: the same ids, and the same IEEE-754 bit pattern for every distance.</div>
+</section>
+
+<section class="page" data-title="The test matrix">
+<h2>The test matrix</h2>
+<p>Each run prints every answer as (id, the 64 bits of its distance) plus the work counters.</p>
+<svg viewBox="0 0 400 230" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" text-anchor="middle" font-weight="600"><text x="200" y="14">SIFT 20k</text><text x="255" y="14">bge 20k</text><text x="310" y="14">rank-1</text><text x="365" y="14">mixed</text></g>
+<g fill="#1c2422">
+<text x="4" y="38">x86 AVX-512, 4 threads, 2 schedules</text>
+<text x="4" y="62">x86 AVX-512, 1 thread, 2 schedules</text>
+<text x="4" y="86">x86 scalar fallback, 2 schedules</text>
+<text x="4" y="110">aarch64 (ARM), 2 schedules</text>
+<text x="4" y="134">wasm32 (Node WASI), 2 schedules</text>
+<text x="4" y="158">plain scan: x86, ARM, WASM</text></g>
+<g fill="#5d6b67" font-size="8.5" text-anchor="middle"><text x="310" y="172">(numeric attack)</text><text x="365" y="172">(1e8 / 1e-6)</text></g>
+<g fill="#00938a">
+<rect x="186" y="26" width="28" height="16" rx="3"/><rect x="241" y="26" width="28" height="16" rx="3"/><rect x="296" y="26" width="28" height="16" rx="3"/><rect x="351" y="26" width="28" height="16" rx="3"/>
+<rect x="186" y="50" width="28" height="16" rx="3"/><rect x="241" y="50" width="28" height="16" rx="3"/><rect x="296" y="50" width="28" height="16" rx="3"/><rect x="351" y="50" width="28" height="16" rx="3"/>
+<rect x="186" y="74" width="28" height="16" rx="3"/><rect x="241" y="74" width="28" height="16" rx="3"/><rect x="296" y="74" width="28" height="16" rx="3"/><rect x="351" y="74" width="28" height="16" rx="3"/>
+<rect x="186" y="98" width="28" height="16" rx="3"/><rect x="241" y="98" width="28" height="16" rx="3"/><rect x="296" y="98" width="28" height="16" rx="3"/><rect x="351" y="98" width="28" height="16" rx="3"/>
+<rect x="186" y="122" width="28" height="16" rx="3"/><rect x="241" y="122" width="28" height="16" rx="3"/><rect x="296" y="122" width="28" height="16" rx="3"/><rect x="351" y="122" width="28" height="16" rx="3"/>
+<rect x="186" y="146" width="28" height="16" rx="3"/><rect x="241" y="146" width="28" height="16" rx="3"/><rect x="296" y="146" width="28" height="16" rx="3"/><rect x="351" y="146" width="28" height="16" rx="3"/></g>
+<g fill="#fff" text-anchor="middle" font-weight="700"><text x="200" y="38">=</text><text x="255" y="38">=</text><text x="310" y="38">=</text><text x="365" y="38">=</text><text x="200" y="62">=</text><text x="255" y="62">=</text><text x="310" y="62">=</text><text x="365" y="62">=</text><text x="200" y="86">=</text><text x="255" y="86">=</text><text x="310" y="86">=</text><text x="365" y="86">=</text><text x="200" y="110">=</text><text x="255" y="110">=</text><text x="310" y="110">=</text><text x="365" y="110">=</text><text x="200" y="134">=</text><text x="255" y="134">=</text><text x="310" y="134">=</text><text x="365" y="134">=</text><text x="200" y="158">=</text><text x="255" y="158">=</text><text x="310" y="158">=</text><text x="365" y="158">=</text></g>
+<rect x="4" y="178" width="392" height="46" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="196" font-weight="600">52 runs, 40 queries each: 0 answer mismatches, 0 work-counter mismatches</text>
+<text x="14" y="213">"=" : identical to x86 AVX-512 (4 threads, schedule 1,2,3,4), bit for bit</text></g>
+</svg>
+<p>Answers match across schedules and across the two proof strategies too: that is representation independence measured, not assumed. Work counters differ between schedules, as they should, so the comparison is not vacuous.</p>
+<p class="kicker">Source: proofscan/crossarch-results.json · ARM ran under QEMU on the scalar path</p>
+</section>
+
+<section class="page" data-title="A crash that was not ours">
+<h2>A crash that was not ours</h2>
+<p>The WebAssembly build crashed Node.js (segmentation fault) on the bge data and nowhere else. The usual suspects were ruled out one at a time:</p>
+<table>
+<tr><th>Hypothesis</th><th>Test</th><th>Result</th></tr>
+<tr><td>Our code reads out of bounds</td><td>Force explicit bounds checks</td><td>still crashes: no</td></tr>
+<tr><td>One large file read</td><td>Read in 1 MB chunks</td><td>still crashes: no</td></tr>
+<tr><td>Memory growth</td><td>Grow raw WASM memory to 512 MB in Node</td><td>fine: no</td></tr>
+<tr><td>Compiler tier</td><td>Baseline-only / optimiser-only</td><td>both crash: no</td></tr>
+</table>
+<p>gdb then showed it: a garbage collection, triggered by external-memory accounting inside Node's WASI <code>path_open</code>, walking the WebAssembly caller's stack during a V8 "fast API call". It appeared once the program had read between about 16 MB (fine) and 21 MB (crash) of files. <code>--no-turbo-fast-api-calls</code> avoids it.</p>
+<div class="note">Lesson for the edge build: the host runtime is part of the platform. Pin its version and run the determinism suite on it.</div>
+</section>
