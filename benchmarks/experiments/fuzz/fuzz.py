@@ -2,8 +2,10 @@
 
 Each scenario draws a data family, a scale, a dimension, a size and a filter, writes it, runs the full
 pipeline, then checks (1) every answer with the independent float64 verifier, (2) every bound the
-engine used with its own self-check, (3) that nothing crashed. Failures are kept with their seed so
-they can be replayed.
+engine used with its own self-check, (3) that nothing crashed. Each scenario also draws what is asked
+(from its own generator, so the data for a seed never changes): the 10 nearest, another k, a radius,
+or the largest inner products with a k or a minimum score. Failures are kept with their seed so they
+can be replayed.
 
     python fuzz.py --scenarios 200 --out DIR
 """
@@ -100,6 +102,26 @@ def make(family: str, n: int, d: int, rng: np.random.Generator):
     return X.astype(np.float32), Q.astype(np.float32)
 
 
+def draw_ask(X, Q, rng: np.random.Generator) -> tuple[dict, list[str]]:
+    """The query settings for a scenario (proofscan env) and the matching verifier flags."""
+    kind = rng.choice(["k10", "k", "radius", "ip_k", "ip_min"], p=[0.3, 0.2, 0.2, 0.15, 0.15])
+    n = len(X)
+    k = str(int(rng.choice([1, 2, max(1, n - 1), n, n + 3, 100, 1000])))
+    x64, q64 = X.astype(np.float64), Q[0].astype(np.float64)
+    quant = float(rng.choice([0.0, 0.001, 0.01, 0.5, 1.0]))
+    if kind == "k10":
+        return {}, []
+    if kind == "k":
+        return {"PS_K": k}, ["--k", k]
+    if kind == "radius":
+        r2 = repr(float(np.quantile(((x64 - q64) ** 2).sum(1), quant)))
+        return {"PS_RADIUS": r2}, [f"--radius={r2}"]
+    if kind == "ip_k":
+        return {"PS_METRIC": "ip", "PS_K": k}, ["--metric", "ip", "--k", k]
+    m = repr(float(np.quantile(x64 @ q64, 1.0 - quant)))
+    return {"PS_METRIC": "ip", "PS_MIN_IP": m}, ["--metric", "ip", f"--min-ip={m}"]
+
+
 def run(cmd, timeout=900):
     t = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -169,7 +191,9 @@ def main():
             np.packbits(m, bitorder="little").tofile(sd / "mask.u64")
             mask_arg = str(sd / "mask.u64")
             row["mask"] = float(m[:n].mean())
-        env = {"PS_CHECK_BOUNDS": "1", "PATH": "/usr/bin:/bin"}
+        ask, flags = draw_ask(X, Q, np.random.default_rng([seed, 1]))
+        row["ask"] = ask
+        env = {"PS_CHECK_BOUNDS": "1", "PATH": "/usr/bin:/bin", **ask}
         (sd / "res.txt").unlink(missing_ok=True)  # never verify a stale result
         t = time.time()
         p = subprocess.run(
@@ -198,7 +222,9 @@ def main():
             row["bound_violations"] = v
             if v:
                 row["status"] = "INVALID_BOUNDS"
-        p2, _ = run([PY, str(PS / "verify_run.py"), str(sd / "ps"), mask_arg, str(sd / "res.txt")])
+        p2, _ = run(
+            [PY, str(PS / "verify_run.py"), str(sd / "ps"), mask_arg, str(sd / "res.txt"), *flags]
+        )
         if p2.returncode:
             row["status"] = "verifier_crash"
             row["error"] = (p2.stderr.strip().splitlines() or ["?"])[-1][:200]

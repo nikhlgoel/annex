@@ -1,21 +1,44 @@
 """Verify a proofscan result file with the independent verifier and, when available,
-the dataset publisher's own ground truth (ann-benchmarks `neighbors`)."""
+the dataset publisher's own ground truth (ann-benchmarks `neighbors`).
+
+Pass --k, --radius, --metric and --min-ip with the values the run used (PS_K, PS_RADIUS,
+PS_METRIC, PS_MIN_IP); --k 0 means no limit."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import struct
 import sys
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audit"))
-from verify import check  # noqa: E402
+from verify import check, check_ip, max_norm  # noqa: E402
+
+
+def number(tok: str) -> float:
+    """A distance as printed by proofscan: decimal, or the f64 bit pattern in hex (PS_HEX)."""
+    if len(tok) == 16 and all(c in "0123456789abcdef" for c in tok):
+        return struct.unpack(">d", bytes.fromhex(tok))[0]
+    return float(tok)
 
 
 def main():
-    d_dir, mask_path, res_path = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    limit = int(sys.argv[4]) if len(sys.argv) > 4 else 10**9
+    ap = argparse.ArgumentParser()
+    ap.add_argument("data", type=Path)
+    ap.add_argument("mask")
+    ap.add_argument("result")
+    ap.add_argument("limit", type=int, nargs="?", default=10**9)
+    ap.add_argument("--k", type=int, default=None)
+    ap.add_argument("--radius", type=float, default=None)
+    ap.add_argument("--metric", choices=("l2", "ip"), default="l2")
+    ap.add_argument("--min-ip", type=float, default=None)
+    args = ap.parse_args()
+    d_dir, mask_path, res_path, limit = args.data, args.mask, args.result, args.limit
+    bounded = args.radius is not None or args.min_ip is not None
+    k = (None if bounded else 10) if args.k is None else (args.k or None)
     meta = json.loads((d_dir / "meta.json").read_text())
     n, d = meta["n"], meta["d"]
     X = np.fromfile(d_dir / "vectors.f32", dtype=np.float32).reshape(n, d)
@@ -27,9 +50,14 @@ def main():
         elig = bits[:n].astype(bool)
     gt = (
         np.fromfile(d_dir / "gt10.i32", dtype=np.int32).reshape(-1, 10)
-        if meta.get("has_gt") and mask_path == "all"
+        if meta.get("has_gt")
+        and mask_path == "all"
+        and k == 10
+        and not bounded
+        and args.metric == "l2"
         else None
     )
+    xmax = max_norm(X) if args.metric == "ip" else None
     lines = Path(res_path).read_text().splitlines()
     if len(lines) != len(Q):
         raise SystemExit(f"result file has {len(lines)} answers for {len(Q)} queries")
@@ -38,8 +66,11 @@ def main():
         parts = line.split()
         cnt = int(parts[0])
         ids = [int(parts[1 + 2 * i]) for i in range(cnt)]
-        dists = [float(parts[2 + 2 * i]) for i in range(cnt)]
-        errs = check(X, elig, Q[qi], 10, ids, dists)
+        dists = [number(parts[2 + 2 * i]) for i in range(cnt)]
+        if args.metric == "ip":
+            errs = check_ip(X, elig, Q[qi], k, ids, dists, args.min_ip, xmax)
+        else:
+            errs = check(X, elig, Q[qi], k, ids, dists, args.radius)
         checked += 1
         if errs:
             bad += 1
