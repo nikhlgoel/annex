@@ -13,7 +13,6 @@ use std::fs;
 use std::io::Write;
 use std::time::Instant;
 
-const K: usize = 10;
 static BOUND_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -24,6 +23,10 @@ struct Data {
     n: usize, npad: usize, d: usize, g: usize, levels: usize, maxb: usize,
     pass1: Vec<u8>, codes: Vec<u8>, vectors: Vec<f32>, rot: Vec<f64>, mean: Vec<f64>,
     edges: Vec<f64>, bits: Vec<u8>, groups: Vec<i32>,
+    /// inner product only: canonical squared norms, their maximum, the upper edges of 16 norm buckets
+    /// (by quantile), and gx, the number of dimension groups; g = gx + 1 when pass1 carries each
+    /// vector's norm bucket as one more 4-bit group
+    norms: Vec<f64>, nmax: f64, nhi: Vec<f64>, gx: usize,
 }
 
 fn read<T: Copy>(path: &str) -> Vec<T> {
@@ -56,7 +59,29 @@ impl Data {
             vectors: read(&format!("{dir}/vectors.f32")), rot: read(&format!("{dir}/rotation.f64")),
             mean: read(&format!("{dir}/mean.f64")), edges: read(&format!("{dir}/edges.f64")),
             bits: read(&format!("{dir}/bits.u8")), groups: read(&format!("{dir}/groups.i32")),
+            norms: Vec::new(), nmax: 0.0, nhi: Vec::new(), gx: field(&meta, "groups"),
         }
+    }
+    /// Inner product: canonical squared norms and their maximum.
+    fn add_norms(&mut self) {
+        self.norms = self.vectors.chunks(self.d).map(|x| dot(x, x)).collect();
+        self.nmax = self.norms.iter().fold(0.0, |m: f64, &v| m.max(v));
+    }
+    /// Inner product: append each vector's norm bucket to pass1 as one more group, so the first pass
+    /// can charge a vector for its distance from the largest norm.
+    fn add_norm_group(&mut self) {
+        let mut sorted = self.norms.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        self.nhi = (1..=16).map(|b| sorted[(b * self.n).div_ceil(16).max(1) - 1]).collect();
+        let bucket = |i: usize| if i < self.n { self.nhi.partition_point(|&h| h < self.norms[i]) as u8 } else { 15 };
+        let (g, nb) = (self.gx, self.npad / 32);
+        let mut p = Vec::with_capacity(nb * (g + 1) * 16);
+        for b in 0..nb {
+            p.extend_from_slice(&self.pass1[b * g * 16..(b + 1) * g * 16]);
+            for t in 0..16 { p.push(bucket(b * 32 + t) | (bucket(b * 32 + 16 + t) << 4)); }
+        }
+        self.pass1 = p;
+        self.g = g + 1;
     }
     #[inline] fn edge(&self, j: usize, idx: usize) -> f64 { self.edges[j * ((1 << self.maxb) + 1) + idx] }
     #[inline] fn bits_at(&self, level: usize, j: usize) -> usize { self.bits[level * self.d + j] as usize }
@@ -76,6 +101,31 @@ impl Data {
     let mut s = 0.0f64;
     for i in 0..x.len() { let t = x[i] as f64 - q[i] as f64; s += t * t; }
     s
+}
+
+/// Canonical inner product: f32 inputs widened to f64 (products exact), summed in index order.
+#[inline] fn dot(x: &[f32], q: &[f32]) -> f64 {
+    let mut s = 0.0f64;
+    for i in 0..x.len() { s += x[i] as f64 * q[i] as f64; }
+    s
+}
+
+/// Canonical score key, lower is better: squared L2 distance, or the negated inner product.
+#[inline] fn key(x: &[f32], q: &[f32], ip: bool) -> f64 { if ip { -dot(x, q) } else { exact(x, q) } }
+
+/// Relative error of a canonical d-term sum of exact f64 products (exact, dot, norms): gamma_{d+3}
+/// with eps = 2u, conservative also for the rounded differences inside exact().
+fn canon_gamma(d: usize) -> f64 { let t = (d + 3) as f64 * f64::EPSILON; t / (1.0 - t) }
+
+/// Squared-distance limit for "canonical inner product >= tau_ip" given canonical squared norms nx
+/// and nq. In real arithmetic |x-q|^2 = |x|^2 + |q|^2 - 2<x,q>; each canonical sum is within g of
+/// its real value (dot within g |x||q|), and exact() within g of the real distance, so any vector
+/// with dot >= tau_ip has exact() <= the bracket below times (1 + g). The last term covers this
+/// formula's own rounding. Increasing in nx, so the largest norm gives a limit for every vector.
+fn l2_limit(nx: f64, nq: f64, tau_ip: f64, g: f64) -> f64 {
+    let s = (nx + nq) / (1.0 - g);
+    let t = (s - 2.0 * tau_ip + 2.0 * g * (nx * nq).sqrt() / (1.0 - g)) * (1.0 + g);
+    t + 16.0 * f64::EPSILON * (s + 2.0 * tau_ip.abs())
 }
 
 fn fault() -> f64 { if std::env::var("PS_FAULT").as_deref() == Ok("inflate") { 1.01 } else { 1.0 } }
@@ -283,9 +333,9 @@ fn pass_dispatch(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: us
 
 /// Tables of lower bounds in units of `scale`, rounded down and capped: both only lower the bound.
 fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<[u16; 32]>, f64) {
-    let mut contrib = vec![[0.0f64; 16]; d.g];
+    let mut contrib = vec![[0.0f64; 16]; d.gx];
     let mut total_max = 0.0f64;
-    for gi in 0..d.g {
+    for gi in 0..d.gx {
         let mut gmax = 0.0f64;
         for code in 0..16usize {
             let mut s = 0.0; let mut shift = 0;
@@ -302,7 +352,7 @@ fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<[u16; 3
         total_max += gmax;
     }
     let scale = if tau.is_finite() && tau > 0.0 { tau / 30000.0 } else { (total_max / 60000.0).max(1e-300) };
-    let tabs = (0..d.g).map(|gi| {
+    let mut tabs: Vec<[u16; 32]> = (0..d.gx).map(|gi| {
         let mut e = [0u16; 32];
         for code in 0..16 {
             let v = (contrib[gi][code] / scale).floor();
@@ -310,6 +360,17 @@ fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<[u16; 3
         }
         e
     }).collect();
+    if d.g > d.gx {
+        // norm bucket b: at most nmax - nhi[b] <= nmax - |x|^2 <= l2_limit(nmax) - l2_limit(|x|^2),
+        // rounded down; with it, every vector that can qualify has a first-pass sum within
+        // l2_limit(nmax), the threshold this pass uses
+        let mut e = [0u16; 32];
+        for (b, &h) in d.nhi.iter().enumerate() {
+            let v = ((d.nmax - h) * (1.0 - 8.0 * f64::EPSILON) / scale).floor();
+            e[b] = if v >= 65535.0 { 65535 } else if v <= 0.0 { 0 } else { v as u16 };
+        }
+        tabs.push(e);
+    }
     (tabs, scale)
 }
 
@@ -336,53 +397,68 @@ fn run_pass(d: &Data, tabs: &[[u16; 32]], mask: &[u64], threads: usize, thr: u16
 #[allow(dead_code)]
 struct Stats { pass1_survivors: usize, blocks: usize, refined: Vec<usize>, exact: usize, t_us: [f64; 4], tau_hat: f64 }
 
+/// What a query asks for: the k best eligible vectors whose score key is <= r2. The key is the
+/// squared L2 distance, or with PS_METRIC=ip the negated inner product (lower is better either way).
+/// PS_K (default 10; 0 = no limit); PS_RADIUS (squared L2) or PS_MIN_IP (inner product) bound the
+/// key. A bound alone means no limit on k.
+#[derive(Clone, Copy)]
+struct Ask { k: usize, r2: f64, ip: bool }
+
+fn ask() -> Ask {
+    let num = |v: &str| std::env::var(v).ok().map(|s| s.parse::<f64>().unwrap_or_else(|_| panic!("{v}")));
+    let ip = match std::env::var("PS_METRIC").as_deref() { Ok("ip") => true, Ok("l2") | Err(_) => false, Ok(m) => panic!("PS_METRIC={m}") };
+    let r2 = if ip {
+        assert!(num("PS_RADIUS").is_none(), "PS_RADIUS is for L2; use PS_MIN_IP");
+        num("PS_MIN_IP").map(|m| { assert!(m.is_finite(), "PS_MIN_IP"); -m }).unwrap_or(f64::INFINITY)
+    } else {
+        assert!(num("PS_MIN_IP").is_none(), "PS_MIN_IP needs PS_METRIC=ip");
+        let r = num("PS_RADIUS").unwrap_or(f64::INFINITY);
+        assert!(r >= 0.0, "PS_RADIUS must be a squared distance >= 0");
+        r
+    };
+    let k = match std::env::var("PS_K") {
+        Ok(s) => match s.parse::<usize>().expect("PS_K") { 0 => usize::MAX, v => v },
+        Err(_) => if r2.is_finite() { usize::MAX } else { 10 },
+    };
+    Ask { k, r2, ip }
+}
+
+/// Exact distances for the eligible vectors in lo..hi: the k best within r2, sorted.
+fn scan(d: &Data, q: &[f32], mask: &[u64], lo: usize, hi: usize, a: Ask) -> Vec<(f64, u32)> {
+    let dd = d.d;
+    let mut best: Vec<(f64, u32)> = Vec::new();
+    for i in lo..hi {
+        if (mask[i / 64] >> (i % 64)) & 1 == 0 { continue; }
+        let e = key(&d.vectors[i * dd..(i + 1) * dd], q, a.ip);
+        if e > a.r2 { continue; }
+        if a.k == usize::MAX { best.push((e, i as u32)); continue; }
+        if best.len() < a.k || (e, i as u32) < best[best.len() - 1] {
+            let pos = best.partition_point(|x| *x < (e, i as u32));
+            best.insert(pos, (e, i as u32));
+            best.truncate(a.k);
+        }
+    }
+    best
+}
+
 /// Plain canonical scan: exact float64 distance for every eligible vector. Also a proof (nothing is
 /// skipped); the baseline the progressive pipeline must beat.
-fn plain(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>, Stats) {
+fn plain(d: &Data, q: &[f32], mask: &[u64], threads: usize, a: Ask) -> (Vec<(u32, f64)>, Stats) {
     let t0 = Instant::now();
-    let dd = d.d;
     let per = d.n.div_ceil(threads);
     let mut all: Vec<(f64, u32)> = Vec::new();
-    let scan = |lo: usize, hi: usize| {
-        let mut best: Vec<(f64, u32)> = Vec::with_capacity(K + 1);
-        for i in lo..hi {
-            if (mask[i / 64] >> (i % 64)) & 1 == 0 { continue; }
-            let e = exact(&d.vectors[i * dd..(i + 1) * dd], q);
-            if best.len() < K || (e, i as u32) < best[best.len() - 1] {
-                let pos = best.partition_point(|x| *x < (e, i as u32));
-                best.insert(pos, (e, i as u32));
-                best.truncate(K);
-            }
-        }
-        best
-    };
-    if threads == 1 { all = scan(0, d.n); } else { std::thread::scope(|s| {
-        let hs: Vec<_> = (0..threads).map(|ti| {
-            s.spawn(move || {
-                let (lo, hi) = (ti * per, ((ti + 1) * per).min(d.n));
-                let mut best: Vec<(f64, u32)> = Vec::with_capacity(K + 1);
-                for i in lo..hi {
-                    if (mask[i / 64] >> (i % 64)) & 1 == 0 { continue; }
-                    let e = exact(&d.vectors[i * dd..(i + 1) * dd], q);
-                    if best.len() < K || (e, i as u32) < best[best.len() - 1] {
-                        let pos = best.partition_point(|x| *x < (e, i as u32));
-                        best.insert(pos, (e, i as u32));
-                        best.truncate(K);
-                    }
-                }
-                best
-            })
-        }).collect();
+    if threads == 1 { all = scan(d, q, mask, 0, d.n, a); } else { std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads).map(|ti| s.spawn(move || scan(d, q, mask, ti * per, ((ti + 1) * per).min(d.n), a))).collect();
         for h in hs { all.extend(h.join().unwrap()); }
     }); }
     all.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    all.truncate(K);
+    all.truncate(a.k);
     let t = (Instant::now() - t0).as_secs_f64() * 1e6;
     let st = Stats { pass1_survivors: 0, blocks: 0, refined: vec![0; d.levels], exact: d.n, t_us: [0.0, 0.0, t, t], tau_hat: 0.0 };
     (all.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
 }
 
-fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>, Stats) {
+fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize, a: Ask) -> (Vec<(u32, f64)>, Stats) {
     let t0 = Instant::now();
     let dd = d.d;
     let mut y = vec![0.0f64; dd];
@@ -394,17 +470,25 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
     let g2 = d.gamma * 2.0 + 4.0 * f64::EPSILON;
     let shrink = (1.0 - g2) * (1.0 - g2) / (1.0 + d.orth) * (1.0 - 4.0 * f64::EPSILON);
     let eligible = |i: usize| (mask[i / 64] >> (i % 64)) & 1 == 1;
-    // tau0: k-th exact distance in a fixed stride sample of eligible vectors (>= tau); only scales tables
+    // tau0: k-th exact distance in a fixed stride sample of eligible vectors (>= tau), capped by the
+    // radius. A pure range query (no k) fixes tau = r2 and needs neither the sample nor tightening.
     let mut samp: Vec<(f64, u32)> = Vec::new();
     let stride = (d.n / 2048).max(1);
     let mut i = 0;
-    while i < d.n { if eligible(i) { samp.push((exact(&d.vectors[i * dd..(i + 1) * dd], q), i as u32)); } i += stride; }
+    while a.k != usize::MAX && i < d.n { if eligible(i) { samp.push((key(&d.vectors[i * dd..(i + 1) * dd], q, a.ip), i as u32)); } i += stride; }
     samp.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
-    let tau0 = if samp.len() >= K { samp[K - 1].0 } else { f64::INFINITY };
+    let kth = |v: &[(f64, u32)]| if v.len() >= a.k { v[a.k - 1].0 } else { f64::INFINITY };
+    let tau0 = kth(&samp).min(a.r2);
+    // the bounds are on squared distance; lim turns a key threshold into a squared-distance limit
+    // (the identity for L2; l2_limit for inner product, with the largest norm when the vector's own
+    // norm is not at hand, as in the first pass)
+    let (nq, g) = (dot(q, q), canon_gamma(dd));
+    let lim = |tk: f64, nx: f64| if a.ip { l2_limit(nx, nq, -tk, g) } else { tk };
+    let lim0 = lim(tau0, d.nmax);
     let t1 = Instant::now();
     // one pass over eligible blocks: keep bounds <= tau0 (tau0 >= tau), then exact distances for the
     // M lowest bounds give tau1 >= tau, usually within a few percent of it
-    let (tabs, scale) = build_lut(d, &y, tau0, w, shrink);
+    let (tabs, scale) = build_lut(d, &y, lim0, w, shrink);
     let check = std::env::var("PS_CHECK_BOUNDS").is_ok();
     let tab16 = &tabs;
     // bound-level self-check: every bound the engine uses must be <= the canonical exact distance.
@@ -420,7 +504,8 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
             q1 += tab16[gi][code as usize] as u32;
         }
         BOUND_CHECKS.fetch_add(1, Relaxed);
-        if (q1.min(65535) as f64) * scale * (1.0 - 4.0 * f64::EPSILON) > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+        let slack = if d.g > d.gx { d.nmax - d.norms[id] } else { 0.0 };
+        if (q1.min(65535) as f64) * scale * (1.0 - 4.0 * f64::EPSILON) > ex + slack { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
         let c = &d.codes[id * dd..(id + 1) * dd];
         for level in 1..d.levels {
             let mut s = 0.0;
@@ -429,17 +514,18 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
             if s * shrink * fault() > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
         }
     };
-    let thr0: u16 = if tau0.is_finite() { let t = (tau0 / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
+    let thr0: u16 = if lim0.is_finite() { let t = (lim0 / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
     let (mut cand, blocks) = run_pass(d, &tabs, mask, threads, thr0);
-    let m = (64 * K).min(cand.len());
+    let m = if a.k == usize::MAX { 0 } else { a.k.saturating_mul(2).max(640).min(cand.len()) };
     if m > 0 && m < cand.len() { cand.select_nth_unstable(m - 1); }
     let mut exact_seen: Vec<(f64, u32)> = samp.clone();
     let mut n_exact = 0;
-    for &(_, id) in &cand[..m] { exact_seen.push((exact(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q), id)); n_exact += 1; }
+    for &(_, id) in &cand[..m] { exact_seen.push((key(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q, a.ip), id)); n_exact += 1; }
     exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
     exact_seen.dedup_by_key(|e| e.1);
-    let tau = if exact_seen.len() >= K { exact_seen[K - 1].0 } else { f64::INFINITY };
-    let thr: u16 = if tau.is_finite() { let t = (tau / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
+    let tau = kth(&exact_seen).min(a.r2);
+    let lim1 = lim(tau, d.nmax);
+    let thr: u16 = if lim1.is_finite() { let t = (lim1 / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
     let mut surv: Vec<u32> = cand.iter().filter(|&&(v, _)| v <= thr).map(|&(_, id)| id).collect();
     let _ = &surv;
     let pass1_survivors = surv.len();
@@ -459,18 +545,19 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
             let c = &d.codes[id as usize * dd..(id as usize + 1) * dd];
             let mut s = 0.0;
             for j in 0..dd { s += tables[j][(c[j] as usize) >> shifts[j]]; }
-            s * shrink * fault() <= tau
+            s * shrink * fault() <= if a.ip { lim(tau, d.norms[id as usize]) } else { tau }
         });
     }
     for &id in &surv {
-        exact_seen.push((exact(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q), id));
+        exact_seen.push((key(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q, a.ip), id));
         n_exact += 1;
     }
     exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
     exact_seen.dedup_by_key(|e| e.1);
-    if check { for &(ex, id) in &exact_seen { check_bound(id as usize, ex); } }
-    exact_seen.truncate(K);
-    if std::env::var("PS_DEBUG").is_ok() && exact_seen.len() == K { eprintln!("tau0/tau={:.3} tau1/tau={:.3} m_exact={}", tau0 / exact_seen[K - 1].0, tau / exact_seen[K - 1].0, n_exact); }
+    if check { for &(ex, id) in &exact_seen { check_bound(id as usize, if a.ip { exact(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q) } else { ex }); } }
+    exact_seen.retain(|e| e.0 <= a.r2);
+    exact_seen.truncate(a.k);
+    if std::env::var("PS_DEBUG").is_ok() && exact_seen.len() == a.k { eprintln!("tau0/tau={:.3} tau1/tau={:.3} m_exact={}", tau0 / exact_seen[a.k - 1].0, tau / exact_seen[a.k - 1].0, n_exact); }
     let t3 = Instant::now();
     let st = Stats { pass1_survivors, blocks, refined, exact: n_exact, t_us: [(t1 - t0).as_secs_f64() * 1e6, (t2 - t1).as_secs_f64() * 1e6, (t3 - t2).as_secs_f64() * 1e6, (t3 - t0).as_secs_f64() * 1e6], tau_hat: tau0 };
     (exact_seen.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
@@ -480,7 +567,10 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dir, mask_path, out_path) = (&a[1], &a[2], &a[3]);
     let threads: usize = a.get(4).map(|s| s.parse().unwrap()).unwrap_or(4);
-    let d = Data::load(dir);
+    let a = ask();
+    let mut d = Data::load(dir);
+    // PS_NORM_GROUP=off measures the first pass without it (the ablation in RESULTS)
+    if a.ip { d.add_norms(); if std::env::var("PS_NORM_GROUP").as_deref() != Ok("off") { d.add_norm_group(); } }
     let queries: Vec<f32> = read(&format!("{dir}/queries.f32"));
     let nq = queries.len() / d.d;
     let mask: Vec<u64> = if mask_path == "all" {
@@ -490,19 +580,19 @@ fn main() {
     } else { read(mask_path) };
     let mut f = fs::File::create(out_path).unwrap();
     let mut lat = Vec::new();
-    let (mut sum_surv, mut sum_exact, mut sum_blocks) = (0usize, 0usize, 0usize);
+    let (mut sum_surv, mut sum_exact, mut sum_blocks, mut sum_res) = (0usize, 0usize, 0usize, 0usize);
     let mut sum_ref = vec![0usize; d.levels];
     let mut stage = [0.0f64; 4];
     for qi in 0..nq {
         let q = &queries[qi * d.d..(qi + 1) * d.d];
-        let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads) } else { search(&d, q, &mask, threads) };
+        let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads, a) } else { search(&d, q, &mask, threads, a) };
         write!(f, "{}", res.len()).unwrap();
         let hex = std::env::var("PS_HEX").is_ok();
-        for (id, dist) in &res { if hex { write!(f, " {} {:016x}", id, dist.to_bits()).unwrap(); } else { write!(f, " {} {:.17e}", id, dist).unwrap(); } }
+        for &(id, k) in &res { let dist = if a.ip { -k } else { k }; if hex { write!(f, " {} {:016x}", id, dist.to_bits()).unwrap(); } else { write!(f, " {} {:.17e}", id, dist).unwrap(); } }
         if hex { write!(f, " | surv {} refined {:?} exact {}", st.pass1_survivors, st.refined, st.exact).unwrap(); }
         writeln!(f).unwrap();
         lat.push(st.t_us[3]);
-        sum_surv += st.pass1_survivors; sum_exact += st.exact; sum_blocks += st.blocks;
+        sum_surv += st.pass1_survivors; sum_exact += st.exact; sum_blocks += st.blocks; sum_res += res.len();
         for l in 0..d.levels { sum_ref[l] += st.refined[l]; }
         for s in 0..4 { stage[s] += st.t_us[s]; }
     }
@@ -513,8 +603,8 @@ fn main() {
     let mut bytes = sum_blocks as f64 / nqf * (d.g * 16) as f64;
     for l in 1..d.levels { bytes += sum_ref[l] as f64 / nqf * (lb[l] - lb[l - 1]) as f64 / 8.0; }
     bytes += sum_exact as f64 / nqf * (4 * d.d) as f64;
-    println!("{{\"kernel\":\"{}\",\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
-        kernel_name(), d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
+    println!("{{\"kernel\":\"{}\",\"metric\":\"{}\",\"k\":{},\"radius\":{},\"results\":{:.1},\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
+        kernel_name(), if a.ip { "ip" } else { "l2" }, if a.k == usize::MAX { 0 } else { a.k }, if a.r2.is_finite() { format!("{:e}", a.r2) } else { "null".into() }, sum_res as f64 / nq as f64, d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
         stage[3] / nqf / 1e3, stage[0] / nqf / 1e3, stage[1] / nqf / 1e3, stage[2] / nqf / 1e3,
         sum_surv as f64 / nqf, sum_ref.iter().map(|&x| x as f64 / nqf).collect::<Vec<_>>(), sum_exact as f64 / nqf, bytes, d.n * d.d * 4);
 }
