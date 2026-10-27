@@ -87,22 +87,46 @@ and empirically beats tuned linear interpolation on heterogeneous retrievers.
 
 ## 5. The query planner
 
-Cost is measured in distance-computation equivalents.
+Cost is measured in distance-computation equivalents (one Python-level graph
+step, about 0.9 microseconds on the development machine).
 
 ```
-survivors   = live × selectivity(filter)
-scan_cost   = survivors / scan_speedup            # vectorised, cache friendly
-graph_cost  = graph_factor × ef × log2(live)
-if filter:  graph_cost /= selectivity             # most visited nodes get rejected
+tested      = payload-index candidates, else every version
+scan_cost   = tested × predicate_cost + survivors / scan_speedup
+base        = graph_factor × ef × log2(live)
+traverse    = min(0.65 × base / selectivity, whole graph) × walk
+acorn       = base × (2.7 + 3.9 × log10(0.5 / selectivity)) × walk     # only if selectivity ≥ 0.02
+walk        = (1 + predicate_cost) / (1 + reference_predicate_cost)
 ```
 
-Choose the exact scan when the index is `flat`, when `live` is below the
-small-collection threshold, or when `scan_cost ≤ graph_cost`.
+It picks the exact scan when the index is `flat`, when `live` is below the
+small-collection threshold, or when `scan_cost ≤ 1.5 × best graph cost` (an exact
+answer is worth some extra work), and otherwise the cheaper of the two graph walks.
+The constants are public attributes, fitted to `benchmarks/filtered-sift-n20000.json`
+and `benchmarks/filtered-e2e-n20000.json`; re-fit them on your own hardware.
 
-Selectivity uses a simple prior — each equality clause ≈ 10× reduction, each
-range clause ≈ 3× — clamped to `[0.001, 1]`. That is coarse on purpose: the
-decision boundary is broad, and the alternative (per-field histograms) is on the
-[roadmap](ROADMAP.md), not in the critical path.
+**Selectivity is measured.** If the payload index covers every clause it is the
+exact candidate count. Otherwise it is the pass rate over a sample (a reservoir
+kept current at O(1) per write, or all documents when there are fewer than 256),
+with a half-count floor so a miss is not priced as free. The compiler's old fixed
+prior (10× per equality clause) said 0.1 for filters whose true selectivity was
+0.5 and 0.01.
+
+**Payload index.** Equality and `$in` constraints in the top-level conjunction are
+answered from `field → value → keys` dictionaries; numeric `$lt/$lte/$gt/$gte/$between`
+from a sorted `(value, key)` list. Both are built the first time a query needs them
+and maintained on every write. They only narrow candidates: the compiled predicate
+still decides every result, so an indexed query can never differ from an unindexed one.
+`$or` and `$not` are never narrowed. A near-unique field (an id) is refused.
+
+**Filtered graph search.** `traverse` walks every node and filters the result
+heap, so it is correct but its cost grows as 1/selectivity. `acorn`, after ACORN-1
+(Patel et al., 2024), computes distances only for nodes that pass the filter and,
+when fewer than `M` neighbours pass, also looks through the neighbours of the
+failing ones. It cuts distance work 5x at 10% selectivity and 35x at 2%, but
+strands below ~2%, and its wall-clock gain is smaller because the Python filter
+call dominates. A short `acorn` answer falls back to the exact scan, so a stranded
+walk can never silently lose results.
 
 The chosen plan, its costs and a human-readable `reason` are returned with every
 result, which makes the planner debuggable rather than magical.

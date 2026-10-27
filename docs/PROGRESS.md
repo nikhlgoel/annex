@@ -20,6 +20,26 @@ Status of the eight-phase plan:
 ---
 
 
+## Stage 1: filtered search (2026-10-27)
+
+Plan: [`docs/plans/0003-filtered-search.md`](plans/0003-filtered-search.md). Results:
+[BENCHMARKS.md](BENCHMARKS.md#stage-1-filtered-search).
+
+Filtered queries through `Collection.search` on 20k SIFT vectors went from 20-48 ms to 0.5-3.7 ms
+(7-56x) with recall 1.000, except a 1.9x gain on the one filter no index can narrow.
+
+**Learned, the hard way:** the planned work (an ACORN-style graph walk) was not where the time was going.
+Measuring the whole path showed a filtered query cost 22-31 ms against 1.9 ms unfiltered, because the filter
+predicate ran in Python over every version before each exact scan, and because selectivity was a fixed guess.
+The graph change cut distance computations 35x at 2% selectivity and moved wall-clock by 1.1x; the payload
+index and measured selectivity moved it 8-56x. Profile the path the user runs, not the component you were
+asked about.
+
+**Setback:** the first acorn cost model fitted time to predicate calls and underpriced the walk by 2.5x
+once the real, dearer predicate was in the loop; it was refitted against the end-to-end numbers.
+
+---
+
 ## Stage 0: real-data baselines (2026-10-27)
 
 First comparison against established engines on a standard dataset: SIFT
