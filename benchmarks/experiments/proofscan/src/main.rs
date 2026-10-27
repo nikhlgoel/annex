@@ -1,0 +1,305 @@
+//! End-to-end proof-search prototype (PROVE "V" over "P").
+//!
+//! Per query: rotate the query; estimate an upper bound tau_hat on the k-th distance from a fixed
+//! sample (exact distances, so tau_hat >= true tau); build 4-bit-group lookup tables whose entries are
+//! lower bounds rounded DOWN; SIMD first pass over all eligible blocks with saturating u16 sums
+//! (saturation can only lower a bound); keep vectors whose bound <= tau_hat; then best-first
+//! refinement level by level, ending with canonical exact distances (f64, original space, fixed order).
+//! Bounds are computed in the rotated space with widened intervals and a relative guard, so floating
+//! point rounding can only make them smaller.
+use std::arch::x86_64::*;
+use std::fs;
+use std::io::Write;
+use std::time::Instant;
+
+const K: usize = 10;
+const GUARD_REL: f64 = 1e-9;
+static BOUND_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Data {
+    n: usize, npad: usize, d: usize, g: usize, levels: usize, maxb: usize,
+    pass1: Vec<u8>, codes: Vec<u8>, vectors: Vec<f32>, rot: Vec<f64>, mean: Vec<f64>,
+    edges: Vec<f64>, bits: Vec<u8>, groups: Vec<i32>,
+}
+
+fn read<T: Copy>(path: &str) -> Vec<T> {
+    let b = fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let n = b.len() / std::mem::size_of::<T>();
+    let mut v = Vec::<T>::with_capacity(n);
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, n * std::mem::size_of::<T>()); v.set_len(n); }
+    v
+}
+
+fn field(meta: &str, key: &str) -> usize {
+    let i = meta.find(&format!("\"{key}\": ")).unwrap() + key.len() + 4;
+    meta[i..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+}
+
+impl Data {
+    fn load(dir: &str) -> Data {
+        let meta = fs::read_to_string(format!("{dir}/meta.json")).unwrap();
+        Data {
+            n: field(&meta, "n"), npad: field(&meta, "npad"), d: field(&meta, "d"), g: field(&meta, "groups"),
+            levels: field(&meta, "levels"), maxb: field(&meta, "maxb"),
+            pass1: read(&format!("{dir}/pass1.u8")), codes: read(&format!("{dir}/codes.u8")),
+            vectors: read(&format!("{dir}/vectors.f32")), rot: read(&format!("{dir}/rotation.f64")),
+            mean: read(&format!("{dir}/mean.f64")), edges: read(&format!("{dir}/edges.f64")),
+            bits: read(&format!("{dir}/bits.u8")), groups: read(&format!("{dir}/groups.i32")),
+        }
+    }
+    #[inline] fn edge(&self, j: usize, idx: usize) -> f64 { self.edges[j * ((1 << self.maxb) + 1) + idx] }
+    #[inline] fn bits_at(&self, level: usize, j: usize) -> usize { self.bits[level * self.d + j] as usize }
+    /// interval of dim j for vector code c (full-resolution cell index) at a level
+    #[inline] fn interval(&self, level: usize, j: usize, c: usize) -> (f64, f64) {
+        let bmax = self.bits_at(self.levels - 1, j);
+        let b = self.bits_at(level, j);
+        if b == 0 { return (f64::NEG_INFINITY, f64::INFINITY); }
+        let sh = bmax - b;
+        let t = c >> sh;
+        (self.edge(j, t << sh), self.edge(j, (t + 1) << sh))
+    }
+}
+
+/// Canonical exact squared distance: f32 inputs widened to f64, summed in index order, no FMA.
+#[inline] fn exact(x: &[f32], q: &[f32]) -> f64 {
+    let mut s = 0.0f64;
+    for i in 0..x.len() { let t = x[i] as f64 - q[i] as f64; s += t * t; }
+    s
+}
+
+fn fault() -> f64 { if std::env::var("PS_FAULT").as_deref() == Ok("inflate") { 1.01 } else { 1.0 } }
+
+#[inline] fn gap2(y: f64, a: f64, b: f64) -> f64 {
+    // widen each FINITE endpoint so rounding in the rotation can never exclude the true coordinate
+    // (an infinite endpoint stays infinite; widening by |a| + |b| once turned outer cells into (-inf, 1e291])
+    let a = if a.is_finite() { a - GUARD_REL * (a.abs() + 1.0) } else { a };
+    let b = if b.is_finite() { b + GUARD_REL * (b.abs() + 1.0) } else { b };
+    let g = if y < a { a - y } else if y > b { y - b } else { 0.0 };
+    g * g
+}
+
+#[allow(dead_code)]
+fn level_lb(d: &Data, level: usize, id: usize, y: &[f64]) -> f64 {
+    let c = &d.codes[id * d.d..(id + 1) * d.d];
+    let mut s = 0.0;
+    for j in 0..d.d { let (a, b) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, b); }
+    s * (1.0 - 1e-7)
+}
+
+/// First pass with 16-bit table entries (AVX-512BW `vpermw`): 8-bit entries saturate when the
+/// rotation concentrates distance in a few dimensions, which destroys pruning (measured: 68%
+/// survivors with u8 tables vs ~1% for the float bound).
+#[target_feature(enable = "avx512f,avx512bw")]
+unsafe fn pass_blocks(d: &Data, tabs: &[__m512i], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    let m4 = _mm_set1_epi8(0x0f);
+    let g = d.g;
+    let mut scanned = 0;
+    for b in b0..b1 {
+        let word = (mask[b / 2] >> ((b % 2) * 32)) as u32;
+        if word == 0 { continue; } // nothing eligible: the block's bytes are never read
+        scanned += 1;
+        let base = d.pass1.as_ptr().add(b * g * 16);
+        let mut acc = _mm512_setzero_si512();
+        for gi in 0..g {
+            let c = _mm_loadu_si128(base.add(gi * 16) as *const __m128i);
+            let lo = _mm256_cvtepu8_epi16(_mm_and_si128(c, m4));
+            let hi = _mm256_cvtepu8_epi16(_mm_and_si128(_mm_srli_epi16(c, 4), m4));
+            let idx = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+            acc = _mm512_adds_epu16(acc, _mm512_permutexvar_epi16(idx, *tabs.get_unchecked(gi)));
+        }
+        let mut tmp = [0u16; 32];
+        _mm512_storeu_si512(tmp.as_mut_ptr() as *mut _, acc);
+        let mut w = word;
+        while w != 0 {
+            let t = w.trailing_zeros() as usize;
+            w &= w - 1;
+            if tmp[t] <= thr { out.push((tmp[t], (b * 32 + t) as u32)); }
+        }
+    }
+    scanned
+}
+
+/// Tables of lower bounds in units of `scale`, rounded down and capped: both only lower the bound.
+fn build_lut(d: &Data, y: &[f64], tau: f64) -> (Vec<__m512i>, f64) {
+    let mut contrib = vec![[0.0f64; 16]; d.g];
+    let mut total_max = 0.0f64;
+    for gi in 0..d.g {
+        let mut gmax = 0.0f64;
+        for code in 0..16usize {
+            let mut s = 0.0; let mut shift = 0;
+            for slot in 0..4 {
+                let j = d.groups[gi * 4 + slot]; if j < 0 { break; }
+                let j = j as usize; let b1 = d.bits_at(0, j);
+                let t = (code >> shift) & ((1 << b1) - 1); shift += b1;
+                let bmax = d.bits_at(d.levels - 1, j); let sh = bmax - b1;
+                s += gap2(y[j], d.edge(j, t << sh), d.edge(j, (t + 1) << sh));
+            }
+            contrib[gi][code] = s * (1.0 - 1e-7) * fault();
+            if s.is_finite() { gmax = gmax.max(s); }
+        }
+        total_max += gmax;
+    }
+    let scale = if tau.is_finite() && tau > 0.0 { tau / 30000.0 } else { (total_max / 60000.0).max(1e-300) };
+    let tabs = (0..d.g).map(|gi| {
+        let mut e = [0u16; 32];
+        for code in 0..16 {
+            let v = (contrib[gi][code] / scale).floor();
+            e[code] = if v >= 65535.0 { 65535 } else if v <= 0.0 { 0 } else { v as u16 };
+        }
+        unsafe { _mm512_loadu_si512(e.as_ptr() as *const _) }
+    }).collect();
+    (tabs, scale)
+}
+
+fn run_pass(d: &Data, tabs: &[__m512i], mask: &[u64], threads: usize, thr: u16) -> (Vec<(u16, u32)>, usize) {
+    let nblocks = d.npad / 32;
+    if threads == 1 {
+        let mut v = Vec::new();
+        let sc = unsafe { pass_blocks(d, tabs, mask, 0, nblocks, thr, &mut v) };
+        return (v, sc);
+    }
+    let per = nblocks.div_ceil(threads);
+    let mut out = Vec::new();
+    let mut total = 0;
+    std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads).map(|ti| {
+            let (b0, b1) = (ti * per, ((ti + 1) * per).min(nblocks));
+            s.spawn(move || { let mut v = Vec::new(); let sc = if b0 < b1 { unsafe { pass_blocks(d, tabs, mask, b0, b1, thr, &mut v) } } else { 0 }; (v, sc) })
+        }).collect();
+        for h in hs { let (v, sc) = h.join().unwrap(); out.extend(v); total += sc; }
+    });
+    (out, total)
+}
+
+#[allow(dead_code)]
+struct Stats { pass1_survivors: usize, blocks: usize, refined: Vec<usize>, exact: usize, t_us: [f64; 4], tau_hat: f64 }
+
+fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>, Stats) {
+    let t0 = Instant::now();
+    let dd = d.d;
+    let mut y = vec![0.0f64; dd];
+    for i in 0..dd { let qi = q[i] as f64 - d.mean[i]; let row = &d.rot[i * dd..(i + 1) * dd]; for j in 0..dd { y[j] += qi * row[j]; } }
+    let eligible = |i: usize| (mask[i / 64] >> (i % 64)) & 1 == 1;
+    // tau0: k-th exact distance in a fixed stride sample of eligible vectors (>= tau); only scales tables
+    let mut samp: Vec<(f64, u32)> = Vec::new();
+    let stride = (d.n / 2048).max(1);
+    let mut i = 0;
+    while i < d.n { if eligible(i) { samp.push((exact(&d.vectors[i * dd..(i + 1) * dd], q), i as u32)); } i += stride; }
+    samp.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    let tau0 = if samp.len() >= K { samp[K - 1].0 } else { f64::INFINITY };
+    let t1 = Instant::now();
+    // one pass over eligible blocks: keep bounds <= tau0 (tau0 >= tau), then exact distances for the
+    // M lowest bounds give tau1 >= tau, usually within a few percent of it
+    let (tabs, scale) = build_lut(d, &y, tau0);
+    if std::env::var("PS_CHECK_BOUNDS").is_ok() {
+        // bound-level self-check: every bound the engine uses must be <= the exact distance
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut tab16 = vec![[0u16; 32]; d.g];
+        for (gi, t) in tabs.iter().enumerate() { unsafe { _mm512_storeu_si512(tab16[gi].as_mut_ptr() as *mut _, *t) }; }
+        for &(ex, id) in &samp {
+            let id = id as usize; let (b, t) = (id / 32, id % 32);
+            let mut q1: u32 = 0;
+            for gi in 0..d.g {
+                let byte = d.pass1[b * d.g * 16 + gi * 16 + (t % 16)];
+                let code = if t < 16 { byte & 15 } else { byte >> 4 };
+                q1 += tab16[gi][code as usize] as u32;
+            }
+            let lb1 = (q1.min(65535) as f64) * scale;
+            BOUND_CHECKS.fetch_add(1, Relaxed);
+            if lb1 > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+            for level in 1..d.levels {
+                let c = &d.codes[id * dd..(id + 1) * dd];
+                let mut s = 0.0;
+                for j in 0..dd { let (a, bb) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, bb); }
+                BOUND_CHECKS.fetch_add(1, Relaxed);
+                if s * (1.0 - 1e-7) * fault() > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+            }
+        }
+    }
+    let thr0: u16 = if tau0.is_finite() { let t = (tau0 / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
+    let (mut cand, blocks) = run_pass(d, &tabs, mask, threads, thr0);
+    let m = (64 * K).min(cand.len());
+    if m > 0 && m < cand.len() { cand.select_nth_unstable(m - 1); }
+    let mut exact_seen: Vec<(f64, u32)> = samp.clone();
+    let mut n_exact = 0;
+    for &(_, id) in &cand[..m] { exact_seen.push((exact(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q), id)); n_exact += 1; }
+    exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    exact_seen.dedup_by_key(|e| e.1);
+    let tau = if exact_seen.len() >= K { exact_seen[K - 1].0 } else { f64::INFINITY };
+    let thr: u16 = if tau.is_finite() { let t = (tau / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
+    let mut surv: Vec<u32> = cand.iter().filter(|&&(v, _)| v <= thr).map(|&(_, id)| id).collect();
+    let pass1_survivors = surv.len();
+    let t2 = Instant::now();
+    // progressive passes over survivor lists
+    let mut refined = vec![0usize; d.levels];
+    for level in 1..d.levels {
+        let mut tables: Vec<Vec<f64>> = Vec::with_capacity(dd);
+        let mut shifts = Vec::with_capacity(dd);
+        for j in 0..dd {
+            let b = d.bits_at(level, j); let bmax = d.bits_at(d.levels - 1, j); let sh = bmax - b;
+            let t: Vec<f64> = if b == 0 { vec![0.0] } else { (0..(1usize << b)).map(|c| gap2(y[j], d.edge(j, c << sh), d.edge(j, (c + 1) << sh))).collect() };
+            tables.push(t); shifts.push(if b == 0 { 8 } else { sh });
+        }
+        refined[level] = surv.len();
+        surv.retain(|&id| {
+            let c = &d.codes[id as usize * dd..(id as usize + 1) * dd];
+            let mut s = 0.0;
+            for j in 0..dd { s += tables[j][(c[j] as usize) >> shifts[j]]; }
+            s * (1.0 - 1e-7) * fault() <= tau
+        });
+    }
+    for &id in &surv {
+        exact_seen.push((exact(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q), id));
+        n_exact += 1;
+    }
+    exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    exact_seen.dedup_by_key(|e| e.1);
+    exact_seen.truncate(K);
+    if std::env::var("PS_DEBUG").is_ok() && exact_seen.len() == K { eprintln!("tau0/tau={:.3} tau1/tau={:.3} m_exact={}", tau0 / exact_seen[K - 1].0, tau / exact_seen[K - 1].0, n_exact); }
+    let t3 = Instant::now();
+    let st = Stats { pass1_survivors, blocks, refined, exact: n_exact, t_us: [(t1 - t0).as_secs_f64() * 1e6, (t2 - t1).as_secs_f64() * 1e6, (t3 - t2).as_secs_f64() * 1e6, (t3 - t0).as_secs_f64() * 1e6], tau_hat: tau0 };
+    (exact_seen.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (dir, mask_path, out_path) = (&a[1], &a[2], &a[3]);
+    let threads: usize = a.get(4).map(|s| s.parse().unwrap()).unwrap_or(4);
+    assert!(is_x86_feature_detected!("avx512bw"));
+    let d = Data::load(dir);
+    let queries: Vec<f32> = read(&format!("{dir}/queries.f32"));
+    let nq = queries.len() / d.d;
+    let mask: Vec<u64> = if mask_path == "all" {
+        let mut m = vec![0u64; d.npad / 64 + 1];
+        for i in 0..d.n { m[i / 64] |= 1 << (i % 64); }
+        m
+    } else { read(mask_path) };
+    let mut f = fs::File::create(out_path).unwrap();
+    let mut lat = Vec::new();
+    let (mut sum_surv, mut sum_exact, mut sum_blocks) = (0usize, 0usize, 0usize);
+    let mut sum_ref = vec![0usize; d.levels];
+    let mut stage = [0.0f64; 4];
+    for qi in 0..nq {
+        let q = &queries[qi * d.d..(qi + 1) * d.d];
+        let (res, st) = search(&d, q, &mask, threads);
+        write!(f, "{}", res.len()).unwrap();
+        for (id, dist) in &res { write!(f, " {} {:.17e}", id, dist).unwrap(); }
+        writeln!(f).unwrap();
+        lat.push(st.t_us[3]);
+        sum_surv += st.pass1_survivors; sum_exact += st.exact; sum_blocks += st.blocks;
+        for l in 0..d.levels { sum_ref[l] += st.refined[l]; }
+        for s in 0..4 { stage[s] += st.t_us[s]; }
+    }
+    if std::env::var("PS_CHECK_BOUNDS").is_ok() { eprintln!("bound self-check: {} violations / {} bounds checked", BOUND_VIOLATIONS.load(std::sync::atomic::Ordering::Relaxed), BOUND_CHECKS.load(std::sync::atomic::Ordering::Relaxed)); }
+    lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let nqf = nq as f64;
+    let lb = d.bits.chunks(d.d).map(|r| r.iter().map(|&x| x as usize).sum::<usize>()).collect::<Vec<_>>();
+    let mut bytes = sum_blocks as f64 / nqf * (d.g * 16) as f64;
+    for l in 1..d.levels { bytes += sum_ref[l] as f64 / nqf * (lb[l] - lb[l - 1]) as f64 / 8.0; }
+    bytes += sum_exact as f64 / nqf * (4 * d.d) as f64;
+    println!("{{\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
+        d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
+        stage[3] / nqf / 1e3, stage[0] / nqf / 1e3, stage[1] / nqf / 1e3, stage[2] / nqf / 1e3,
+        sum_surv as f64 / nqf, sum_ref.iter().map(|&x| x as f64 / nqf).collect::<Vec<_>>(), sum_exact as f64 / nqf, bytes, d.n * d.d * 4);
+}
