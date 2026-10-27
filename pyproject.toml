@@ -20,7 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Topic :: Database :: Database Engines/Servers",
 ]
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=2.2.6"]
 
 [project.optional-dependencies]
 kernel = ["annex-kernel>=0.1.0"]
