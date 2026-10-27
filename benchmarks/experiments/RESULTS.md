@@ -355,6 +355,9 @@ Limits:
 The prototype was made portable:
 - a scalar first pass doing the same saturating u16 additions, in the same group order, as the AVX-512
   kernel;
+- AVX2 and NEON first passes (phase A4): neither has a 16-bit table permute, so each looks up the low
+  and high bytes of every entry separately (`vpshufb`; `tbl` + `zip`) and rejoins them before the same
+  saturating additions;
 - a single-thread path with no thread spawning, for WASI.
 
 It was built for x86-64, aarch64 (run under `qemu-aarch64-static`) and wasm32-wasip1 (run under Node's
@@ -363,14 +366,14 @@ counters.
 
 | Data (40 queries each) | Runs | Answers identical | Work counters identical (same schedule) |
 |---|---|---|---|
-| SIFT-128, 20k | 13 | yes | yes |
-| bge-384 Quora, 20k | 13 | yes | yes |
-| Cancellation, rank 1, d 256, duplicated vectors, distance-zero queries | 13 | yes | yes |
-| Mixed scales 1e8 / 1e-6, d 512, duplicated vectors | 13 | yes | yes |
+| SIFT-128, 20k | 19 | yes | yes |
+| bge-384 Quora, 20k | 19 | yes | yes |
+| Cancellation, rank 1, d 256, duplicated vectors, distance-zero queries | 19 | yes | yes |
+| Mixed scales 1e8 / 1e-6, d 512, duplicated vectors | 19 | yes | yes |
 
 Each data set ran:
-- the progressive proof on x86 AVX-512 (4 and 1 threads), x86 scalar, aarch64 and wasm32, for two
-  schedules (1,2,3,4 and 4,5,6,8);
+- the progressive proof on x86 AVX-512 and AVX2 (4 and 1 threads each), x86 scalar, aarch64 NEON and
+  scalar, and wasm32, for two schedules (1,2,3,4 and 4,5,6,8);
 - the plain scan on x86, aarch64 and wasm32.
 
 Answers match **bit for bit across machines, thread counts, kernels, schedules and both proof
@@ -378,10 +381,7 @@ strategies**. This is the real test of R1 (representation independence), includi
 vectors. Work counters also match across machines, so the proof itself is reproducible. On real data they
 differ between schedules, as they should, so the comparison is not vacuous.
 
-Limits:
-- aarch64 ran under emulation and on the scalar path: there is no NEON kernel yet, and no AVX2 kernel
-  either.
-- The comparison guards the semantics those kernels must reproduce.
+Limits: aarch64 ran under emulation (QEMU), so NEON's answers are tested, not its speed.
 
 Found on the way: **Node 22.22 crashes (SIGSEGV) running a WASI program** after reading 16-21 MB of files (16 MB ran, 21 MB crashed; the exact threshold was not measured).
 - gdb shows a garbage collection, triggered by external-memory accounting inside `uvwasi_path_open`,

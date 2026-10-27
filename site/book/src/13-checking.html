@@ -11,6 +11,7 @@
 <tr><td>An independent verifier (float64, another code path)</td><td>wrong answers the engine is sure of</td></tr>
 <tr><td>Bound self-check on every evaluated vector</td><td>a broken proof that still gives right answers</td></tr>
 <tr><td>Deliberate faults injected into the bounds</td><td>checks that cannot fail</td></tr>
+<tr><td>Damaged answers fed to the verifier</td><td>a verifier that cannot reject</td></tr>
 <tr><td>Adversarial data (duplicates, cancellation, drift)</td><td>bugs real data never triggers</td></tr>
 <tr><td>400 generated scenarios</td><td>shapes nobody thought of (n = 1, d = 1)</td></tr>
 <tr><td>Exhaustive model checking</td><td>rare interleavings (the sync bug)</td></tr>
@@ -31,6 +32,8 @@
 <li>The first MINJA simulation <b>looked safe because its setting was wrong</b>.</li>
 <li>A stress test reported lost writes that were really <b>erasures in flight</b> when the process was killed.</li>
 <li>The book's own page checker measured overflow but not <b>visibility</b>: every odd page was blank on phones.</li>
+<li>A fault that inflated bounds by 1% <b>could not fire</b> on real data, whose bounds sit far below the true distances. Its size is now a parameter.</li>
+<li>The verifier allowed an absolute slack of 10<sup>-12</sup>. At radius 0, exact duplicates then looked like boundary ties, and a <b>dropped result passed</b>.</li>
 </ul>
 <div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
 </section>
@@ -41,8 +44,8 @@
 <li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
 <li><b>Write authority per scope</b> (rule R20), the real answer to memory injection.</li>
 <li><b>The TLA+ specification</b> has not been run by TLC.</li>
-<li><b>Speed</b>: a faster first-pass kernel, ARM NEON and AVX2 versions (each must pass the determinism suite), and the tuner in Rust.</li>
-<li><b>Large k, inner product and range queries</b>: untested.</li>
+<li><b>The tuner in Rust</b>, validated on a second, real machine (ARM was only emulated here, so NEON's speed is unmeasured).</li>
+<li><b>Proofs inside the engine</b> (phase B): the engine already searches by distance, dot product and cosine, but only the prototype proves its answers, for any k, a radius or a score.</li>
 <li><b>End-to-end quality</b> on agent-memory benchmarks with a fixed language model.</li>
 </ul>
 <p>The engine in these pages is the Python reference; PROVE moves its hot paths to the Rust prototype, keeping every rule and every suite.</p>

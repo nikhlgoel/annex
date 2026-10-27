@@ -217,10 +217,61 @@ def baseline() -> str:
     return svg(w, h, "".join(out), "Recall against throughput for ANNEX, hnswlib and FAISS")
 
 
+def kernels() -> str:
+    d = json.loads((EXP / "proofscan/kernel-bench-results.json").read_text())
+    med = d["median_ms"]["final"]
+    rows = [("AVX-512", "avx512"), ("AVX2", "avx2"), ("scalar", "scalar")]
+    w, h, l, t, rowh = 400, 150, 70, 30, 34
+    vmax = max(med[f"{k}_t{n}"]["pass1_tighten"] for _, k in rows for n in (1, 4))
+    out = [text(0, 14, f"SIFT 1M, 10 nearest: first pass + tightening, ms per query (median of {d['repeats']})", fill=MUTED)]
+    for i, (name, k) in enumerate(rows):
+        y = t + i * rowh
+        out.append(text(l - 8, y + 16, name, anchor="end"))
+        for j, (n, color) in enumerate(((1, S3), (4, S1))):
+            v = med[f"{k}_t{n}"]["pass1_tighten"]
+            bw = v / vmax * (w - l - 60)
+            out.append(bar(l, y + 2 + j * 13, bw, 11, color, f"{name}, {n} thread{'s' if n > 1 else ''}: {v} ms", horizontal=True))
+            out.append(text(l + bw + 6, y + 11 + j * 13, f"{v:.1f}", size=9))
+    out.append(legend([(S3, "1 thread"), (S1, "4 threads")], l, h - 8))
+    return svg(w, h, "".join(out), "First-pass time by kernel and thread count")
+
+
+def normgroup() -> str:
+    d = json.loads((EXP / "proofscan/a4-scale-results.json").read_text())
+    name = next(k for k in d if k.startswith("bge_scaled"))
+    e = d[name]
+    off, on, plain = e["ip_k10_without_norm_group"], e["asks"]["ip_k10"]["prog"], e["asks"]["ip_k10"]["plain"]
+    items = [
+        ("without norm group", off["pass1_survivors"], off["mean_ms"], S2),
+        ("with norm group", on["pass1_survivors"], on["mean_ms"], S1),
+    ]
+    w, h, l = 400, 158, 120
+    n = e["asks"]["ip_k10"]["plain"]["exact"]
+    out = [text(0, 14, f"bge-384, {n:,.0f} vectors, lengths scaled by a lognormal (σ 0.5): 10 highest scores", fill=MUTED)]
+    smax = max(v for _, v, _, _ in items)
+    out.append(text(l, 34, "first-pass survivors (vectors read further)", size=9, fill=MUTED))
+    for i, (label, v, _, color) in enumerate(items):
+        y = 40 + i * 20
+        bw = v / smax * (w - l - 60)
+        out.append(text(l - 8, y + 11, label, anchor="end"))
+        out.append(bar(l, y, bw, 13, color, f"{label}: {v:,.0f} survivors", horizontal=True))
+        out.append(text(l + bw + 6, y + 11, f"{v:,.0f}", size=9))
+    tmax = max([m for _, _, m, _ in items] + [plain["mean_ms"]])
+    out.append(text(l, 100, "mean ms per query", size=9, fill=MUTED))
+    for i, (label, v, color) in enumerate([(lab, m, c) for lab, _, m, c in items] + [("plain scan", plain["mean_ms"], S3)]):
+        y = 106 + i * 16
+        bw = v / tmax * (w - l - 60)
+        out.append(text(l - 8, y + 10, label, anchor="end", size=9))
+        out.append(bar(l, y, bw, 11, color, f"{label}: {v} ms", horizontal=True))
+        out.append(text(l + bw + 6, y + 10, f"{v:.1f}", size=9))
+    return svg(w, h, "".join(out), "Inner-product search with and without the norm group")
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for name, fn in (("crossover", crossover), ("schedules", schedules), ("erasure_disk", erasure_disk),
-                     ("blackhole", blackhole), ("minja", minja), ("baseline", baseline)):
+                     ("blackhole", blackhole), ("minja", minja), ("baseline", baseline),
+                     ("kernels", kernels), ("normgroup", normgroup)):
         (OUT / f"{name}.svg").write_text(fn(), encoding="utf-8")
         print(f"charts/{name}.svg")
 
