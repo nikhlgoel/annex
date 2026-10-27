@@ -1,7 +1,9 @@
 # PROVE v5: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, fifth revision (2026-10-27). Core prototype in `benchmarks/experiments/proofscan/`;
-  the write-path rules R16-R18 and R21 are already in today's engine (round 5 fixes); the rest is not.
+- **Status**: Proposed, fifth revision (2026-10-27), updated after round 6. Core prototype in
+  `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18 and R21 (round 5), erasure (R19)
+  for a single store, its backups and its Raft replicas, filter diagnostics, compare-and-set and protected
+  mode (round 6). The rest is not.
 - **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
 - **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-5. Numbers are measured there or cited;
   extrapolations are labelled.
@@ -166,16 +168,17 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | Data | Drift outside fitted cells | A1 | Open outer cells; refit at compaction | T |
 | Data | Low-contrast and high-dimensional embeddings | A3 | Autotuned schedules; contrast index; plain or calibrated by cost | T |
 | AI client | Query from a different embedding model or version | N4 | Space guard; strict mode | T |
-| AI client | Typo'd field, wrong type, wrong case in a filter → silent empty answer | N5 | Filter diagnostics; strict mode | T (gap confirmed) |
+| AI client ▲ | Typo'd field, wrong type, wrong case in a filter → silent empty answer | N5; round 6 | Filter diagnostics attached to the answer; `strict=True` raises | T |
 | AI client | Metric or normalisation mismatch (dot vs cosine; unnormalised query) | reasoning | Metric fixed per collection; cosine normalises at ingest and query; certificate states the metric | D |
 | AI client | Token budget measured with the wrong tokenizer | reasoning | Contract carries tokenizer id; counts are per tokenizer | D |
 | AI client | Agent requests huge k or floods queries | reasoning | Per-tenant budgets; partial certificates | D |
 | AI client | Agent re-ingests its own outputs (memory pollution loops) | reasoning | Provenance marks model-generated writes; duplicate groups; caps per source in output | D |
 | AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2 | R20: scope from write authority; provenance on every hit. Entity filters alone deliver the injection to 100% of victim queries | T (simulated retrieval) |
-| AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T (engine), D (`if_version`) |
+| AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T |
 | AI client ▲ | Malformed tool-call arguments (shapes, zero vectors, k ≤ 0, huge or NUL ids, operator typos) | round 5 B8-B9 | R21: refused with a reason, never coerced | T |
 | Interface ▲ | Path traversal through collection names; ids rewritten by HTTP clients; URL-shaped ids | round 5 B1-B3 | R18 | T |
-| Interface ▲ | API unauthenticated unless a key is set | round 5 H2 | Authentication on by default; principals feed R20 | O |
+| Interface ▲ | API unauthenticated unless a key is set | round 5 H2; round 6 | Protected mode: loopback only without a key; constant-time key check; principals for R20 still to come | T (protected mode), O (principals) |
+| Interface ▲ | Raft endpoint accepted envelopes from anyone | round 6 | Same authentication as the API; the transport sends the key | T |
 | Protocol | MCP tool poisoning, descriptor changes after approval | [arXiv 2512.06556](https://arxiv.org/html/2512.06556v1), [2603.22489](https://arxiv.org/abs/2603.22489) | Static, versioned tool descriptors; least privilege; no server-initiated sampling | D |
 | Security | Embedding inversion | ALGEN | Per-tenant encryption at rest | D |
 | Security ▲ | Black-Hole and hubness poisoning | [arXiv 2604.05480](https://arxiv.org/abs/2604.05480); round 5 A1 | Centroid screens as signals (block 62-99%); per-source caps (≤ 1 of 10 slots); R20 for shared scopes | T (partial) |
@@ -183,13 +186,13 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | Network | Clock skew | reasoning | R14: no wall clock in correctness | D |
 | Network ▲ | Offline edge memory syncing with a server | round 5 S1 | Causal merge with siblings; R19 tombstone rule; lease after which an unsynced device wipes the scope | T (model), D (lease) |
 | Hardware ▲ | No AVX-512 (older x86, ARM, WASM) | R1; round 5 C | Scalar fallback bit-identical to AVX-512 on x86, aarch64, wasm32 (52 runs); NEON and AVX2 kernels must pass the same suite | T (scalar), O (NEON, AVX2) |
-| Runtime ▲ | Host runtime bugs (Node 22.22 WASI crashes once ~17 MB is read) | round 5 C | Pin the host runtime per release; run the determinism suite on it | T |
+| Runtime ▲ | Host runtime bugs (Node 22.22 WASI crashes after reading 16-21 MB) | round 5 C | Pin the host runtime per release; run the determinism suite on it | T |
 | Hardware | Bit flips in stored codes | reasoning | Block checksums; production self-check sample | D |
 | Hardware | Thermal throttling, noisy neighbours | reasoning | Latency budgets → partial certificates | D |
 | Lifecycle | Embedding-model upgrade | Drift-Adapter | Several spaces per document; space guard catches mixed use | D |
 | Lifecycle | Index format upgrade | R1 | Differential replay: old vs new format must answer identically | D |
 | Lifecycle ▲ | Silent data loss after crash recovery (seen in ZVec); half-applied transactions | [postmortem](https://community.temporal.io/t/postmortem-silent-data-loss-in-an-in-process-vector-store-and-the-case-for-durable-execution/19749); round 5 B4 | R16: commit markers in the log; recovery drops unmarked transaction frames | T |
-| Lifecycle ▲ | Delete leaves the vector's bytes in segment files until an internal compaction | round 5 E1 | R19: an erase operation that rewrites affected segments and reports when the bytes are gone | O |
+| Lifecycle ▲ | Delete leaves the vector's bytes in segment files and freed disk blocks | round 5 E1; round 6 | R19: `erase` rewrites, shreds and verifies; `shred_freed` zero-fills freed files; journal replay for backups; Raft compaction for replicas. Raw ext4 image: 3-4 copies before, 0 after; 50 SIGKILLs, 0 failures | T (ext4); O (SSD, copy-on-write, snapshots: needs encryption) |
 | Semantics | Erasure vs snapshot repeatability | N6 | Erasure outranks; redaction markers | T (model) |
 | Semantics | Stale caches, erased data in caches and fitted models | N6 | Snapshot-keyed cache; purge and refit on erasure | T (model) |
 | Operations | Wrong metric or dimension at collection creation | reasoning | Validation at creation and at every write; space guard | D |
@@ -228,13 +231,13 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 
 ## 9. Open problems, ranked
 
-1. **Erasure end to end**: delete is not erasure on disk today; an erase operation with two-stage receipts
-   (R19) across segments, caches, fitted models, replicas and edge devices.
-2. **Authority-scoped memory (R20)** with authentication on by default; promotion workflow for shared scopes.
+1. **Crypto-erasure**: per-scope keys held outside the storage medium, so destroying a key erases data on
+   SSDs, copy-on-write filesystems, storage snapshots and backups, which zero-filling cannot reach.
+2. **Authority-scoped memory (R20)**: principals behind the API key; promotion workflow for shared scopes.
 3. **First-pass kernel speed** (~3.4 GB/s) and NEON/AVX2 kernels, gated by the determinism suite.
 4. **Autotuner in Rust**, per-machine calibration, and a validation set beyond 20 decisions on one machine.
-5. **Agent interfaces**: `if_version` compare-and-set, schema-aware filter diagnostics, an MCP server with
-   static descriptors.
+5. **Agent interfaces**: an MCP server with static descriptors (compare-and-set and filter diagnostics are
+   done). Run the TLA+ specification under TLC.
 6. **Large k, inner product, range queries**: untested.
 7. **End-to-end quality**: LongMemEval and QA with a fixed LLM.
 
