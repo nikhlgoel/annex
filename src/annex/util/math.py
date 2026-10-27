@@ -30,8 +30,10 @@ def l2_normalize(x: np.ndarray, axis: int = -1) -> np.ndarray:
 def validate_vector(vec, dim: int, dtype: str = "float32") -> np.ndarray:
     """Coerce ``vec`` into a contiguous 1-D array of ``dim`` elements."""
     arr = np.asarray(vec, dtype=dtype)
-    if arr.ndim != 1:
-        arr = arr.reshape(-1)
+    if arr.ndim == 2 and arr.shape[0] == 1:
+        arr = arr[0]
+    if arr.ndim != 1:  # never flatten: a (2, 8) batch is not a 16-d vector
+        raise SchemaError(f"expected a 1-D vector of dim {dim}, got shape {arr.shape}")
     if arr.shape[0] != dim:
         raise SchemaError(f"expected vector of dim {dim}, got {arr.shape[0]}")
     if not np.all(np.isfinite(arr)):

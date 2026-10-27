@@ -186,7 +186,7 @@ def test_install_snapshot_catches_up_a_far_behind_replica(tmp_path, rng):
     replica = services[lagging].node
     assert replica.snapshot_index == leader.node.snapshot_index
     assert len(machines[lagging].collection) == 10
-    hits = machines[lagging].collection.search(np.zeros(8, "float32"), k=3)
+    hits = machines[lagging].collection.search(np.ones(8, "float32"), k=3)
     assert len(hits) == 3
 
 

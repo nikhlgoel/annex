@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from annex import Database
-from annex.errors import ConfigError, ConflictError, CorruptionError, SchemaError
+from annex.errors import ConfigError, ConflictError, CorruptionError, QueryError, SchemaError
 from annex.storage import LSMStore
 
 DIM = 4
@@ -71,6 +71,30 @@ def test_transaction_conflicts_with_a_concurrent_delete(coll):
     assert c.get("x") is None
 
 
+def test_a_read_inside_a_transaction_is_validated_at_commit(coll):
+    _, c = coll
+    c.upsert("counter", np.ones(DIM), {"count": 0})
+    t = c.transaction()
+    seen = t.get("counter").metadata["count"]
+    c.upsert(
+        "counter", np.ones(DIM), {"count": 5}
+    )  # another agent's increment lands after the read
+    t.upsert("counter", np.ones(DIM), {"count": seen + 1})
+    with pytest.raises(ConflictError):
+        t.commit()
+    assert c.get("counter").metadata["count"] == 5
+
+
+def test_a_read_after_an_earlier_write_does_not_conflict(coll):
+    _, c = coll
+    c.upsert("counter", np.ones(DIM), {"count": 0})
+    t = c.transaction()
+    c.upsert("counter", np.ones(DIM), {"count": 5})  # lands before the transaction reads
+    t.upsert("counter", np.ones(DIM), {"count": t.get("counter").metadata["count"] + 1})
+    t.commit()
+    assert c.get("counter").metadata["count"] == 6
+
+
 def test_delete_history_survives_vacuum_while_a_transaction_is_open(coll):
     _, c = coll
     c.upsert("x", np.ones(DIM))
@@ -120,6 +144,60 @@ def test_failure_half_way_stops_writes_until_reopen(coll, monkeypatch):
         c.upsert_many([{"id": "a", "vector": np.ones(DIM)}, {"id": "b", "vector": np.ones(DIM)}])
     with pytest.raises(CorruptionError):
         c.upsert("c", np.ones(DIM))
+
+
+def test_snapshots_never_see_half_a_transaction(coll, monkeypatch):
+    _, c = coll
+    seen = []
+    real_put = c._store.put
+
+    def spy(*a, **k):
+        seen.append(c.current_seq)  # what a reader opening a snapshot right now would get
+        return real_put(*a, **k)
+
+    monkeypatch.setattr(c._store, "put", spy)
+    with c.transaction() as t:
+        t.upsert("a", np.ones(DIM), {"pair": 1})
+        t.upsert("b", np.ones(DIM), {"pair": 1})
+    assert len(set(seen)) == 1
+    assert c.current_seq > seen[0]
+
+
+@pytest.mark.parametrize(
+    "vector", [np.ones((2, DIM // 2)), np.zeros(DIM), np.full(DIM, 1e-50), np.ones((DIM, 1))]
+)
+def test_vectors_that_are_not_one_direction_are_rejected(coll, vector):
+    _, c = coll
+    with pytest.raises(SchemaError):
+        c.upsert("x", vector)
+
+
+def test_a_single_row_matrix_is_accepted(coll):
+    _, c = coll
+    c.upsert("x", np.ones((1, DIM)))
+    assert c.get("x") is not None
+
+
+@pytest.mark.parametrize("k", [0, -5, 2.5, True])
+def test_k_must_be_a_positive_integer(coll, k):
+    _, c = coll
+    c.upsert("x", np.ones(DIM))
+    with pytest.raises(QueryError):
+        c.search(np.ones(DIM), k=k)
+
+
+def test_zero_query_is_rejected_for_cosine(coll):
+    _, c = coll
+    c.upsert("x", np.ones(DIM))
+    with pytest.raises(SchemaError):
+        c.search(np.zeros(DIM), k=1)
+
+
+@pytest.mark.parametrize("doc_id", ["x" * 4097, "a\x00b"])
+def test_oversized_or_nul_ids_are_rejected(coll, doc_id):
+    _, c = coll
+    with pytest.raises(SchemaError):
+        c.upsert(doc_id, np.ones(DIM))
 
 
 fastapi = pytest.importorskip("fastapi")
