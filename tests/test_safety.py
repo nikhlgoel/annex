@@ -193,6 +193,24 @@ def test_zero_query_is_rejected_for_cosine(coll):
         c.search(np.zeros(DIM), k=1)
 
 
+@pytest.mark.parametrize(
+    "flt",
+    [
+        {"x": {"$gtt": 1}},
+        {"x": {"$in": 3}},
+        {"x": {"$between": [1]}},
+        {"x": {"$regex": "("}},
+        {"x": {"$gt": 1, "y": 2}},
+    ],
+)
+@pytest.mark.parametrize("field_present", [False, True])
+def test_malformed_filters_fail_whatever_the_data(coll, flt, field_present):
+    _, c = coll
+    c.upsert("d", np.ones(DIM), {"x": 5} if field_present else {"other": 1})
+    with pytest.raises(QueryError):
+        c.search(np.ones(DIM), k=1, filter=flt)
+
+
 @pytest.mark.parametrize("doc_id", ["x" * 4097, "a\x00b"])
 def test_oversized_or_nul_ids_are_rejected(coll, doc_id):
     _, c = coll
