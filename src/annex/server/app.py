@@ -12,6 +12,7 @@ so explicitly.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import time
@@ -28,6 +29,7 @@ from ..db import Database
 from ..errors import AnnexError, ConfigError, ConflictError, NotFoundError, QueryError, SchemaError
 from .schemas import (
     CreateCollectionRequest,
+    EraseRequest,
     HitOut,
     SearchRequest,
     SearchResponse,
@@ -46,14 +48,24 @@ _STATUS = {
 }
 
 
+_LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
 def create_app(
-    db: Database, *, api_key: str | None = None, raft: RaftService | None = None
+    db: Database,
+    *,
+    api_key: str | None = None,
+    raft: RaftService | None = None,
+    allow_unauthenticated: bool = False,
 ) -> FastAPI:
     """Build an ASGI app serving ``db``.
 
     Passing ``raft`` mounts the replication endpoint, turning this process into a
     cluster member: peers POST Raft envelopes to ``/v1/raft/message`` and the
     replies ride back in the response body.
+
+    Without an API key the app runs in *protected mode*: it answers only clients on
+    the loopback interface, unless ``allow_unauthenticated`` says otherwise.
     """
     app = FastAPI(
         title="Annex",
@@ -62,14 +74,30 @@ def create_app(
     )
     app.state.db = db
     app.state.api_key = api_key or os.getenv("ANNEX_API_KEY")
+    protected = not app.state.api_key and not allow_unauthenticated
     if not app.state.api_key:
-        log.warning("ANNEX_API_KEY is unset - the API is unauthenticated")
+        log.warning(
+            "ANNEX_API_KEY is unset - "
+            + (
+                "only loopback clients are served"
+                if protected
+                else "the API is open to anyone who can reach it"
+            )
+        )
 
-    def require_auth(authorization: str | None = Header(default=None)) -> None:
+    def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
         expected = app.state.api_key
         if not expected:
+            host = request.client.host if request.client else ""
+            if protected and host not in _LOOPBACK:
+                raise HTTPException(
+                    status_code=403,
+                    detail="no API key is configured, so only loopback clients are served; "
+                    "set ANNEX_API_KEY (or allow_unauthenticated)",
+                )
             return
-        if authorization != f"Bearer {expected}":
+        presented = (authorization or "").encode()
+        if not hmac.compare_digest(presented, f"Bearer {expected}".encode()):
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
     auth = [Depends(require_auth)]
@@ -139,7 +167,13 @@ def create_app(
     def upsert(name: str, body: UpsertRequest) -> UpsertResponse:
         coll = collection(name)
         count = coll.upsert_many(
-            {"id": d.id, "vector": d.vector, "metadata": d.metadata, "text": d.text}
+            {
+                "id": d.id,
+                "vector": d.vector,
+                "metadata": d.metadata,
+                "text": d.text,
+                "if_version": d.if_version,
+            }
             for d in body.documents
         )
         return UpsertResponse(upserted=count, seq=coll.current_seq)
@@ -162,9 +196,18 @@ def create_app(
         tags=["documents"],
         dependencies=auth,
     )
-    def delete_document(name: str, doc_id: str) -> None:
-        if not collection(name).delete(doc_id):
+    def delete_document(name: str, doc_id: str, if_version: int | None = None) -> None:
+        if not collection(name).delete(doc_id, if_version=if_version):
             raise HTTPException(status_code=404, detail=f"no such document: {doc_id}")
+
+    @app.post("/v1/collections/{name}/erase", tags=["documents"], dependencies=auth)
+    def erase(name: str, body: EraseRequest) -> dict[str, Any]:
+        """Erase documents and every copy the engine holds; returns the erasure receipt.
+
+        Ids travel in the body, never in the path, so no client library can rewrite them.
+        """
+        receipt = collection(name).erase_many(body.ids, refit_models=body.refit_models)
+        return receipt.as_dict()
 
     @app.post(
         "/v1/collections/{name}/search",
@@ -184,6 +227,7 @@ def create_app(
             weights=body.weights,
             include_vectors=body.include_vectors,
             explain=body.explain,
+            strict=body.strict,
         )
         return SearchResponse(
             hits=[
@@ -193,6 +237,7 @@ def create_app(
                     metadata=h.metadata,
                     text=h.text,
                     vector=None if h.vector is None else h.vector.tolist(),
+                    version=h.version,
                 )
                 for h in result.hits
             ],
@@ -221,7 +266,7 @@ def create_app(
     if raft is not None:
         app.state.raft = raft
 
-        @app.post("/v1/raft/message", tags=["cluster"])
+        @app.post("/v1/raft/message", tags=["cluster"], dependencies=auth)
         def raft_message(envelope: dict[str, Any]) -> dict[str, Any]:
             """Accept one Raft envelope and return the replies it produced."""
             message = decode_message(envelope)

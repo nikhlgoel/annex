@@ -48,13 +48,24 @@ from .index.space import PQSpace
 from .kernel import info as kernel_info
 from .kernel import select as kernel_select
 from .mvcc import INF, Snapshot, SnapshotRegistry, Version
+from .query.diagnostics import FieldStats
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
 from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .storage import LSMStore
 from .text import BM25Index, Tokenizer
-from .types import DocId, Hit, IndexKind, Metadata, Metric, Record, SearchResult, Seq
+from .types import (
+    DocId,
+    ErasureReceipt,
+    Hit,
+    IndexKind,
+    Metadata,
+    Metric,
+    Record,
+    SearchResult,
+    Seq,
+)
 from .util.math import l2_normalize, score_from_distance, validate_vector
 from .util.timing import Stopwatch
 
@@ -166,7 +177,13 @@ class Transaction:
 class Collection:
     """A set of vectors sharing one dimensionality, metric and index."""
 
-    def __init__(self, directory: str | Path, config: CollectionConfig) -> None:
+    def __init__(
+        self,
+        directory: str | Path,
+        config: CollectionConfig,
+        *,
+        erasures: dict[str, Seq] | None = None,
+    ) -> None:
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.config = config
@@ -174,18 +191,24 @@ class Collection:
         self._snapshots = SnapshotRegistry()
         self.planner = QueryPlanner()
 
-        self._store = LSMStore(self.dir / "data", config.dim, config.storage)
+        self._store = LSMStore(self.dir / "data", config.dim, config.storage, erasures=erasures)
         self._index = build_index(config, capacity=max(1024, len(self._store) * 2))
         self._bm25 = BM25Index(Tokenizer()) if config.enable_text_index else None
 
         self._versions: dict[int, Version] = {}
         self._payload = PayloadIndex()
+        self._fields = FieldStats()  # value kinds per metadata field, for filter diagnostics
         self._sample: list[int] = []  # reservoir of keys for selectivity estimation
         self._sample_seen = 0
         self._sample_rng = random.Random(0)
         self._current: dict[DocId, int] = {}
         self._deleted_at: dict[DocId, Seq] = {}  # for write-write conflicts on deleted ids
         self._broken: str | None = None  # set when a commit failed half-way (e.g. disk full)
+        #: index rows of vacuumed versions, still navigable in the graph; erasure must reach them
+        self._retired: dict[DocId, list[int]] = {}
+        self._redactions: list[
+            Seq
+        ] = []  # sequence numbers of erasures, reported to older snapshots
         self._next_key = 0
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
@@ -235,6 +258,7 @@ class Collection:
                 self._bm25.add(key, rec.text)
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
             self._payload.add(key, rec.metadata)
+            self._fields.add(rec.metadata)
             self._note_sample(key)
             self._current[rec.id] = key
 
@@ -257,9 +281,18 @@ class Collection:
         vector,
         metadata: Metadata | None = None,
         text: str | None = None,
+        *,
+        if_version: int | None = None,
     ) -> Seq:
-        """Insert or replace one document; returns the commit sequence number."""
+        """Insert or replace one document; returns the commit sequence number.
+
+        ``if_version`` makes the write conditional (compare-and-set): it applies only if the
+        document is still at that version (``0``: only if it does not exist). Stateless agents
+        read a version with :meth:`get` and send it back, so a concurrent update is a
+        :class:`ConflictError`, never a silent overwrite.
+        """
         with self._lock:
+            self._check_version(doc_id, if_version)
             seq = self._apply_upsert(doc_id, vector, metadata or {}, text)
             self._visible_seq = self._store.seq
             return seq
@@ -296,6 +329,7 @@ class Collection:
             self._bm25.add(key, text)
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
         self._payload.add(key, metadata)
+        self._fields.add(metadata)
         self._note_sample(key)
         self._current[doc_id] = key
         return seq
@@ -310,11 +344,25 @@ class Collection:
             sample = np.stack([*space._pending.values(), vec])  # noqa: SLF001
             space.train(sample)
 
+    def _check_version(self, doc_id: DocId, expected: int | None) -> None:
+        if expected is None:
+            return
+        key = self._current.get(doc_id)
+        have = self._versions[key].born if key is not None else 0
+        if have != expected:
+            raise ConflictError(f"document {doc_id!r} is at version {have}, not {expected}")
+
     def upsert_many(self, records: Iterable[Record | dict]) -> int:
-        """Batch upsert.  Returns the number of documents written."""
+        """Batch upsert.  Returns the number of documents written.
+
+        A dict record may carry ``if_version``; one failed condition rejects the whole batch.
+        """
         staged = []
+        conditions: list[tuple[DocId, int]] = []
         for rec in records:  # validate the whole batch first: it is applied all-or-nothing
             if isinstance(rec, dict):
+                if rec.get("if_version") is not None:
+                    conditions.append((rec["id"], int(rec["if_version"])))
                 rec = Record(
                     id=rec["id"],
                     vector=np.asarray(rec["vector"], dtype=self.config.dtype),
@@ -323,9 +371,12 @@ class Collection:
                 )
             _check_record(rec.id, rec.metadata)
             staged.append((rec.id, self._prepare(rec.vector), rec.metadata, rec.text))
-        with self._lock, self._atomic():
-            for doc_id, vec, metadata, text in staged:
-                self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
+        with self._lock:
+            for doc_id, expected in conditions:
+                self._check_version(doc_id, expected)
+            with self._atomic():
+                for doc_id, vec, metadata, text in staged:
+                    self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
         return len(staged)
 
     @contextlib.contextmanager
@@ -346,11 +397,15 @@ class Collection:
         self._store.checkpoint()
         self._visible_seq = self._store.seq
 
-    def delete(self, doc_id: DocId) -> bool:
-        """Delete a document.  Returns ``False`` if it was not present."""
+    def delete(self, doc_id: DocId, *, if_version: int | None = None) -> bool:
+        """Delete a document.  Returns ``False`` if it was not present.
+
+        ``if_version`` makes the delete conditional, as for :meth:`upsert`.
+        """
         if self._broken:
             raise CorruptionError(self._broken)
         with self._lock:
+            self._check_version(doc_id, if_version)
             key = self._current.pop(doc_id, None)
             if key is None:
                 return False
@@ -418,7 +473,7 @@ class Collection:
             if include_vector:
                 rec = self._store.get(doc_id)
                 vec = None if rec is None else rec.vector
-            return Hit(doc_id, 1.0, ver.metadata, ver.text, vec)
+            return Hit(doc_id, 1.0, ver.metadata, ver.text, vec, ver.born)
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
@@ -531,6 +586,7 @@ class Collection:
         oversample: float = 1.0,
         include_vectors: bool = False,
         explain: bool = True,
+        strict: bool = False,
     ) -> SearchResult:
         """Dense, lexical or hybrid retrieval with metadata filtering.
 
@@ -547,12 +603,18 @@ class Collection:
             Override the HNSW beam width for this query (recall/latency dial).
         snapshot:
             Read at a pinned point in time instead of "now".
+        strict:
+            Raise :class:`QueryError` when the filter cannot mean what it says (unknown field,
+            type mismatch, case-only mismatch) instead of answering with diagnostics attached.
         """
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)
+            diagnostics = self._fields.diagnose(filter) if filter else []
+            if strict and diagnostics:
+                raise QueryError("; ".join(diagnostics))
             allow = self._visibility(snap, filt)
             has_vec = vector is not None
             cands = None if filt.is_trivial else self._candidates(filt)
@@ -602,11 +664,18 @@ class Collection:
             ranked = self._merge(plan, dense, lexical, k, rrf_k, weights)
             hits = [self._to_hit(key, score, include_vectors) for key, score in ranked]
 
+        info = plan.as_dict() if explain else {}
+        if diagnostics:  # attached whatever ``explain`` says: an empty answer must not be silent
+            info["diagnostics"] = diagnostics
+        if snapshot is not None:
+            erased_since = sum(1 for s in self._redactions if s > snapshot.seq)
+            if erased_since:  # erasure outranks repeatability; the reader is told (R13)
+                info["redactions_since_snapshot"] = erased_since
         return SearchResult(
             hits=hits,
             took_ms=sw.ms,
             candidates_scanned=scanned,
-            plan=plan.as_dict() if explain else {},
+            plan=info,
         )
 
     def _merge(
@@ -632,7 +701,7 @@ class Collection:
     def _to_hit(self, key: int, score: float, include_vector: bool) -> Hit:
         ver = self._versions[key]
         vec = np.array(self._index.space.get(key)) if include_vector else None
-        return Hit(ver.doc_id, score, ver.metadata, ver.text, vec)
+        return Hit(ver.doc_id, score, ver.metadata, ver.text, vec, ver.born)
 
     # ------------------------------------------------------------------
     # maintenance
@@ -652,8 +721,118 @@ class Collection:
                 if self._bm25 is not None:
                     self._bm25.remove(key)
                 self._payload.remove(key, self._versions[key].metadata)
+                self._fields.remove(self._versions[key].metadata)
+                self._retired.setdefault(self._versions[key].doc_id, []).append(key)
                 del self._versions[key]
             return len(dead)
+
+    # ------------------------------------------------------------------
+    # erasure
+    # ------------------------------------------------------------------
+    def erase(self, doc_id: DocId, *, refit_models: bool = True) -> ErasureReceipt:
+        """Erase one document; see :meth:`erase_many`."""
+        return self.erase_many([doc_id], refit_models=refit_models)
+
+    def erase_many(self, doc_ids: Iterable[DocId], *, refit_models: bool = True) -> ErasureReceipt:
+        """Remove documents and every copy the engine holds of them (rule R19).
+
+        ``delete`` hides a document; its bytes stay in older segments, in the log and in blocks the
+        filesystem was handed back. ``erase`` removes every version, including versions open
+        snapshots could still see (erasure outranks snapshot repeatability, and those snapshots are
+        told), from the vector index, the text and payload indexes, the log and every segment;
+        shreds the files it replaces; refits models trained on the data; and scans every file of
+        the store to verify that none of the erased bytes remain. The receipt states what the engine
+        cannot reach.
+        """
+        ids = list(dict.fromkeys(doc_ids))
+        for d in ids:
+            if not isinstance(d, str) or not d:
+                raise SchemaError("document id must be a non-empty string")
+        if self._broken:
+            raise CorruptionError(self._broken)
+        with self._lock:
+            idset = set(ids)
+            keys = [k for k, v in self._versions.items() if v.doc_id in idset]
+            redacted = sum(
+                1
+                for s in self._snapshots.seqs()
+                if any(self._versions[k].visible_at(s) for k in keys)
+            )
+            traced = {self._versions[k].doc_id for k in keys}
+            traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
+            retired = [k for d in ids for k in self._retired.pop(d, [])]
+            seq = self._store.next_seq()
+            for key in keys + retired:
+                try:
+                    self._index.purge(key)
+                except Exception:  # noqa: BLE001 - a key the graph never held still has a row
+                    self._index.space.wipe(key)
+                if self._bm25 is not None:
+                    self._bm25.remove(key)
+                ver = self._versions.pop(key, None)
+                if ver is not None:
+                    self._payload.remove(key, ver.metadata)
+                    self._fields.remove(ver.metadata)
+            for d in ids:
+                self._current.pop(d, None)
+                self._deleted_at[d] = seq
+            self._redactions.append(seq)
+            report = self._store.erase(ids, seq)
+            derived = {"vector_index": "rows wiped; graph re-linked around them"}
+            space = getattr(self._index, "space", None)
+            if isinstance(space, PQSpace) and space.is_trained:
+                if refit_models:
+                    self.rebuild_index()
+                    derived["pq_codebook"] = "refit without the erased data"
+                else:
+                    derived["pq_codebook"] = (
+                        "stale: trained on data that included the erased documents"
+                    )
+            self._visible_seq = self._store.seq
+        return ErasureReceipt(
+            seq=seq,
+            documents=len(traced),
+            versions=len(keys) + len(retired),
+            stage="purged" if report["verified"] else "applied",
+            verified=report["verified"],
+            files_rewritten=len(report["files_written"]),
+            files_shredded=report["files_shredded"],
+            redacted_snapshots=redacted,
+            derived=derived,
+            residual=self._erasure_residual(),
+            residual_files=tuple(report["residual_files"]),
+        )
+
+    def _traced_ids(self) -> set[DocId]:
+        """Every id with a version, a retired index row or a stored record (tombstones included)."""
+        with self._lock:
+            return (
+                {v.doc_id for v in self._versions.values()}
+                | set(self._retired)
+                | self._store.traced_ids()
+            )
+
+    def erasure_journal(self) -> dict[str, Seq]:
+        """Keyed digests and sequence numbers of every erasure (no ids, no data). Pass it to
+        :meth:`Database.open_collection` when restoring a backup of this collection."""
+        return self._store.journal()
+
+    def _erasure_residual(self) -> tuple[str, ...]:
+        out = [
+            "backups taken before this erasure: open them with erasures=erasure_journal() when restoring",
+            "copies made outside the engine: exports, logs and caches of calling applications",
+            "process memory: freed buffers can hold copies until reused; a restart clears them",
+        ]
+        if self.config.storage.shred_freed:
+            out.append(
+                "disk blocks: zero-filled in place, which clears them on ext4/xfs block devices but not on "
+                "copy-on-write filesystems, SSD flash translation layers or storage snapshots"
+            )
+        else:
+            out.append(
+                "disk blocks freed before this erasure were not zero-filled and may hold copies"
+            )
+        return tuple(out)
 
     def rebuild_index(self) -> None:
         """Rebuild the ANN index from scratch (compacts graph tombstones)."""
@@ -679,9 +858,11 @@ class Collection:
                     bm25.add(new_key, ver.text)
             self._index = new_index
             self._payload.clear()  # keys were renumbered; rebuilt lazily on next use
+            self._retired = {}  # the new graph holds only current versions
             self._sample, self._sample_seen = [], 0
             self._versions = versions
             self._bm25 = bm25
+            self._fields = FieldStats.build(v.metadata for v in versions.values())
             self._current = {v.doc_id: k for k, v in versions.items()}
             self._next_key = len(versions)
             for key in versions:
@@ -762,14 +943,18 @@ class Database:
         self._collections[name] = coll
         return coll
 
-    def open_collection(self, name: str) -> Collection:
+    def open_collection(self, name: str, *, erasures: dict[str, Seq] | None = None) -> Collection:
+        """Open a collection; ``erasures`` (another copy's :meth:`Collection.erasure_journal`) are
+        performed first, so a restored backup never serves data erased after it was taken."""
         if name in self._collections:
+            if erasures:
+                raise SchemaError("apply an erasure journal when opening a collection, not after")
             return self._collections[name]
         cfg_path = self._dir_for(name) / CONFIG_FILE
         if not cfg_path.exists():
             raise NotFoundError(f"no such collection: {name!r}")
         config = CollectionConfig.from_dict(json.loads(cfg_path.read_text()))
-        coll = Collection(self._dir_for(name), config)
+        coll = Collection(self._dir_for(name), config, erasures=erasures)
         self._collections[name] = coll
         return coll
 

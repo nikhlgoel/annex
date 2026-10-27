@@ -33,6 +33,11 @@ class VectorIndex(ABC):
     def remove(self, key: int) -> None:
         """Soft-delete ``key``; it must stop appearing in results."""
 
+    def purge(self, key: int) -> None:
+        """Erase ``key``: stop returning it and overwrite its stored vector."""
+        self.remove(key)
+        self.space.wipe(key)
+
     @abstractmethod
     def search(
         self,

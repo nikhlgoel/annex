@@ -117,6 +117,24 @@ class Message:
     payload: Any
 
 
+def _redact(command: Any, erased: set) -> Any:
+    """The applied-command history keeps no payload or id of an erased document."""
+    if not isinstance(command, dict):
+        return command
+    if command.get("op") == "erase":
+        return {"op": "erase", "count": len(command.get("ids", ()))}
+    if command.get("id") in erased:
+        return {"op": "redacted"}
+    return command
+
+
+def _strip(command: Any) -> Any:
+    """History entry with any document payload or id removed."""
+    if isinstance(command, dict) and command.get("op") in ("upsert", "erase"):
+        return {"op": command["op"], "redacted": True}
+    return command
+
+
 class RaftNode:
     """One replica.  Drive it with :meth:`tick` and :meth:`handle`."""
 
@@ -472,6 +490,8 @@ class RaftNode:
             self._adopt_members(list(snap.members))
             if self.restore_fn is not None:
                 self.restore_fn(snap.data)
+            # the snapshot supersedes this node's history, which may hold payloads the cluster erased
+            self.applied_commands = [_strip(c) for c in self.applied_commands]
         reply = InstallSnapshotReply(self.current_term, self.id, self.snapshot_index)
         return [Message(self.id, src, reply)]
 
@@ -498,6 +518,7 @@ class RaftNode:
                 return
 
     def _apply_committed(self) -> None:
+        erased_at, erased_ids = None, set()
         self.last_applied = max(self.last_applied, self.snapshot_index)
         while self.last_applied < self.commit_index:
             self.last_applied += 1
@@ -509,6 +530,13 @@ class RaftNode:
             self.applied_commands.append(entry.command)
             if self.apply_fn is not None:
                 self.apply_fn(entry.command)
+            if isinstance(entry.command, dict) and entry.command.get("op") == "erase":
+                erased_at = self.last_applied
+                erased_ids |= set(entry.command.get("ids", ()))
+        if erased_at is not None:
+            # the discarded prefix holds the erased payloads; the new snapshot is taken after the erase
+            self.compact(erased_at)
+            self.applied_commands = [_redact(c, erased_ids) for c in self.applied_commands]
 
     # ------------------------------------------------------------------
     def state(self) -> dict:

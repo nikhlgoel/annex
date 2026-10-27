@@ -66,6 +66,11 @@ class SnapshotRegistry:
         with self._lock:
             self._open.pop(handle, None)
 
+    def seqs(self) -> list[Seq]:
+        """Sequence numbers of the open readers."""
+        with self._lock:
+            return list(self._open.values())
+
     def horizon(self, current: Seq) -> Seq:
         """The oldest sequence any open reader can still see."""
         with self._lock:

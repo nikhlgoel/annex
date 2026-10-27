@@ -34,10 +34,17 @@ class DocumentIn(BaseModel):
     vector: list[float]
     metadata: dict[str, Any] = Field(default_factory=dict)
     text: str | None = None
+    #: compare-and-set: apply only if the document is at this version (0: only if absent)
+    if_version: int | None = Field(None, ge=0)
 
 
 class UpsertRequest(BaseModel):
     documents: list[DocumentIn] = Field(..., min_length=1, max_length=10_000)
+
+
+class EraseRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=10_000)
+    refit_models: bool = True
 
 
 class UpsertResponse(BaseModel):
@@ -54,6 +61,9 @@ class SearchRequest(BaseModel):
     weights: list[float] = Field(default_factory=lambda: [1.0, 1.0])
     include_vectors: bool = False
     explain: bool = True
+    strict: bool = (
+        False  # unknown fields, type and case mismatches become 400s instead of diagnostics
+    )
 
     @field_validator("text")
     @classmethod
@@ -67,6 +77,7 @@ class HitOut(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     text: str | None = None
     vector: list[float] | None = None
+    version: int | None = None
 
 
 class SearchResponse(BaseModel):

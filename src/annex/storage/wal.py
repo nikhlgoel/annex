@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..errors import CorruptionError
 from .codec import Frame, decode_frame, encode_frame
+from .shred import zero_fill
 
 
 class WriteAheadLog:
@@ -70,11 +71,19 @@ class WriteAheadLog:
         self._fh = open(self.path, "ab+")  # noqa: SIM115
         self._bytes_written = offset
 
-    def rotate(self) -> None:
-        """Discard the log (called after a successful memtable flush)."""
+    def rotate(self, *, shred: bool = False) -> None:
+        """Discard the log (called after a successful memtable flush).
+
+        With ``shred`` the old frames are overwritten with zeros before the file is truncated, so
+        the blocks the filesystem gets back no longer hold them.
+        """
         self._fh.close()
-        with open(self.path, "wb"):
-            pass
+        if shred:
+            with open(self.path, "r+b") as fh:
+                zero_fill(fh, self.path.stat().st_size)
+        with open(self.path, "wb") as fh:
+            fh.flush()
+            os.fsync(fh.fileno())
         self._fh = open(self.path, "ab+")  # noqa: SIM115
         self._bytes_written = 0
 

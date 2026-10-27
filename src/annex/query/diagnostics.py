@@ -1,0 +1,155 @@
+"""Filter diagnostics: say why a filter matched nothing, instead of returning an empty answer.
+
+An agent that writes ``{"yr": 2020}``, ``{"year": "2020"}`` or ``{"venue": "neurips"}`` gets zero hits
+from a correct engine, and nothing tells it the filter, not the data, was wrong. :class:`FieldStats`
+keeps, per metadata field, how many stored versions hold each kind of value and, for small string
+vocabularies, the values themselves; :meth:`FieldStats.diagnose` checks every condition of a filter
+against them. In strict mode the search raises instead of answering.
+"""
+
+from __future__ import annotations
+
+import difflib
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+from ..types import Metadata
+
+#: string values tracked per field for case diagnostics; larger vocabularies are not tracked
+MAX_TRACKED_VALUES = 2_000
+
+
+def _kind(v: Any) -> str:
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, (int, float)):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if v is None:
+        return "null"
+    if isinstance(v, (list, tuple)):
+        return "list"
+    if isinstance(v, dict):
+        return "object"
+    return type(v).__name__
+
+
+def _paths(meta: Metadata, prefix: str = "") -> Iterator[tuple[str, Any]]:
+    for k, v in meta.items():
+        path = f"{prefix}{k}"
+        yield path, v
+        if isinstance(v, dict):
+            yield from _paths(v, path + ".")
+
+
+class FieldStats:
+    """Per-field value kinds and (bounded) string vocabularies over stored versions."""
+
+    def __init__(self) -> None:
+        self._kinds: dict[str, Counter] = defaultdict(Counter)
+        self._strings: dict[str, Counter] = defaultdict(Counter)
+        self._untracked: set[str] = set()
+
+    @classmethod
+    def build(cls, metadatas: Iterable[Metadata]) -> FieldStats:
+        out = cls()
+        for m in metadatas:
+            out.add(m)
+        return out
+
+    def add(self, meta: Metadata) -> None:
+        for path, v in _paths(meta):
+            self._kinds[path][_kind(v)] += 1
+            values = v if isinstance(v, list) else [v]
+            for s in values:
+                if isinstance(s, str) and path not in self._untracked:
+                    vocab = self._strings[path]
+                    vocab[s] += 1
+                    if len(vocab) > MAX_TRACKED_VALUES:
+                        self._untracked.add(path)
+                        del self._strings[path]
+
+    def remove(self, meta: Metadata) -> None:
+        for path, v in _paths(meta):
+            kinds = self._kinds.get(path)
+            if kinds is None:
+                continue
+            kinds[_kind(v)] -= 1
+            if kinds[_kind(v)] <= 0:
+                del kinds[_kind(v)]
+            if not kinds:
+                del self._kinds[path]
+            vocab = self._strings.get(path)
+            if vocab is not None:
+                for s in v if isinstance(v, list) else [v]:
+                    if isinstance(s, str) and s in vocab:
+                        vocab[s] -= 1
+                        if vocab[s] <= 0:
+                            del vocab[s]
+
+    @property
+    def fields(self) -> list[str]:
+        return sorted(self._kinds)
+
+    # ------------------------------------------------------------------
+    def diagnose(self, spec: dict | None) -> list[str]:
+        """Problems with ``spec`` that make it match nothing (or less than the caller meant)."""
+        if not spec or not self._kinds:
+            return []
+        out: list[str] = []
+        for field, op, rhs in _conditions(spec):
+            kinds = self._kinds.get(field)
+            if not kinds:
+                if op == "$exists":
+                    continue
+                near = difflib.get_close_matches(field, self.fields, n=1, cutoff=0.6)
+                hint = f"; did you mean {near[0]!r}?" if near else ""
+                out.append(f"unknown field {field!r}: no stored document has it{hint}")
+                continue
+            for lit in _literals(op, rhs):
+                lk = _kind(lit)
+                if lk in ("null", "list", "object") or lk in kinds:
+                    continue
+                held = " and ".join(sorted(kinds))
+                out.append(
+                    f"type mismatch on {field!r}: it holds {held} values, the filter compares the "
+                    f"{lk} {lit!r}"
+                )
+            if op in ("$eq", "$in", "$ne", "$nin"):
+                vocab = self._strings.get(field)
+                for lit in _literals(op, rhs):
+                    if isinstance(lit, str) and vocab is not None and lit not in vocab:
+                        same = [s for s in vocab if s.casefold() == lit.casefold()]
+                        if same:
+                            out.append(
+                                f"{lit!r} is not a value of {field!r}; {same[0]!r} differs only in case"
+                            )
+        return list(dict.fromkeys(out))
+
+
+def _conditions(node: Any) -> Iterator[tuple[str, str, Any]]:
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        if key in ("$and", "$or"):
+            for sub in value if isinstance(value, list) else []:
+                yield from _conditions(sub)
+        elif key == "$not":
+            yield from _conditions(value)
+        elif key.startswith("$"):
+            continue
+        elif isinstance(value, dict) and any(k.startswith("$") for k in value):
+            for op, rhs in value.items():
+                yield key, op, rhs
+        else:
+            yield key, "$eq", value
+
+
+def _literals(op: str, rhs: Any) -> list[Any]:
+    if op in ("$in", "$nin", "$between") and isinstance(rhs, (list, tuple, set)):
+        return list(rhs)
+    if op in ("$exists", "$regex", "$contains"):
+        return []
+    return [rhs]

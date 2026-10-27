@@ -37,6 +37,7 @@ class FrameType(IntEnum):
     DELETE = 2
     CHECKPOINT = 3
     TXN_COMMIT = 4
+    ERASE = 5  # payload: 32-byte keyed digests of erased ids, never the ids or their data
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,3 +141,18 @@ def encode_delete(rec_id: str) -> bytes:
 def decode_delete(payload: bytes) -> str:
     raw, _ = _unpack_bytes(payload, 0)
     return raw.decode("utf-8")
+
+
+DIGEST_BYTES = 32
+
+
+def encode_erase(digests: list[bytes]) -> bytes:
+    if any(len(d) != DIGEST_BYTES for d in digests):
+        raise ValueError("erase digests must be 32 bytes")
+    return b"".join(digests)
+
+
+def decode_erase(payload: bytes) -> list[bytes]:
+    if len(payload) % DIGEST_BYTES:
+        raise CorruptionError("erase frame payload is not a whole number of digests")
+    return [payload[i : i + DIGEST_BYTES] for i in range(0, len(payload), DIGEST_BYTES)]
