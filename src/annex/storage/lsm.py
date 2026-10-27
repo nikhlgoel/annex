@@ -19,6 +19,7 @@ from .segment import Segment, SegmentWriter
 from .wal import WriteAheadLog
 
 MANIFEST = "MANIFEST.json"
+FLAG_TXN = 1  # frame belongs to a transaction; applied on recovery only if its TXN_COMMIT follows
 
 
 @dataclass(slots=True)
@@ -57,6 +58,7 @@ class LSMStore:
         self._segments: list[str] = []
         self._seq: Seq = 0
         self._mutations_since_checkpoint = 0
+        self._in_txn = False
 
         self.wal = WriteAheadLog(self.dir / "wal.log", sync=self.config.wal_sync)
         self._recover()
@@ -108,19 +110,31 @@ class LSMStore:
                     )
                 )
 
+        pending: list = []  # frames of a transaction whose commit marker has not been seen yet
         for frame in self.wal.replay():
-            if frame.type is FrameType.PUT:
-                rid, vec, meta, text = decode_put(frame.payload)
-                rec = StoredRecord(rid, vec, meta, text, frame.seq, False)
-            elif frame.type is FrameType.DELETE:
-                rid = decode_delete(frame.payload)
-                rec = StoredRecord(rid, None, {}, None, frame.seq, True)
-            else:
+            if frame.flags & FLAG_TXN and frame.type in (FrameType.PUT, FrameType.DELETE):
+                pending.append(frame)
+                continue
+            if frame.type is FrameType.TXN_COMMIT:
+                for f in pending:
+                    self._replay_frame(f)
+                pending = []
                 self._seq = max(self._seq, frame.seq)
                 continue
-            self._apply_entry(rec)
-            self._memtable[rec.id] = rec
-            self._seq = max(self._seq, frame.seq)
+            pending = []  # a transaction without its commit marker never happened
+            self._replay_frame(frame)
+
+    def _replay_frame(self, frame: Frame) -> None:
+        self._seq = max(self._seq, frame.seq)
+        if frame.type is FrameType.PUT:
+            rid, vec, meta, text = decode_put(frame.payload)
+            rec = StoredRecord(rid, vec, meta, text, frame.seq, False)
+        elif frame.type is FrameType.DELETE:
+            rec = StoredRecord(decode_delete(frame.payload), None, {}, None, frame.seq, True)
+        else:
+            return
+        self._apply_entry(rec)
+        self._memtable[rec.id] = rec
 
     def _apply_entry(self, rec: StoredRecord) -> None:
         current = self._table.get(rec.id)
@@ -146,24 +160,28 @@ class LSMStore:
         text: str | None = None,
         *,
         seq: Seq | None = None,
+        txn: bool = False,
     ) -> StoredRecord:
         seq = seq if seq is not None else self.next_seq()
         self._seq = max(self._seq, seq)
         metadata = metadata or {}
-        self.wal.append(Frame(FrameType.PUT, seq, encode_put(rec_id, vector, metadata, text)))
+        payload = encode_put(rec_id, vector, metadata, text)
+        self.wal.append(Frame(FrameType.PUT, seq, payload, FLAG_TXN if txn else 0))
         rec = StoredRecord(rec_id, np.asarray(vector, dtype=np.float32), metadata, text, seq, False)
         self._apply_entry(rec)
         self._memtable[rec_id] = rec
         self._after_mutation()
         return rec
 
-    def delete(self, rec_id: str, *, seq: Seq | None = None) -> StoredRecord | None:
+    def delete(
+        self, rec_id: str, *, seq: Seq | None = None, txn: bool = False
+    ) -> StoredRecord | None:
         existing = self._table.get(rec_id)
         if existing is None or existing.deleted:
             return None
         seq = seq if seq is not None else self.next_seq()
         self._seq = max(self._seq, seq)
-        self.wal.append(Frame(FrameType.DELETE, seq, encode_delete(rec_id)))
+        self.wal.append(Frame(FrameType.DELETE, seq, encode_delete(rec_id), FLAG_TXN if txn else 0))
         rec = StoredRecord(rec_id, None, {}, None, seq, True)
         self._apply_entry(rec)
         self._memtable[rec_id] = rec
@@ -172,6 +190,20 @@ class LSMStore:
 
     def _after_mutation(self) -> None:
         self._mutations_since_checkpoint += 1
+        if not self._in_txn and len(self._memtable) >= self.config.memtable_max_records:
+            self.flush()
+
+    def begin_txn(self) -> None:
+        """Following writes form one unit: recovery applies all of them or none."""
+        self._in_txn = True
+
+    def abort_txn(self) -> None:
+        """Leave transaction mode without a commit marker: recovery will drop the partial frames."""
+        self._in_txn = False
+
+    def commit_txn(self) -> None:
+        self.wal.append(Frame(FrameType.TXN_COMMIT, self._seq, b""))
+        self._in_txn = False
         if len(self._memtable) >= self.config.memtable_max_records:
             self.flush()
 

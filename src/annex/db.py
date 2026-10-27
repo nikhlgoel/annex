@@ -34,8 +34,8 @@ from typing import Any
 
 import numpy as np
 
-from .config import CollectionConfig, StorageConfig
-from .errors import ConflictError, NotFoundError, SchemaError, TransactionError
+from .config import CollectionConfig, StorageConfig, check_name
+from .errors import ConflictError, CorruptionError, NotFoundError, SchemaError, TransactionError
 from .index import build_index
 from .index.space import PQSpace
 from .kernel import info as kernel_info
@@ -54,6 +54,20 @@ from .util.timing import Stopwatch
 CONFIG_FILE = "collection.json"
 
 
+def _check_record(doc_id: DocId, metadata: Metadata) -> None:
+    """Reject ids HTTP clients cannot address and metadata the log cannot encode, before any write."""
+    if not isinstance(doc_id, str) or not doc_id:
+        raise SchemaError("document id must be a non-empty string")
+    if any(part in (".", "..") for part in doc_id.split("/")):
+        raise SchemaError(
+            f"document id {doc_id!r} has a '.' or '..' path segment, which HTTP clients rewrite"
+        )
+    try:
+        json.dumps(metadata)
+    except (TypeError, ValueError) as exc:
+        raise SchemaError(f"metadata of {doc_id!r} is not JSON-serialisable: {exc}") from exc
+
+
 class Transaction:
     """Buffered, atomically-applied group of writes with conflict detection.
 
@@ -65,7 +79,9 @@ class Transaction:
 
     def __init__(self, collection: Collection) -> None:
         self.collection = collection
-        self.start_seq: Seq = collection.current_seq
+        with collection._lock:  # noqa: SLF001 - same module
+            self.start_seq: Seq = collection.current_seq
+            self._handle = collection._snapshots.acquire(self.start_seq)  # noqa: SLF001
         self._ops: list[tuple[str, tuple[Any, ...]]] = []
         self._touched: set[DocId] = set()
         self._done = False
@@ -96,13 +112,17 @@ class Transaction:
     # -- lifecycle ------------------------------------------------------
     def commit(self) -> int:
         self._check_open()
-        applied = self.collection._commit_transaction(self)
-        self._done = True
+        try:
+            applied = self.collection._commit_transaction(self)  # noqa: SLF001
+        finally:
+            self._done = True
+            self.collection._snapshots.release(self._handle)  # noqa: SLF001
         return applied
 
     def rollback(self) -> None:
         self._ops.clear()
         self._done = True
+        self.collection._snapshots.release(self._handle)  # noqa: SLF001
 
     def __len__(self) -> int:
         return len(self._ops)
@@ -138,6 +158,8 @@ class Collection:
         self._sample_seen = 0
         self._sample_rng = random.Random(0)
         self._current: dict[DocId, int] = {}
+        self._deleted_at: dict[DocId, Seq] = {}  # for write-write conflicts on deleted ids
+        self._broken: str | None = None  # set when a commit failed half-way (e.g. disk full)
         self._next_key = 0
         self._rebuild_from_store()
 
@@ -206,12 +228,25 @@ class Collection:
         with self._lock:
             return self._apply_upsert(doc_id, vector, metadata or {}, text)
 
-    def _apply_upsert(self, doc_id: DocId, vector, metadata: Metadata, text: str | None) -> Seq:
-        if not isinstance(doc_id, str) or not doc_id:
-            raise SchemaError("document id must be a non-empty string")
-        vec = self._prepare(vector)
+    def _apply_upsert(
+        self,
+        doc_id: DocId,
+        vector,
+        metadata: Metadata,
+        text: str | None,
+        *,
+        ready: bool = False,
+        txn: bool = False,
+    ) -> Seq:
+        if self._broken:
+            raise CorruptionError(self._broken)
+        if not ready:
+            _check_record(doc_id, metadata)
+            vector = self._prepare(vector)
+        vec = vector
         seq = self._store.next_seq()
-        self._store.put(doc_id, vec, metadata, text, seq=seq)
+        self._store.put(doc_id, vec, metadata, text, seq=seq, txn=txn)
+        self._deleted_at.pop(doc_id, None)
 
         old_key = self._current.get(doc_id)
         if old_key is not None:
@@ -241,23 +276,43 @@ class Collection:
 
     def upsert_many(self, records: Iterable[Record | dict]) -> int:
         """Batch upsert.  Returns the number of documents written."""
-        count = 0
-        with self._lock:
-            for rec in records:
-                if isinstance(rec, dict):
-                    rec = Record(
-                        id=rec["id"],
-                        vector=np.asarray(rec["vector"], dtype=self.config.dtype),
-                        metadata=rec.get("metadata", {}),
-                        text=rec.get("text"),
-                    )
-                self._apply_upsert(rec.id, rec.vector, rec.metadata, rec.text)
-                count += 1
-            self._store.checkpoint()
-        return count
+        staged = []
+        for rec in records:  # validate the whole batch first: it is applied all-or-nothing
+            if isinstance(rec, dict):
+                rec = Record(
+                    id=rec["id"],
+                    vector=np.asarray(rec["vector"], dtype=self.config.dtype),
+                    metadata=rec.get("metadata", {}),
+                    text=rec.get("text"),
+                )
+            _check_record(rec.id, rec.metadata)
+            staged.append((rec.id, self._prepare(rec.vector), rec.metadata, rec.text))
+        with self._lock, self._atomic():
+            for doc_id, vec, metadata, text in staged:
+                self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
+        return len(staged)
+
+    @contextlib.contextmanager
+    def _atomic(self):
+        """Group writes into one logged unit; a failure half-way stops further writes until reopen."""
+        if self._broken:
+            raise CorruptionError(self._broken)
+        self._store.begin_txn()
+        try:
+            yield
+        except BaseException:
+            self._store.abort_txn()
+            self._broken = (
+                "a multi-document write failed half-way; reopen the collection to recover"
+            )
+            raise
+        self._store.commit_txn()
+        self._store.checkpoint()
 
     def delete(self, doc_id: DocId) -> bool:
         """Delete a document.  Returns ``False`` if it was not present."""
+        if self._broken:
+            raise CorruptionError(self._broken)
         with self._lock:
             key = self._current.pop(doc_id, None)
             if key is None:
@@ -265,6 +320,7 @@ class Collection:
             seq = self._store.next_seq()
             self._store.delete(doc_id, seq=seq)
             self._versions[key].dead = seq
+            self._deleted_at[doc_id] = seq
             return True
 
     def transaction(self) -> Transaction:
@@ -272,29 +328,41 @@ class Collection:
         return Transaction(self)
 
     def _commit_transaction(self, txn: Transaction) -> int:
+        staged = []
+        for op, args in txn._ops:  # noqa: SLF001 - validate everything before the first write
+            if op == "upsert":
+                doc_id, vector, metadata, text = args
+                _check_record(doc_id, metadata)
+                staged.append((op, (doc_id, self._prepare(vector), metadata, text)))
+            else:
+                staged.append((op, args))
         with self._lock:
             for doc_id in txn._touched:  # noqa: SLF001 - same module
                 key = self._current.get(doc_id)
-                if key is not None and self._versions[key].born > txn.start_seq:
+                written = (
+                    self._versions[key].born if key is not None else self._deleted_at.get(doc_id, 0)
+                )
+                if written > txn.start_seq:
                     raise ConflictError(
                         f"document {doc_id!r} was modified concurrently "
-                        f"(born={self._versions[key].born} > snapshot={txn.start_seq})"
+                        f"(written at {written} > snapshot={txn.start_seq})"
                     )
             applied = 0
-            for op, args in txn._ops:  # noqa: SLF001
-                if op == "upsert":
-                    doc_id, vector, metadata, text = args
-                    self._apply_upsert(doc_id, vector, metadata, text)
-                else:
-                    doc_id = args[0]
-                    key = self._current.pop(doc_id, None)
-                    if key is None:
-                        continue
-                    seq = self._store.next_seq()
-                    self._store.delete(doc_id, seq=seq)
-                    self._versions[key].dead = seq
-                applied += 1
-            self._store.checkpoint()
+            with self._atomic():
+                for op, args in staged:
+                    if op == "upsert":
+                        doc_id, vec, metadata, text = args
+                        self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
+                    else:
+                        doc_id = args[0]
+                        key = self._current.pop(doc_id, None)
+                        if key is None:
+                            continue
+                        seq = self._store.next_seq()
+                        self._store.delete(doc_id, seq=seq, txn=True)
+                        self._versions[key].dead = seq
+                        self._deleted_at[doc_id] = seq
+                    applied += 1
             return applied
 
     # ------------------------------------------------------------------
@@ -533,6 +601,7 @@ class Collection:
         """
         with self._lock:
             horizon = self._snapshots.horizon(self.current_seq)
+            self._deleted_at = {d: s for d, s in self._deleted_at.items() if s > horizon}
             dead = [k for k, v in self._versions.items() if v.dead <= horizon]
             for key in dead:
                 with contextlib.suppress(Exception):  # the index may not know the key
@@ -613,7 +682,7 @@ class Database:
 
     # ------------------------------------------------------------------
     def _dir_for(self, name: str) -> Path:
-        return self.path / name
+        return self.path / check_name(name)
 
     def list_collections(self) -> list[str]:
         return sorted(p.name for p in self.path.iterdir() if (p / CONFIG_FILE).exists())
