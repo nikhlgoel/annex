@@ -383,7 +383,7 @@ Limits:
   either.
 - The comparison guards the semantics those kernels must reproduce.
 
-Found on the way: **Node 22.22 crashes (SIGSEGV) running a WASI program** once it has read ~17 MB of files.
+Found on the way: **Node 22.22 crashes (SIGSEGV) running a WASI program** after reading 16-21 MB of files (16 MB ran, 21 MB crashed; the exact threshold was not measured).
 - gdb shows a garbage collection, triggered by external-memory accounting inside `uvwasi_path_open`,
   walking the WebAssembly caller's frame during a V8 fast API call.
 - It is not an out-of-bounds access: it crashes with explicit bounds checks too.
@@ -509,3 +509,62 @@ Still open:
 - An unknown filter field still returns an empty answer silently: it needs schema-aware diagnostics.
 - The HTTP API is unauthenticated by default.
 - Stateless HTTP agents still need compare-and-set on the version they read.
+
+# Round 6: erasure end to end, the remaining checks, and the book (2026-10-27)
+
+## R6-E: erasure (`tests/test_erasure.py`, `erasure/`)
+
+`Collection.erase`/`erase_many` remove every version of a document (current, held for snapshots, and rows
+vacuum retired from the index but kept as graph waypoints) from the vector index (HNSW hard delete that
+re-links the graph around the node; rows wiped), the text and payload indexes, the log and every segment;
+refit PQ codebooks; and report redactions to open snapshots. The store logs a payload-free ERASE frame
+(keyed digests), rewrites affected segments, shreds the files it replaces and the WAL, and scans every file
+for the erased bytes before reporting `purged`. Recovery finishes an interrupted erasure and shreds files
+the manifest no longer lists. `shred_freed` (default on) zero-fills files before WAL rotation and
+compaction free them. An erasure journal (digests only) is replayed when a backup is opened; replicas erase
+through the Raft log, compact it, ship erased digests in snapshots and strip payloads from their history.
+
+Measured on the raw image of a fresh ext4 filesystem (`media_remnants.py`, `media-results.json`), copies
+of the erased vector found after unmounting:
+
+| Method | Files | Disk blocks |
+|---|---|---|
+| delete + vacuum + full compaction, engine before this round | 0 | **3-4** |
+| erase, freed files not zero-filled | 0 | **4** |
+| erase, `shred_freed` on (default) | 0 | **0** |
+| naive file-level backup taken before the erase | 1 (backup) | 1 |
+| that backup opened with the live erasure journal | 0 | **0** |
+
+SIGKILL stress (`kill_stress.py`, `kill-results.jsonl`): 50 kills at random moments (35 during the
+write/erase workload, 15 during recovery from the previous kill), the store reopened after each:
+**0 lost acknowledged writes, 0 resurrected erasures, 0 erased bytes left** over 2,828 writes and 1,060
+erasures. The first version of this test reported lost writes that were really erasures in flight when the
+kill landed; the child now announces intent before erasing.
+
+Limits stated in every receipt: copy-on-write filesystems, SSD flash translation layers and storage
+snapshots keep old blocks that zero-filling cannot reach (encryption with destroyed keys is the planned
+answer); freed process memory; copies outside the engine.
+
+## R6-C: remaining checks (`tests/test_agent_interfaces.py`)
+
+| Item | Result |
+|---|---|
+| Filter diagnostics | Unknown fields (with a suggestion), type mismatches and case-only mismatches are reported with the answer, including inside `$or` and for dotted fields; `strict=True` raises (HTTP 400) |
+| Compare-and-set | Reads return `version`; `upsert`/`delete`/batches take `if_version` (0 = create only); one stale condition rejects a whole batch |
+| Protected mode | Without `ANNEX_API_KEY` only loopback clients are served; keys compared in constant time |
+| **New finding** | The Raft endpoint `/v1/raft/message` had no authentication: anyone reaching a cluster member could post forged Raft envelopes (votes, log entries). Fixed; the transport now sends the key |
+| TLA+ | `docs/framework/tla/EdgeSync.tla` restates the sync model with four configurations. TLC was downloaded but its execution was blocked by the session's permission policy, so it has **not been run** |
+
+All 37 new tests (20 erasure, 17 interfaces) fail on the engine before this round. Full suite: 340 passed.
+
+## R6-B: the book
+
+Ten chapters added (PROVE, proofs, the tuner, determinism, memory semantics, erasure, edge sync, attacks,
+defects, checking), with diagrams and charts drawn from the result files by `scripts/book_charts.py`
+(palette validated for colour-vision deficiency on the paper colour). Building them exposed a reader bug:
+in single-page mode (phones, narrow windows) **every odd page was blank**, because the back face kept its
+180° rotation after the slide animation. `check_book.js` measured overflow but not visibility; it now
+checks that each page is what the reader sees, and that no code block or SVG label is cut off.
+
+Side finding: the Python engine accepts about 130 writes per second (pure-Python HNSW insertion), one more
+reason the hot path moves to the Rust prototype.
