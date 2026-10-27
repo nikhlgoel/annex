@@ -79,3 +79,11 @@ Two causes, both in code before the index is reached:
 4. Equality/`$in` payload index so a selective filter yields candidate keys without scanning every version.
 5. Planner: three-way cost choice (scan, traverse, acorn) calibrated from the measurements above.
 6. Re-run both benchmarks; record before/after; book chapter.
+
+## Outcome
+All six steps shipped (plus a numeric range index, added after measurement showed range filters still
+scanned every version). Results and caveats are in `docs/BENCHMARKS.md`. Index-level `acorn` recall at
+selectivity >= 0.02 is within 0.01 of `traverse`; end-to-end filtered queries are 7-56x faster at recall 1.000.
+Open: re-fit the cost constants at 100k+ vectors; investigate `acorn` stranding on regional filters;
+correlated-filter benchmarks.
+

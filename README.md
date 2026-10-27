@@ -42,11 +42,12 @@ Two things black boxes hide hardest are first-class API here:
 >>> result.plan          # EXPLAIN, for vector search
 {'strategy': 'exact_scan',        # ... not the graph. Here is why:
  'live': 1200,                    # 1,200 live vectors
- 'selectivity': 0.1,              # the filter keeps ~10% of them
- 'estimated_survivors': 120,
- 'scan_cost': 10.0,               # in distance-computation equivalents
- 'graph_cost': 1030.4,            # the graph would reject most nodes it visits
- 'reason': 'selective filter makes a pre-filtered scan cheaper'}
+ 'selectivity': 0.1,              # measured: the filter keeps 10% of them
+ 'payload_candidates': 120,       # the payload index narrowed the scan to 120 keys
+ 'scan_cost': 190.0,              # in distance-computation equivalents
+ 'traverse_cost': 3000.0,         # walking the graph and filtering results
+ 'acorn_cost': 10625.9,           # walking only nodes that pass the filter
+ 'reason': 'collection below small-collection threshold'}
 
 >>> with papers.snapshot() as snap:          # a point in time you can hold
 ...     papers.search(query_vec, k=10, snapshot=snap)   # reproducible retrieval

@@ -9,6 +9,10 @@ do.
 ## [Unreleased]
 
 ### Added
+- Filtered search: `filter_mode="acorn"` on HNSW, a lazily built equality and numeric-range
+  payload index, and selectivity measured from the data instead of a fixed prior. Filtered
+  queries on 20k vectors are 7-56x faster with recall unchanged; see `docs/BENCHMARKS.md`.
+- `benchmarks/baseline_sift.py`, `filtered_search.py` and `filtered_e2e.py`; `logs/bench.jsonl`.
 - Rust kernel (`annex-kernel`, PyO3) providing allocation-free gather and
   bounded top-k selection; optional at runtime, with a NumPy fallback that is
   required to be numerically identical (#12).
@@ -21,6 +25,8 @@ do.
 - Architecture Decision Records under `docs/adr/`.
 
 ### Changed
+- The planner prices exact scan, filtered traversal and acorn separately, accepts a measured
+  selectivity, and reports all three costs in `SearchResult.plan`.
 - Gathers of 48 keys or fewer are routed to the native kernel; larger gathers
   and full scans stay on NumPy, because BLAS wins there. The crossover was
   measured, not assumed — see `docs/BENCHMARKS.md`.

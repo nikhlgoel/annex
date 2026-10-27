@@ -149,3 +149,49 @@ Matched recall (nearest ef setting of each engine):
 dataset; one machine, four cores, one thread used. GloVe is not yet run.
 
 Reproduce: `pip install -e ".[bench]"`, download the HDF5, `make bench-baseline SIFT=path`.
+
+## Stage 1: filtered search
+
+SIFT-128, first 20,000 vectors, k=10, ef=64, 100 queries per case, each case's recall measured
+against exact search over the matching documents. "Before" is commit `4083ef9`, the last commit
+before Stage 1; "after" is the current tree; same script, same machine.
+Raw: [`filtered-e2e-before-n20000.json`](../benchmarks/filtered-e2e-before-n20000.json),
+[`filtered-e2e-n20000.json`](../benchmarks/filtered-e2e-n20000.json), and `logs/bench.jsonl`.
+
+Through `Collection.search` (what a caller sees):
+
+| Filter | Before ms | After ms | Speed-up | Recall | Plan now |
+|---|---|---|---|---|---|
+| none | 1.74 | 1.78 | 1.0x | 0.999 | ann_graph |
+| half = 0 (s=0.5, equality) | 26.11 | 3.32 | 7.9x | 1.000 | ann_graph/traverse |
+| bucket < 50 (s=0.5, range) | 27.65 | 3.67 | 7.5x | 1.000 | ann_graph/traverse |
+| bucket < 10 (s=0.1, range) | 22.92 | 3.07 | 7.5x | 1.000 | exact_scan |
+| bucket < 2 (s=0.02, range) | 19.83 | 0.74 | 26.8x | 1.000 | exact_scan |
+| bucket = 3 (s=0.01, equality) | 19.61 | 0.47 | 41.7x | 1.000 | exact_scan |
+| bucket = 3 and half = 0 (s=0.005) | 28.76 | 0.51 | 56.4x | 1.000 | exact_scan |
+| bucket < 5 or > 97 (s=0.07, $or) | 47.98 | 24.97 | 1.9x | 1.000 | ann_graph/acorn |
+
+What changed, in order of effect:
+1. **The predicate no longer runs on every version.** Before, every filtered exact scan evaluated the
+   Python filter on all 20,000 versions (about 20 ms) whatever the filter. Equality and range filters
+   now narrow candidates through the payload index first.
+2. **Selectivity is measured.** The old prior said 0.1 for filters whose true selectivity was 0.5 and
+   0.01, so the planner chose the exact scan for every case above. It now picks the graph at 0.5.
+3. **`acorn`** helps only where no index can narrow the filter (`$or`, `$not`, near-unique fields):
+   1.9x on the `$or` case. It is a niche tool here, not a headline.
+
+In isolation (`benchmarks/filtered-sift-n20000.json`, ef=64): `acorn` computes 5x fewer distances than
+walking-and-filtering at selectivity 0.1 and 35x fewer at 0.02, with recall 1.000 and 0.991. Below about 0.02
+it strands (recall 0.51 at 0.005, 0.06 at 0.001), which is why the planner withholds it there and the
+collection falls back to the exact scan on a short answer.
+
+### Limits and honest caveats
+- 20k vectors, one dataset, one machine. At this size a pre-masked exact scan beats every graph mode below
+  selectivity 0.5, so the planner's crossover points will move at 1M vectors; the cost constants are
+  fitted here and are public attributes to be re-fitted elsewhere.
+- Wall-clock gains are smaller than the distance savings because the Python filter call, not the distance,
+  dominates a filtered walk.
+- Metadata is uniform random (`bucket`) or parity (`half`), so these filters are uncorrelated with the
+  vectors. The isolated benchmark adds a regional filter, where `acorn` strands earlier (recall 0.60 at 0.02).
+- The unfiltered path is unchanged (1.7 to 1.8 ms).
+
