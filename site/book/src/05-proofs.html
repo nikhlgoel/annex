@@ -1,0 +1,67 @@
+<!-- chapter: 5 | Proving the nearest neighbours -->
+<section class="page opener">
+<h1>Proving the nearest neighbours</h1>
+<p class="lead">How to be certain no stored vector is closer than the ten returned, while reading only a few bits of most of them.</p>
+</section>
+
+<section class="page" data-title="Lower bounds, by example">
+<h2>Lower bounds, by example</h2>
+<p>Cut each dimension into a few ranges; every vector then lives in a small box (a <b>cell</b>), and a cell number costs a few bits instead of a full float.</p>
+<svg viewBox="0 0 400 236" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g stroke="#d9d2bf" fill="#fff"><rect x="20" y="10" width="216" height="216"/></g>
+<g fill="#ece6d6"><rect x="20" y="10" width="54" height="54"/><rect x="182" y="172" width="54" height="54"/><rect x="182" y="10" width="54" height="54"/><rect x="20" y="172" width="54" height="54"/></g>
+<g stroke="#d9d2bf"><path d="M74 10V226M128 10V226M182 10V226M20 64H236M20 118H236M20 172H236"/></g>
+<circle cx="110" cy="100" r="62" fill="#00938a" fill-opacity=".08" stroke="#00938a" stroke-width="1.4"/>
+<rect x="182" y="64" width="54" height="54" fill="#c85f1a" fill-opacity=".14" stroke="#c85f1a" stroke-width="1.4"/>
+<circle cx="214" cy="84" r="4" fill="#c85f1a"/><text x="220" y="80" fill="#1c2422">x</text>
+<g stroke-width="1.6" fill="none"><path d="M110 100 L182 100" stroke="#9c540a" stroke-dasharray="4 3"/><path d="M110 100 L214 84" stroke="#1c2422"/></g>
+<path d="M105 105 l5 -10 l5 10 l-10 -6 h10z" fill="#1c2422"/><text x="94" y="120" fill="#1c2422" font-weight="600">q</text>
+<g fill="#1c2422"><text x="250" y="28" font-weight="600">How one vector is skipped</text>
+<text x="250" y="48">dashed: distance from q to</text><text x="250" y="61">the box, a lower bound</text>
+<text x="250" y="81">solid: the true distance to x</text><text x="250" y="94">(needs x's full vector)</text>
+<text x="250" y="114" fill="#00938a">circle: distance of the 10th</text><text x="250" y="127" fill="#00938a">best found so far (τ)</text>
+<text x="250" y="147">If the bound is already</text><text x="250" y="160">larger than τ, x cannot be</text><text x="250" y="173">in the top 10. Skip it.</text>
+<text x="250" y="197" fill="#5d6b67">shaded cells: every vector</text><text x="250" y="210" fill="#5d6b67">inside is skipped unread</text></g>
+</svg>
+<p>The answer is exact because a vector is only ever skipped when its bound proves it cannot qualify. The bound must be a true lower bound; two pages on, rounding breaks that.</p>
+</section>
+
+<section class="page" data-title="Bits a few at a time">
+<h2>Bits a few at a time</h2>
+<p>The prototype stores each vector's cells at several resolutions and refines only the vectors whose bound still overlaps τ. Measured on SIFT, 300,000 vectors, schedule 3,4,5,7 bits per dimension:</p>
+<svg viewBox="0 0 400 194" font-family="IBM Plex Sans, sans-serif" font-size="10">
+<g fill="#00938a"><rect x="10" y="20" width="380" height="26" rx="4"/></g>
+<rect x="160" y="62" width="80" height="22" rx="4" fill="#00938a"/>
+<rect x="185" y="100" width="30" height="22" rx="4" fill="#00938a"/>
+<rect x="193" y="138" width="14" height="22" rx="4" fill="#c85f1a"/>
+<g fill="#fff" font-weight="600"><text x="200" y="37" text-anchor="middle">300,000 vectors: level 1 (3 bits/dim), one SIMD pass</text></g>
+<g fill="#1c2422"><text x="250" y="72">357 still overlap τ</text><text x="250" y="84">→ level 2</text>
+<text x="225" y="115">74 → level 3</text>
+<text x="215" y="153">31 → exact distance (float64)</text></g>
+<g fill="#5d6b67" font-size="9"><text x="10" y="176">Plus 640 exact distances up front to tighten τ. Total: 2.5 ms and 17 MB read,</text><text x="10" y="188">against 12.2 ms and 154 MB for a full scan.</text></g>
+</svg>
+<p>The first pass looks up 16-entry tables of precomputed bounds with AVX-512 shuffle instructions: 32 vectors per instruction, sums saturating at 65,535 so an overflow can only <i>lower</i> a bound, never raise it.</p>
+<div class="note">Rotating the data first (PCA) and giving more bits to high-variance directions tightens the bounds 8-10 times on SIFT and text embeddings; on GloVe it gains nothing. That is why the schedule is chosen per collection (chapter 6).</div>
+</section>
+
+<section class="page" data-title="When rounding lies">
+<h2>When rounding lies</h2>
+<p>Bounds are computed in floating point. If rounding makes a bound a hair <i>too large</i>, a vector that belongs in the top 10 can be skipped, and the "proof" is false.</p>
+<p>The first version guessed a safety margin (widen every cell by 10<sup>-9</sup>). An attack built to break it (data of rank 1-3 at scale 10<sup>6</sup>, every vector duplicated, queries equal to stored vectors) produced:</p>
+<table>
+<tr><th>Attack</th><th>Guessed margin</th><th>Derived margin</th></tr>
+<tr><td>rank-1, d = 256</td><td>10 invalid bounds</td><td>0</td></tr>
+<tr><td>rank-3, d = 1024</td><td><b>610-1,190 invalid bounds</b></td><td>0</td></tr>
+<tr><td>SIFT 1M (normal data): work</td><td>4,247 survivors</td><td>4,247 (no cost)</td></tr>
+</table>
+<p>The derived margin follows the standard error bound for a d-term dot product: each rotated coordinate is within g·|x − μ|·max|R<sub>j</sub>| of exact, with g = (d+1)u / (1 − (d+1)u) and u = 2<sup>-53</sup>. It grows with the vector's size, which the guess ignored.</p>
+<div class="note warn">The answers were still correct under the guessed margin, only because ties and redundant exact checks hid the bad bounds. A test of answers alone would have passed a broken proof.</div>
+</section>
+
+<section class="page" data-title="A proof is not always faster">
+<h2>A proof is not always faster</h2>
+<p>Computing every distance (a <b>plain scan</b>) is also a proof: nothing is skipped. It wins on small collections because it has no setup cost.</p>
+<!-- include: charts/crossover.svg -->
+<p>On SIFT the crossover sits near 100,000 vectors; at 1 million the progressive proof is 7.3 times faster. For 1536-d OpenAI embeddings it lies between 30,000 and 100,000. For bge-384 it depends on the bit schedule: above 200,000 with a poor one, between 30,000 and 100,000 with a good one. Many agent memories are smaller than that, so the plain scan is a common case, and rule R11 says: <b>the cheapest proof wins</b>.</p>
+<p class="kicker">Source: proofscan/crossover-results.json</p>
+</section>

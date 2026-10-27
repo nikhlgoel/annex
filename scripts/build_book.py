@@ -17,10 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent / "site" / "book"
 SRC = ROOT / "src"
 TITLE = "ANNEX"
 SUBTITLE = "The Book"
-TOC_PER_PAGE = 24
+TOC_PER_PAGE = 21
 PAGE_RE = re.compile(r'<section class="page(?P<attrs>[^>]*)>(?P<body>.*?)</section>', re.S)
 TITLE_RE = re.compile(r'data-title="([^"]*)"')
 CHAPTER_RE = re.compile(r"<!--\s*chapter:\s*(\d+)\s*\|\s*(.+?)\s*-->")
+INCLUDE_RE = re.compile(r"<!--\s*include:\s*(\S+)\s*-->")  # charts drawn by scripts/book_charts.py
 
 MARK = (
     '<svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round">'
@@ -48,6 +49,7 @@ def load_chapters() -> list[dict]:
     chapters = []
     for path in sorted(SRC.glob("*.html")):
         text = path.read_text(encoding="utf-8")
+        text = INCLUDE_RE.sub(lambda im: (SRC / im.group(1)).read_text(encoding="utf-8"), text)
         m = CHAPTER_RE.search(text)
         if not m:
             sys.exit(f"{path.name}: missing '<!-- chapter: N | Title -->' header")
@@ -125,8 +127,8 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
             "every claim about behaviour is backed by a test.</p>"
             "<p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the "
             "Contents. Links like <code>#p12</code> open a given page.</p>"
-            '<p class="note">Chapters are added as the features they describe are built, so the book never '
-            "describes code that does not exist.</p>"
+            '<p class="note">Chapters are added as the work they describe is done. Where a page describes a '
+            "design that is not built yet, it says so on that page.</p>"
         )
     elif cls == "contents":
         idx = i - toc_start

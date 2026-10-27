@@ -74,7 +74,8 @@ cd pythonPJ</pre></div></div>
 <div class="step"><input type="checkbox" data-k="demo"><div>Hybrid retrieval, end to end<pre>make demo</pre><p class="expect"><b>Look for:</b> the printed query plan. It names the strategy chosen and why. That is the planner explaining itself.</p></div></div>
 <div class="step"><input type="checkbox" data-k="bench"><div>The recall/latency benchmark (20,000 vectors, 128 dimensions)<pre>make bench</pre><p class="expect"><b>Look for:</b> recall rising and queries/second falling as <code>ef</code> grows. That is the central trade-off of the whole field.</p></div></div>
 <div class="step"><input type="checkbox" data-k="cluster"><div>A simulated 5-node Raft cluster being partitioned and healed<pre>make cluster</pre></div></div>
-<div class="step"><input type="checkbox" data-k="serve"><div>The HTTP API<pre>make serve</pre><p class="expect"><b>Then open</b> <code>http://localhost:8080/docs</code> and try a search from the browser.</p></div></div>
+<div class="step"><input type="checkbox" data-k="serve"><div>The HTTP API<pre>make serve</pre><p class="expect"><b>Then open</b> <code>http://localhost:8080/docs</code> and try a search from the browser. Without <code>ANNEX_API_KEY</code> the server answers only this machine (other clients get 403); set <code>ANNEX_API_KEY=some-secret</code> and send <code>Authorization: Bearer some-secret</code> to serve others.</p></div></div>
+<div class="step"><input type="checkbox" data-k="erase"><div>Erase a document and read the receipt<pre>annex erase COLLECTION DOC_ID --data .annex-data</pre><p class="expect"><b>Look for:</b> <code>"stage": "purged"</code> and <code>"verified": true</code>, which mean every file was rewritten and scanned, and the <code>residual</code> list of what no engine can reach.</p></div></div>
 <div class="step"><input type="checkbox" data-k="site"><div>The website with the in-browser demo<pre>make site</pre><p class="expect"><b>Then open</b> <code>http://localhost:8000</code>, and the book at <code>http://localhost:8000/book/</code>.</p></div></div>
 </section>
 
@@ -101,9 +102,11 @@ cd pythonPJ</pre></div></div>
 <tr><td>9</td><td><code>src/annex/mvcc.py</code></td><td>How can readers and writers never block each other?</td></tr>
 <tr><td>10</td><td><code>src/annex/cluster/raft.py</code></td><td>How does a cluster agree on one leader?</td></tr>
 <tr><td>11</td><td><code>kernel/src/core.rs</code></td><td>What moved to Rust, and why only that?</td></tr>
+<tr><td>12</td><td><code>src/annex/query/diagnostics.py</code></td><td>How does a filter explain an empty answer?</td></tr>
+<tr><td>13</td><td><code>src/annex/storage/lsm.py</code> (<code>erase</code>), <code>shred.py</code></td><td>Where do a document's bytes hide, and how is each copy removed and checked?</td></tr>
 </table>
 <div class="step"><input type="checkbox" data-k="read"><div>I read items 1 to 5 and can explain each aloud in two sentences</div></div>
-<div class="step"><input type="checkbox" data-k="read2"><div>I read items 6 to 11 and can explain each aloud in two sentences</div></div>
+<div class="step"><input type="checkbox" data-k="read2"><div>I read items 6 to 13 and can explain each aloud in two sentences</div></div>
 </section>
 
 <section>

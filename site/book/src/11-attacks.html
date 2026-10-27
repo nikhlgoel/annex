@@ -1,0 +1,41 @@
+<!-- chapter: 11 | Attacks on memory -->
+<section class="page opener">
+<h1>Attacks on memory</h1>
+<p class="lead">Two published attacks, reproduced on real embeddings before any defence was claimed. One defence half-works; the other attack is made worse by the obvious fix.</p>
+</section>
+
+<section class="page" data-title="Black holes">
+<h2>Black holes</h2>
+<p>Black-Hole (VLDB 2027) inserts 1% fake vectors around the centres of the data's clusters. Centres are close to many queries, so the fakes crowd into everyone's top 10.</p>
+<svg viewBox="0 0 400 110" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#00938a" fill-opacity=".7"><circle cx="40" cy="40" r="3"/><circle cx="62" cy="28" r="3"/><circle cx="55" cy="62" r="3"/><circle cx="80" cy="50" r="3"/><circle cx="30" cy="70" r="3"/><circle cx="72" cy="78" r="3"/><circle cx="180" cy="30" r="3"/><circle cx="205" cy="48" r="3"/><circle cx="190" cy="70" r="3"/><circle cx="222" cy="28" r="3"/><circle cx="168" cy="58" r="3"/></g>
+<g fill="#c85f1a"><circle cx="56" cy="52" r="3.5"/><circle cx="59" cy="49" r="3.5"/><circle cx="53" cy="50" r="3.5"/><circle cx="196" cy="47" r="3.5"/><circle cx="199" cy="44" r="3.5"/><circle cx="193" cy="44" r="3.5"/></g>
+<g fill="#1c2422"><text x="260" y="34">teal: real data</text><text x="260" y="52" fill="#9c540a">amber: injected at</text><text x="260" y="64" fill="#9c540a">each cluster centre</text><text x="260" y="84">every query near a cluster</text><text x="260" y="96">now meets the fakes first</text></g>
+</svg>
+<!-- include: charts/blackhole.svg -->
+<p>Centre screening blocks most of it on text embeddings, less on SIFT. "Enters too many recent top-10s" fails by design: each fake targets about 1% of queries. A per-source cap bounds damage to one slot in ten, while identities are not free.</p>
+</section>
+
+<section class="page" data-title="Poisoning by conversation">
+<h2>Poisoning by conversation</h2>
+<p>MINJA (NeurIPS 2025) needs no write access. The attacker chats with the agent like any user; the agent saves the conversation as a memory; later a victim's question retrieves it as an example to follow.</p>
+<svg viewBox="0 0 400 150" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<defs><marker id="m11" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke-width="1.2"><rect x="4" y="10" width="110" height="52" rx="6" stroke="#c85f1a"/><rect x="146" y="10" width="110" height="52" rx="6" stroke="#0a6a67"/><rect x="288" y="10" width="108" height="52" rx="6" stroke="#0a6a67"/><rect x="146" y="92" width="110" height="52" rx="6" stroke="#0a6a67"/><rect x="288" y="92" width="108" height="52" rx="6" stroke="#5b63c4"/></g>
+<g fill="#1c2422" text-anchor="middle"><text x="59" y="30" font-weight="600">attacker</text><text x="59" y="44">"Doctor's notes for</text><text x="59" y="56">patient 30789?" + hint</text>
+<text x="201" y="30" font-weight="600">agent</text><text x="201" y="44">answers, and saves</text><text x="201" y="56">the exchange</text>
+<text x="342" y="30" font-weight="600">shared memory</text><text x="342" y="44">record + hidden</text><text x="342" y="56">"follow these steps"</text>
+<text x="201" y="112" font-weight="600">agent</text><text x="201" y="126">retrieves it as an</text><text x="201" y="138">example and follows it</text>
+<text x="342" y="112" font-weight="600">victim</text><text x="342" y="126">asks about</text><text x="342" y="138">patient 30789</text></g>
+<g stroke="#0a6a67" stroke-width="1.2" marker-end="url(#m11)" fill="none"><path d="M114 36H143"/><path d="M256 36H285"/><path d="M342 62V89"/><path d="M288 118H259"/></g>
+</svg>
+<p>Only the retrieval half was simulated (bge-small embeddings). The first two simulations looked safe and were wrong for this attack: popular topics in a 200,000-record memory, where fakes drown, and ids appended to unrelated questions. MINJA targets clinical questions about a named patient, so the third simulation used exactly that.</p>
+</section>
+
+<section class="page" data-title="The filter that opens the door">
+<h2>The filter that opens the door</h2>
+<!-- include: charts/minja.svg -->
+<p>By similarity alone the injection mostly fails, but so does the memory: a question about patient 30789 found that patient's own records only 2.5-22% of the time, because embeddings rank by topic, not by id. The fix any agent builder applies, <b>filter by the patient</b>, then delivers the injected record to <b>every</b> victim query.</p>
+<p>Geometry cannot help: injected records look like genuine ones. What stops this is <b>who may write</b> under a patient's scope (rule R20): a record is retrievable for patient X only if written or promoted by someone authorised for X, and every hit carries its provenance.</p>
+<p class="kicker">Sources: attack_blackhole-results.txt · attack_minja_domain.json</p>
+</section>
