@@ -2,7 +2,8 @@
 
 Every answer is printed as (id, IEEE-754 bits of its exact distance), plus the run's work counters.
 Rules checked:
-  same representation, any machine (x86 AVX-512, x86 scalar, aarch64, wasm32), any thread count:
+  same representation, any machine and first-pass kernel (x86 AVX-512, AVX2, scalar; aarch64 NEON,
+  scalar; wasm32), any thread count:
       identical answers AND identical work counters (the proof itself is reproducible)
   any representation (schedule) and the plain scan: identical answers (R1, representation independence)
 
@@ -110,14 +111,14 @@ def build():
 
 
 def run(variant, bins, ddir: Path, root: Path, out: Path):
-    arch, mode, threads, scalar = variant
+    arch, mode, threads, kernel = variant
     env = dict(os.environ, PS_HEX="1")
-    env.pop("PS_SCALAR", None)
-    env.pop("PS_MODE", None)
+    for k in ("PS_SCALAR", "PS_MODE", "PS_KERNEL"):
+        env.pop(k, None)
     if mode == "plain":
         env["PS_MODE"] = "plain"
-    if scalar:
-        env["PS_SCALAR"] = "1"
+    if kernel:
+        env["PS_KERNEL"] = kernel
     if arch == "x86":
         cmd = [str(bins["x86"]), str(ddir), "all", str(out), str(threads)]
     elif arch == "arm":
@@ -158,15 +159,18 @@ def main(S: Path) -> int:
     root.mkdir(exist_ok=True)
     (root / "wasi_runner.mjs").write_text(WASI_RUNNER)
     bins = build()
-    variants = [
-        ("x86", "prog", 4, False),
-        ("x86", "prog", 1, False),
-        ("x86", "prog", 1, True),
-        ("arm", "prog", 1, False),
-        ("wasm", "prog", 1, False),
-        ("x86", "plain", 4, False),
-        ("arm", "plain", 1, False),
-        ("wasm", "plain", 1, False),
+    variants = [  # (machine, strategy, threads, first-pass kernel; None = the machine's best)
+        ("x86", "prog", 4, "avx512"),
+        ("x86", "prog", 1, "avx512"),
+        ("x86", "prog", 4, "avx2"),
+        ("x86", "prog", 1, "avx2"),
+        ("x86", "prog", 1, "scalar"),
+        ("arm", "prog", 1, "neon"),
+        ("arm", "prog", 1, "scalar"),
+        ("wasm", "prog", 1, None),
+        ("x86", "plain", 4, None),
+        ("arm", "plain", 1, None),
+        ("wasm", "plain", 1, None),
     ]
     report = {}
     for name, args in DATASETS:
@@ -188,7 +192,7 @@ def main(S: Path) -> int:
                     bins,
                     ddir,
                     root,
-                    ddir / f"res_{v[0]}_{v[1]}_t{v[2]}{'_scalar' if v[3] else ''}.txt",
+                    ddir / f"res_{v[0]}_{v[1]}_t{v[2]}_{v[3] or 'default'}.txt",
                 )
                 answers[(sch, v)] = lines
                 if lines is None:

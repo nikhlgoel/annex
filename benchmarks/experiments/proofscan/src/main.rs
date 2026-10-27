@@ -155,12 +155,130 @@ fn pass_blocks_scalar(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b
     scanned
 }
 
-fn pass_dispatch(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
-    #[cfg(target_arch = "x86_64")]
-    if std::env::var("PS_SCALAR").is_err() && is_x86_feature_detected!("avx512bw") {
-        return unsafe { pass_blocks(d, tabs16, mask, b0, b1, thr, out) };
+/// Splits each 16-entry u16 table into its low and high bytes, for 16-way byte shuffles.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn byte_tables(tabs16: &[[u16; 32]]) -> Vec<([u8; 16], [u8; 16])> {
+    tabs16.iter().map(|t| {
+        let (mut lo, mut hi) = ([0u8; 16], [0u8; 16]);
+        for k in 0..16 { lo[k] = t[k] as u8; hi[k] = (t[k] >> 8) as u8; }
+        (lo, hi)
+    }).collect()
+}
+
+/// Emits the eligible lanes of one block whose summed bound is within the threshold.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline] fn emit(tmp: &[u16; 32], word: u32, b: usize, thr: u16, out: &mut Vec<(u16, u32)>) {
+    let mut w = word;
+    while w != 0 {
+        let t = w.trailing_zeros() as usize;
+        w &= w - 1;
+        if tmp[t] <= thr { out.push((tmp[t], (b * 32 + t) as u32)); }
     }
-    pass_blocks_scalar(d, tabs16, mask, b0, b1, thr, out)
+}
+
+/// AVX2 first pass (no 16-bit permute): two `vpshufb` lookups fetch the low and high bytes of each
+/// 16-bit entry; the same saturating adds in the same group order as every other kernel.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pass_blocks_avx2(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    let tabs: Vec<(__m128i, __m128i)> = byte_tables(tabs16).iter()
+        .map(|(lo, hi)| (_mm_loadu_si128(lo.as_ptr() as *const _), _mm_loadu_si128(hi.as_ptr() as *const _)))
+        .collect();
+    let m4 = _mm_set1_epi8(0x0f);
+    let g = d.g;
+    let mut scanned = 0;
+    let widen = |l: __m128i, h: __m128i| _mm256_or_si256(_mm256_cvtepu8_epi16(l), _mm256_slli_epi16(_mm256_cvtepu8_epi16(h), 8));
+    for b in b0..b1 {
+        let word = (mask[b / 2] >> ((b % 2) * 32)) as u32;
+        if word == 0 { continue; }
+        scanned += 1;
+        let base = d.pass1.as_ptr().add(b * g * 16);
+        let (mut acc0, mut acc1) = (_mm256_setzero_si256(), _mm256_setzero_si256());
+        for gi in 0..g {
+            let c = _mm_loadu_si128(base.add(gi * 16) as *const __m128i);
+            let (tl, th) = *tabs.get_unchecked(gi);
+            let lo = _mm_and_si128(c, m4);
+            let hi = _mm_and_si128(_mm_srli_epi16(c, 4), m4);
+            acc0 = _mm256_adds_epu16(acc0, widen(_mm_shuffle_epi8(tl, lo), _mm_shuffle_epi8(th, lo)));
+            acc1 = _mm256_adds_epu16(acc1, widen(_mm_shuffle_epi8(tl, hi), _mm_shuffle_epi8(th, hi)));
+        }
+        let mut tmp = [0u16; 32];
+        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut _, acc0);
+        _mm256_storeu_si256(tmp.as_mut_ptr().add(16) as *mut _, acc1);
+        emit(&tmp, word, b, thr, out);
+    }
+    scanned
+}
+
+/// NEON first pass (aarch64): `tbl` lookups of the low and high bytes, zipped into u16 lanes, with
+/// saturating adds in the same group order as every other kernel.
+#[cfg(target_arch = "aarch64")]
+unsafe fn pass_blocks_neon(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    use std::arch::aarch64::*;
+    let tabs: Vec<(uint8x16_t, uint8x16_t)> = byte_tables(tabs16).iter()
+        .map(|(lo, hi)| (vld1q_u8(lo.as_ptr()), vld1q_u8(hi.as_ptr())))
+        .collect();
+    let m4 = vdupq_n_u8(0x0f);
+    let g = d.g;
+    let mut scanned = 0;
+    for b in b0..b1 {
+        let word = (mask[b / 2] >> ((b % 2) * 32)) as u32;
+        if word == 0 { continue; }
+        scanned += 1;
+        let base = d.pass1.as_ptr().add(b * g * 16);
+        let mut acc = [vdupq_n_u16(0); 4]; // lanes 0-7, 8-15, 16-23, 24-31
+        for gi in 0..g {
+            let c = vld1q_u8(base.add(gi * 16));
+            let (tl, th) = *tabs.get_unchecked(gi);
+            for (half, idx) in [vandq_u8(c, m4), vshrq_n_u8::<4>(c)].into_iter().enumerate() {
+                let (l, h) = (vqtbl1q_u8(tl, idx), vqtbl1q_u8(th, idx));
+                acc[2 * half] = vqaddq_u16(acc[2 * half], vreinterpretq_u16_u8(vzip1q_u8(l, h)));
+                acc[2 * half + 1] = vqaddq_u16(acc[2 * half + 1], vreinterpretq_u16_u8(vzip2q_u8(l, h)));
+            }
+        }
+        let mut tmp = [0u16; 32];
+        for (k, a) in acc.iter().enumerate() { vst1q_u16(tmp.as_mut_ptr().add(8 * k), *a); }
+        emit(&tmp, word, b, thr, out);
+    }
+    scanned
+}
+
+/// The first-pass kernel for this machine, or the one forced by PS_KERNEL (scalar, avx2, avx512,
+/// neon) for testing. PS_SCALAR is kept as a synonym for PS_KERNEL=scalar.
+fn kernel_name() -> &'static str {
+    let forced = std::env::var("PS_KERNEL").ok().or_else(|| std::env::var("PS_SCALAR").ok().map(|_| "scalar".into()));
+    match forced.as_deref() {
+        Some("scalar") => return "scalar",
+        #[cfg(target_arch = "x86_64")]
+        Some("avx2") if is_x86_feature_detected!("avx2") => return "avx2",
+        #[cfg(target_arch = "x86_64")]
+        Some("avx512") if is_x86_feature_detected!("avx512bw") => return "avx512",
+        #[cfg(target_arch = "aarch64")]
+        Some("neon") => return "neon",
+        Some(other) => panic!("PS_KERNEL={other} is not available on this machine"),
+        None => {}
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx512bw") { return "avx512"; }
+        if is_x86_feature_detected!("avx2") { return "avx2"; }
+    }
+    #[cfg(target_arch = "aarch64")]
+    { return "neon"; }
+    #[allow(unreachable_code)]
+    "scalar"
+}
+
+fn pass_dispatch(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
+    match kernel_name() {
+        #[cfg(target_arch = "x86_64")]
+        "avx512" => unsafe { pass_blocks(d, tabs16, mask, b0, b1, thr, out) },
+        #[cfg(target_arch = "x86_64")]
+        "avx2" => unsafe { pass_blocks_avx2(d, tabs16, mask, b0, b1, thr, out) },
+        #[cfg(target_arch = "aarch64")]
+        "neon" => unsafe { pass_blocks_neon(d, tabs16, mask, b0, b1, thr, out) },
+        _ => pass_blocks_scalar(d, tabs16, mask, b0, b1, thr, out),
+    }
 }
 
 /// Tables of lower bounds in units of `scale`, rounded down and capped: both only lower the bound.
@@ -395,8 +513,8 @@ fn main() {
     let mut bytes = sum_blocks as f64 / nqf * (d.g * 16) as f64;
     for l in 1..d.levels { bytes += sum_ref[l] as f64 / nqf * (lb[l] - lb[l - 1]) as f64 / 8.0; }
     bytes += sum_exact as f64 / nqf * (4 * d.d) as f64;
-    println!("{{\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
-        d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
+    println!("{{\"kernel\":\"{}\",\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
+        kernel_name(), d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
         stage[3] / nqf / 1e3, stage[0] / nqf / 1e3, stage[1] / nqf / 1e3, stage[2] / nqf / 1e3,
         sum_surv as f64 / nqf, sum_ref.iter().map(|&x| x as f64 / nqf).collect::<Vec<_>>(), sum_exact as f64 / nqf, bytes, d.n * d.d * 4);
 }
