@@ -41,6 +41,7 @@ from .kernel import select as kernel_select
 from .mvcc import INF, Snapshot, SnapshotRegistry, Version
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
+from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .storage import LSMStore
 from .text import BM25Index, Tokenizer
@@ -130,6 +131,7 @@ class Collection:
         self._bm25 = BM25Index(Tokenizer()) if config.enable_text_index else None
 
         self._versions: dict[int, Version] = {}
+        self._payload = PayloadIndex()
         self._current: dict[DocId, int] = {}
         self._next_key = 0
         self._rebuild_from_store()
@@ -177,6 +179,7 @@ class Collection:
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text)
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
+            self._payload.add(key, rec.metadata)
             self._current[rec.id] = key
 
     def _prepare(self, vector) -> np.ndarray:
@@ -215,6 +218,7 @@ class Collection:
         if self._bm25 is not None and text:
             self._bm25.add(key, text)
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
+        self._payload.add(key, metadata)
         self._current[doc_id] = key
         return seq
 
@@ -315,8 +319,27 @@ class Collection:
 
         return allow
 
-    def _live_keys(self, snap: Seq, allow) -> np.ndarray:
-        return np.fromiter((k for k in self._versions if allow(k)), dtype=np.int64)
+    def _candidates(self, filt: Filter) -> set[int] | None:
+        """Keys that may satisfy ``filt``, narrowed by the payload index.
+
+        ``None`` means no equality clause was usable, so every version is a
+        candidate.  The result is a superset of the matches; ``allow`` still decides.
+        """
+        best: set[int] | None = None
+        for field, values in filt.equalities.items():
+            if not self._payload.ensure(field, self._versions):
+                continue
+            found = self._payload.lookup(field, values)
+            if found is None:
+                continue
+            best = found if best is None else best & found
+            if not best:
+                break
+        return best
+
+    def _live_keys(self, snap: Seq, allow, candidates: set[int] | None = None) -> np.ndarray:
+        source = self._versions if candidates is None else sorted(candidates)
+        return np.fromiter((k for k in source if allow(k)), dtype=np.int64)
 
     def _exact_search(self, query: np.ndarray, k: int, keys: np.ndarray) -> list[tuple[int, float]]:
         if keys.size == 0:
@@ -380,7 +403,7 @@ class Collection:
                     plan.strategy is Strategy.HYBRID
                     and plan.explain.get("vector_stage") == "exact_scan"
                 ):
-                    keys = self._live_keys(snap, allow)
+                    keys = self._live_keys(snap, allow, self._candidates(filt))
                     scanned = int(keys.size)
                     dense = self._exact_search(q, plan.fetch_k, keys)
                 else:
@@ -442,6 +465,7 @@ class Collection:
                     self._index.remove(key)
                 if self._bm25 is not None:
                     self._bm25.remove(key)
+                self._payload.remove(key, self._versions[key].metadata)
                 del self._versions[key]
             return len(dead)
 
@@ -468,6 +492,7 @@ class Collection:
                 if bm25 is not None and ver.text:
                     bm25.add(new_key, ver.text)
             self._index = new_index
+            self._payload.clear()  # keys were renumbered; rebuilt lazily on next use
             self._versions = versions
             self._bm25 = bm25
             self._current = {v.doc_id: k for k, v in versions.items()}

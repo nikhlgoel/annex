@@ -329,3 +329,87 @@ def test_create_collection_is_idempotent(db):
 def test_getitem_opens_collection(db):
     db.create_collection("c", dim=4)
     assert db["c"].name == "c"
+
+
+# -- payload index -----------------------------------------------------------
+
+
+def _filtered_docs(coll, vectors, flt, **kw):
+    res = coll.search(vectors[0], k=500, filter=flt, **kw)
+    return sorted(h.id for h in res.hits)
+
+
+@pytest.fixture
+def tagged(db, vectors):
+    coll = db.create_collection("tagged", dim=32)
+    for i, v in enumerate(vectors[:300]):
+        coll.upsert(f"d{i}", v, {"team": f"t{i % 5}", "n": i, "even": i % 2 == 0})
+    return coll
+
+
+def _truth(n, pred):
+    return sorted(f"d{i}" for i in range(n) if pred(i))
+
+
+def test_equality_filter_matches_unindexed_scan(tagged, vectors):
+    got = _filtered_docs(tagged, vectors, {"team": "t3"})
+    assert got == _truth(300, lambda i: i % 5 == 3)
+    assert "team" in tagged._payload.indexed_fields
+
+
+def test_in_and_conjunction_use_the_index_correctly(tagged, vectors):
+    got = _filtered_docs(tagged, vectors, {"team": {"$in": ["t1", "t2"]}, "n": {"$lt": 100}})
+    assert got == _truth(300, lambda i: i % 5 in (1, 2) and i < 100)
+
+
+def test_or_and_not_are_never_narrowed(tagged, vectors):
+    got = _filtered_docs(tagged, vectors, {"$or": [{"team": "t0"}, {"even": True}]})
+    assert got == _truth(300, lambda i: i % 5 == 0 or i % 2 == 0)
+    got = _filtered_docs(tagged, vectors, {"$not": {"team": "t0"}})
+    assert got == _truth(300, lambda i: i % 5 != 0)
+
+
+def test_index_follows_updates_and_deletes(tagged, vectors):
+    _filtered_docs(tagged, vectors, {"team": "t0"})  # builds the index
+    tagged.upsert("d0", vectors[0], {"team": "moved"})
+    tagged.delete("d5")
+    got = _filtered_docs(tagged, vectors, {"team": "t0"})
+    assert got == _truth(300, lambda i: i % 5 == 0 and i not in (0, 5))
+    assert _filtered_docs(tagged, vectors, {"team": "moved"}) == ["d0"]
+
+
+def test_index_survives_vacuum_and_rebuild(tagged, vectors):
+    _filtered_docs(tagged, vectors, {"team": "t1"})
+    tagged.upsert("d1", vectors[1], {"team": "t9"})
+    tagged.vacuum()
+    assert _filtered_docs(tagged, vectors, {"team": "t1"}) == _truth(
+        300, lambda i: i % 5 == 1 and i != 1
+    )
+    tagged.rebuild_index()
+    assert _filtered_docs(tagged, vectors, {"team": "t9"}) == ["d1"]
+    assert _filtered_docs(tagged, vectors, {"team": "t2"}) == _truth(300, lambda i: i % 5 == 2)
+
+
+def test_old_snapshot_still_sees_old_metadata(tagged, vectors):
+    snap = tagged.snapshot()
+    tagged.upsert("d0", vectors[0], {"team": "moved"})
+    old = tagged.search(vectors[0], k=500, filter={"team": "t0"}, snapshot=snap)
+    assert "d0" in {h.id for h in old.hits}
+    snap.close()
+
+
+def test_high_cardinality_field_is_refused_but_still_correct(db, vectors):
+    coll = db.create_collection("uniq", dim=32)
+    coll.planner.small_collection_threshold = 0
+    for i, v in enumerate(vectors[:300]):
+        coll.upsert(f"u{i}", v, {"uid": f"x{i}"})
+    from annex.query.payload import PayloadIndex
+
+    PayloadIndex.min_distinct_allowed = 10
+    try:
+        coll._payload = PayloadIndex()
+        got = [h.id for h in coll.search(vectors[7], k=5, filter={"uid": "x7"}).hits]
+    finally:
+        PayloadIndex.min_distinct_allowed = 1_000
+    assert got == ["u7"]
+    assert "uid" not in coll._payload.indexed_fields
