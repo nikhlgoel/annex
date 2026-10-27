@@ -226,3 +226,84 @@ SIFT 1M, 32 MB per query for ours against 132 MB for an int8 first pass.
 injections with 0.01% false positives on clean data. **Inconclusive**: the naive injection reached the
 top-10 of only 0-1.8% of queries (bge-small, OpenAI, SIFT), far below the paper's 94.4%, so the real
 attack was not reproduced and the defence is untested against it.
+
+---
+
+# Round 4: attacking the framework, not just the code (2026-10-27)
+
+## N1: floating-point soundness was guessed, not derived (`fuzz/numeric_attack.py`)
+
+The v3 guard widened each cell by a fixed 1e-9 x (|edge| + 1) and shrank bounds by 1e-7. A derivation
+shows the rotation's rounding error per coordinate is up to g x |x - mu| x max_j |R[:, j]|, with
+g = (d+1)u / (1 - (d+1)u), u = 2^-53: it scales with the vector's size, not the edge's. Attack: rank-1/3
+data at scale 1e6 (so low-variance rotated directions come from cancelling huge terms), every vector
+duplicated 10x (cell edges land on data values), and queries that ARE stored vectors (distance 0, so no
+relative factor helps).
+
+| Attack | v3 guess | Derived guard |
+|---|---|---|
+| cancel rank-1, d=256 | 10 invalid bounds | 0 |
+| cancel rank-3, d=1024 | 610-1,190 invalid bounds | 0 |
+| mixed scales 1e8 / 1e-6, d=512 | 0 | 0 |
+| SIFT 1M (normal data): pass-1 survivors | 4,247 | 4,247 (no cost) |
+
+Answers stayed correct only because ties and redundant exact evaluations masked it: the certificate's
+claim was false. The bound self-check also had a blind spot (it sampled vectors far from the query); it
+now covers every vector whose exact distance the query computes, including the nearest ones.
+
+## N2: generative stress test (`fuzz/fuzz.py`, `fuzz/fuzz-400-summary.json`)
+
+400 scenarios: 16 data families (Gaussian, anisotropic, heavy-tailed, sparse, integer grid, exact and noisy
+low rank, tight clusters, duplicates, constant, huge offset, mixed scales, tiny scale, huge-scale
+near-duplicate queries, normalised, one-hot), d from 1 to 2,048, n from 1 to 20,000, four bit schedules,
+random filters, queries that are data points, near-duplicates, far away or random.
+
+Result: **0 crashes, 0 wrong answers, 0 invalid bounds in 400/400**, after fixing what the first 32 found:
+the model fit crashed on n = 1 and d = 1 (degenerate scopes have no model to fit). Two harness defects were
+also found and fixed: a scripted edit that silently matched nothing, and a verifier that read a stale result
+file after the engine had crashed and reported a pass. Both now fail loudly.
+
+## N3: the progressive proof loses to a plain scan below a crossover (`proofscan/crossover.py`)
+
+`PS_MODE=plain` computes the canonical exact distance for every eligible vector: also a proof, the baseline.
+p50 on 4 threads, 100 queries (the plain loop is not SIMD-optimised, so real crossovers sit higher):
+
+| Data | 10k | 30k | 100k | 150-300k | 1M |
+|---|---|---|---|---|---|
+| SIFT-128, progressive / plain | 1.6 / 0.45 ms | 2.0 / 1.2 | 3.1 / 3.6 | 3.2 / 10.6 (300k) | 5.0 / 36.4 |
+| OpenAI-1536 | 19.8 / 4.4 | 23.5 / 13.1 | 26.9 / 47.6 | 28.6 / 70.1 (150k) | |
+| bge-384, schedule 1,2,3,4 | 8.2 / 1.2 | 18.1 / 3.3 | 35.5 / 9.0 | 40.1 / 20.6 (200k) | |
+| bge-384, schedule 3,4,5,7 | | | 4.5 / 9.0 | 5.5 / 20.6 (200k) | |
+
+In the 400-scenario stress test (all ≤ 20k vectors) the progressive pipeline was slower than a plain scan
+in every case. The schedule alone changes bge-384 at 100k by 8x, from slower than plain to 2x faster.
+
+## N4: queries from the wrong embedding model (`h8_space_mismatch.py`)
+
+SciFact corpus embedded with bge-small; the same queries embedded by other 384-d models. Statistics the
+engine already keeps separate them perfectly:
+
+| Correct (bge + instruction) vs | cos to corpus mean | energy in top-32 subspace | best-hit similarity |
+|---|---|---|---|
+| all-MiniLM-L6-v2 | 1.000 | 1.000 | 1.000 |
+| e5-small-v2 | 1.000 | 1.000 | 1.000 |
+| random vectors | 1.000 | 1.000 | 1.000 |
+| bge without its instruction (same space) | 0.28 | 0.36 | 0.38 (correctly not flagged) |
+
+## N5: silent filter failures in today's ANNEX
+
+A typo'd field (`yr`), a string for a number (`"2020"`) and a case mismatch (`neurips`) each return
+**0 hits with no diagnostic**. Unknown operators and malformed filters do raise errors.
+
+## N6: model checking the semantics (`model_check.py`)
+
+Exhaustive exploration (depth 5, ~165k states per combination) of 64 combinations of six policy choices
+over writes, deletes, legal erasure, snapshots, compaction with model refits, a cache and a standing query.
+
+- **No combination satisfies everything.** Snapshot repeatability and immediate erasure contradict:
+  `write a; open snapshot; erase a` either keeps erased data visible to the snapshot or changes its answer.
+- Necessary: cache keyed by snapshot (otherwise `cache; write` serves stale answers); purge caches on
+  erasure; refit segment models on erasure (fitted rotations and cell edges are derived from the erased
+  data); standing queries checked at commit (checking at compaction misses arrivals).
+- The model's own first invariant was wrong (it flagged snapshots opened after an erasure) and was fixed
+  before drawing conclusions.
