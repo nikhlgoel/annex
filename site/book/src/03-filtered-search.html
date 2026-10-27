@@ -1,0 +1,62 @@
+<!-- chapter: 3 | Filtered search -->
+<section class="page opener">
+<h1>Search with a filter</h1>
+<p class="lead">"The five closest documents, but only from this team, since 2020." Harder than it sounds, and where the first real speed-up came from.</p>
+</section>
+
+<section class="page" data-title="Why filters are hard">
+<h2>Why filters are hard</h2>
+<p>The graph index finds close vectors without looking at most of the data. A filter breaks that: the closest vectors may all be excluded, so the walk spends its effort on nodes it must throw away.</p>
+<h3>Three ways to answer</h3>
+<table>
+<tr><th>Strategy</th><th>How</th><th>Costs</th></tr>
+<tr><td><b>Exact scan</b></td><td>Find the matching documents first, compare the query to each</td><td>Grows with the matches; always exact</td></tr>
+<tr><td><b>Traverse</b></td><td>Walk the whole graph, drop non-matching results at the end</td><td>Grows as 1 / selectivity</td></tr>
+<tr><td><b>Acorn</b></td><td>Only visit nodes that match; look two hops through ones that do not</td><td>Less distance work; can strand when matches are rare</td></tr>
+</table>
+<p><b>Selectivity</b> is the fraction of documents a filter keeps. Choosing among the three is the planner's job, and it needs that number.</p>
+<div class="note">Recall stays at 1.000 in every result here. The changes made the same answer cheaper; none traded accuracy for speed.</div>
+</section>
+
+<section class="page" data-title="What was really slow">
+<h2>What was really slow</h2>
+<p>The plan was an ACORN-style graph walk. Before building more, the whole path a user runs was measured, on 20,000 SIFT vectors.</p>
+<table>
+<tr><th>Query</th><th>ms/query</th></tr>
+<tr><td>no filter</td><td>1.9</td></tr>
+<tr><td>filter keeping 50%</td><td>26</td></tr>
+<tr><td>filter keeping 1%</td><td>20</td></tr>
+</table>
+<p>Filtered queries were 10 to 15 times slower than unfiltered, and the graph was not to blame. Two things ran before the index was reached:</p>
+<ol>
+<li>The filter, a Python function, was evaluated on <b>every</b> document before each exact scan: about 20 ms whatever the filter.</li>
+<li>Selectivity was a fixed guess (each equality clause cuts 10x). It said 0.1 for filters whose true value was 0.5 and 0.01, so the planner chose blind.</li>
+</ol>
+</section>
+
+<section class="page" data-title="The fixes">
+<h2>The fixes</h2>
+<h3>Payload index</h3>
+<p>For equality and range filters, a dictionary (<code>field &rarr; value &rarr; keys</code>) or a sorted list gives the candidate documents directly. It is built the first time a query needs it and kept current on every write. It only narrows: the filter still decides each result, so an indexed query cannot differ from an unindexed one.</p>
+<h3>Measured selectivity</h3>
+<p>The planner now counts, or samples, instead of guessing. A reservoir sample updates in constant time per write.</p>
+<h3>Acorn, with a safety net</h3>
+<p>If the walk returns too few results, the collection runs the exact scan instead, so a stranded walk can never silently lose results.</p>
+<h3>Three-way costing</h3>
+<p><code>EXPLAIN</code> now reports scan, traverse and acorn costs side by side, with the reason for the choice.</p>
+</section>
+
+<section class="page" data-title="Results and a setback">
+<h2>Results</h2>
+<table>
+<tr><th>Filter keeps</th><th>Before</th><th>After</th></tr>
+<tr><td>50%, equality</td><td>26.1 ms</td><td>3.3 ms</td></tr>
+<tr><td>10%, range</td><td>22.9 ms</td><td>3.1 ms</td></tr>
+<tr><td>1%, equality</td><td>19.6 ms</td><td>0.47 ms</td></tr>
+<tr><td>0.5%, two equalities</td><td>28.8 ms</td><td>0.51 ms</td></tr>
+<tr><td>7%, <code>$or</code> (no index)</td><td>48.0 ms</td><td>25.0 ms</td></tr>
+</table>
+<h3>What went wrong</h3>
+<p>The graph work alone cut distance computations 35 times at 2% selectivity yet moved wall-clock only 1.1 times: the Python filter call, not the distance, dominated. The first cost model fitted time to filter calls and underpriced the walk 2.5 times once the real, dearer filter was included. It was refitted against the end-to-end numbers.</p>
+<p class="note">Lesson: profile the path the user runs, not the component you were asked about.</p>
+</section>
