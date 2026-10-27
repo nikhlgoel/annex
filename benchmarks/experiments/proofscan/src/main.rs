@@ -128,7 +128,17 @@ fn l2_limit(nx: f64, nq: f64, tau_ip: f64, g: f64) -> f64 {
     t + 16.0 * f64::EPSILON * (s + 2.0 * tau_ip.abs())
 }
 
-fn fault() -> f64 { if std::env::var("PS_FAULT").as_deref() == Ok("inflate") { 1.01 } else { 1.0 } }
+/// Deliberate fault for testing the checks: PS_FAULT=inflate multiplies every bound by 1.01,
+/// inflate:<f> by f. Read once (it sits in the refinement loop).
+fn fault() -> f64 {
+    static F: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| match std::env::var("PS_FAULT").as_deref() {
+        Ok("inflate") => 1.01,
+        Ok(v) if v.starts_with("inflate:") => v[8..].parse().expect("PS_FAULT=inflate:<factor>"),
+        Ok(v) => panic!("PS_FAULT={v}"),
+        Err(_) => 1.0,
+    })
+}
 
 /// Squared gap from y to [a - w, b + w]; w covers rotation rounding on both sides (derived, not guessed).
 #[inline] fn gap2(y: f64, a: f64, b: f64, w: f64) -> f64 {
@@ -152,6 +162,7 @@ fn level_lb(d: &Data, level: usize, id: usize, y: &[f64]) -> f64 {
 unsafe fn pass_blocks(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b1: usize, thr: u16, out: &mut Vec<(u16, u32)>) -> usize {
     let tabs: Vec<__m512i> = tabs16.iter().map(|t| _mm512_loadu_si512(t.as_ptr() as *const _)).collect();
     let m4 = _mm_set1_epi8(0x0f);
+    let thrv = _mm512_set1_epi16(thr as i16);
     let g = d.g;
     let mut scanned = 0;
     for b in b0..b1 {
@@ -167,14 +178,11 @@ unsafe fn pass_blocks(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usize, b
             let idx = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
             acc = _mm512_adds_epu16(acc, _mm512_permutexvar_epi16(idx, *tabs.get_unchecked(gi)));
         }
+        let keep = _mm512_cmple_epu16_mask(acc, thrv) & word;
+        if keep == 0 { continue; }
         let mut tmp = [0u16; 32];
         _mm512_storeu_si512(tmp.as_mut_ptr() as *mut _, acc);
-        let mut w = word;
-        while w != 0 {
-            let t = w.trailing_zeros() as usize;
-            w &= w - 1;
-            if tmp[t] <= thr { out.push((tmp[t], (b * 32 + t) as u32)); }
-        }
+        emit(&tmp, keep, b, out);
     }
     scanned
 }
@@ -215,15 +223,26 @@ fn byte_tables(tabs16: &[[u16; 32]]) -> Vec<([u8; 16], [u8; 16])> {
     }).collect()
 }
 
-/// Emits the eligible lanes of one block whose summed bound is within the threshold.
+/// Emits the lanes of one block set in `keep` (eligible, and summed bound within the threshold, as
+/// found by a SIMD compare), in lane order like the scalar kernel.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-#[inline] fn emit(tmp: &[u16; 32], word: u32, b: usize, thr: u16, out: &mut Vec<(u16, u32)>) {
-    let mut w = word;
+#[inline] fn emit(tmp: &[u16; 32], keep: u32, b: usize, out: &mut Vec<(u16, u32)>) {
+    let mut w = keep;
     while w != 0 {
         let t = w.trailing_zeros() as usize;
         w &= w - 1;
-        if tmp[t] <= thr { out.push((tmp[t], (b * 32 + t) as u32)); }
+        out.push((tmp[t], (b * 32 + t) as u32));
     }
+}
+
+/// Packs the even bits of a byte mask (one bit pair per 16-bit lane) into one bit per lane.
+#[cfg(target_arch = "x86_64")]
+#[inline] fn lane_bits(m: u32) -> u32 {
+    let mut x = m & 0x5555_5555;
+    x = (x | (x >> 1)) & 0x3333_3333;
+    x = (x | (x >> 2)) & 0x0f0f_0f0f;
+    x = (x | (x >> 4)) & 0x00ff_00ff;
+    (x | (x >> 8)) & 0x0000_ffff
 }
 
 /// AVX2 first pass (no 16-bit permute): two `vpshufb` lookups fetch the low and high bytes of each
@@ -235,8 +254,10 @@ unsafe fn pass_blocks_avx2(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usi
         .map(|(lo, hi)| (_mm_loadu_si128(lo.as_ptr() as *const _), _mm_loadu_si128(hi.as_ptr() as *const _)))
         .collect();
     let m4 = _mm_set1_epi8(0x0f);
+    let thrv = _mm256_set1_epi16(thr as i16);
     let g = d.g;
     let mut scanned = 0;
+    let within = |a: __m256i| lane_bits(_mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_min_epu16(a, thrv), a)) as u32);
     let widen = |l: __m128i, h: __m128i| _mm256_or_si256(_mm256_cvtepu8_epi16(l), _mm256_slli_epi16(_mm256_cvtepu8_epi16(h), 8));
     for b in b0..b1 {
         let word = (mask[b / 2] >> ((b % 2) * 32)) as u32;
@@ -252,10 +273,12 @@ unsafe fn pass_blocks_avx2(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usi
             acc0 = _mm256_adds_epu16(acc0, widen(_mm_shuffle_epi8(tl, lo), _mm_shuffle_epi8(th, lo)));
             acc1 = _mm256_adds_epu16(acc1, widen(_mm_shuffle_epi8(tl, hi), _mm_shuffle_epi8(th, hi)));
         }
+        let keep = (within(acc0) | (within(acc1) << 16)) & word;
+        if keep == 0 { continue; }
         let mut tmp = [0u16; 32];
         _mm256_storeu_si256(tmp.as_mut_ptr() as *mut _, acc0);
         _mm256_storeu_si256(tmp.as_mut_ptr().add(16) as *mut _, acc1);
-        emit(&tmp, word, b, thr, out);
+        emit(&tmp, keep, b, out);
     }
     scanned
 }
@@ -269,6 +292,8 @@ unsafe fn pass_blocks_neon(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usi
         .map(|(lo, hi)| (vld1q_u8(lo.as_ptr()), vld1q_u8(hi.as_ptr())))
         .collect();
     let m4 = vdupq_n_u8(0x0f);
+    let thrv = vdupq_n_u16(thr);
+    let bitv = vld1_u8([1u8, 2, 4, 8, 16, 32, 64, 128].as_ptr());
     let g = d.g;
     let mut scanned = 0;
     for b in b0..b1 {
@@ -286,9 +311,13 @@ unsafe fn pass_blocks_neon(d: &Data, tabs16: &[[u16; 32]], mask: &[u64], b0: usi
                 acc[2 * half + 1] = vqaddq_u16(acc[2 * half + 1], vreinterpretq_u16_u8(vzip2q_u8(l, h)));
             }
         }
+        let mut keep = 0u32;
+        for (k, a) in acc.iter().enumerate() { keep |= (vaddv_u8(vand_u8(vmovn_u16(vcleq_u16(*a, thrv)), bitv)) as u32) << (8 * k); }
+        keep &= word;
+        if keep == 0 { continue; }
         let mut tmp = [0u16; 32];
         for (k, a) in acc.iter().enumerate() { vst1q_u16(tmp.as_mut_ptr().add(8 * k), *a); }
-        emit(&tmp, word, b, thr, out);
+        emit(&tmp, keep, b, out);
     }
     scanned
 }
