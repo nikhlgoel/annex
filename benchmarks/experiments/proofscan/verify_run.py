@@ -31,6 +31,8 @@ def main():
         else None
     )
     lines = Path(res_path).read_text().splitlines()
+    if len(lines) != len(Q):
+        raise SystemExit(f"result file has {len(lines)} answers for {len(Q)} queries")
     bad, third_party_mismatch, checked = 0, 0, 0
     for qi, line in enumerate(lines[:limit]):
         parts = line.split()
