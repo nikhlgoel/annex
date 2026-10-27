@@ -1,7 +1,7 @@
 PY  ?= .venv/bin/python
 PIP ?= .venv/bin/pip
 
-.PHONY: help venv install test cov lint fmt type check bench bench-backend \
+.PHONY: help venv install test cov lint fmt type check bench bench-baseline bench-backend \
         kernel kernel-test serve demo cluster site clean
 
 help:  ## Show this help
@@ -33,6 +33,9 @@ check: lint type test  ## Everything CI runs, locally
 
 bench:  ## Recall / latency benchmark
 	$(PY) -m annex.bench --n 20000 --dim 128 --queries 200
+
+bench-baseline:  ## ANNEX vs hnswlib vs FAISS on SIFT (needs SIFT=path to sift-128-euclidean.hdf5)
+	$(PY) benchmarks/baseline_sift.py --data $(SIFT) --n 20000 --queries 1000 --out benchmarks/baseline-sift-n20000.json
 
 bench-backend:  ## NumPy vs Rust, per operation
 	$(PY) benchmarks/backend_compare.py
