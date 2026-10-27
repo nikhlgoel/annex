@@ -327,6 +327,8 @@ class Collection:
         return allow
 
     SAMPLE_SIZE = 256
+    #: ranges matching more than this fraction of versions are left to the predicate
+    RANGE_NARROW_FRACTION = 0.3
 
     def _note_sample(self, key: int) -> None:
         """Reservoir sampling (Algorithm R): O(1) per write, uniform over all keys seen."""
@@ -349,7 +351,7 @@ class Collection:
             return None
         total = max(1, len(self._versions))
         if cands is not None:
-            if filt.clauses == len(filt.equalities):
+            if filt.clauses == len(set(filt.equalities) | set(filt.ranges)) and not filt.ranges:
                 return len(cands) / total
             probe = list(itertools.islice(cands, 64))
             if not probe:
@@ -378,6 +380,18 @@ class Collection:
             found = self._payload.lookup(field, values)
             if found is None:
                 continue
+            best = found if best is None else best & found
+            if not best:
+                return best
+        limit = len(self._versions) * self.RANGE_NARROW_FRACTION
+        for field, bounds in filt.ranges.items():
+            self._payload.ensure_range(field, self._versions)
+            count = self._payload.range_count(field, bounds)
+            # a broad range narrows nothing and costs a set to build; a set we already
+            # hold that is no larger is a better starting point
+            if count > limit or (best is not None and len(best) <= count):
+                continue
+            found = self._payload.range_keys(field, bounds)
             best = found if best is None else best & found
             if not best:
                 break

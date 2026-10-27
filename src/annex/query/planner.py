@@ -70,8 +70,12 @@ class QueryPlanner:
     graph_factor: float = 1.4
     #: a scan is this many times cheaper per candidate (vectorised, cache friendly)
     scan_speedup: float = 12.0
-    #: one Python predicate evaluation, in distance equivalents
-    predicate_cost: float = 1.1
+    #: one ``Collection`` predicate evaluation (visibility + metadata), in distance
+    #: equivalents: 27 ms to test 20,000 versions is 1.35 microseconds
+    predicate_cost: float = 1.5
+    #: the traverse/acorn constants below were fitted with a ~0.15 microsecond
+    #: predicate (a mask lookup); a dearer predicate scales the walk's cost
+    reference_predicate_cost: float = 0.17
     #: a full-graph walk when the filter rejects almost everything
     traverse_discount: float = 0.65
     #: ``acorn`` tests ~(a + b*log10(0.5/s)) * base nodes against the filter
@@ -123,14 +127,18 @@ class QueryPlanner:
         base = self.graph_factor * ef_eff * math.log2(max(live, 2))
         traverse_cost = base
         acorn_cost = math.inf
+        walk = (1.0 + self.predicate_cost) / (1.0 + self.reference_predicate_cost)
         if not trivial:
             # rejected nodes are still walked: cost grows as 1/s until the whole graph is visited
             traverse_cost = min(
-                self.traverse_discount * base / max(selectivity, 1e-6), float(max(live, 1))
+                self.traverse_discount * base / max(selectivity, 1e-6) * walk,
+                float(max(live, 1)) * (1.0 + self.predicate_cost),
             )
             if selectivity >= self.acorn_min_selectivity:
-                acorn_cost = base * (
-                    self.acorn_base + self.acorn_slope * math.log10(max(0.5 / selectivity, 1.0))
+                acorn_cost = (
+                    base
+                    * (self.acorn_base + self.acorn_slope * math.log10(max(0.5 / selectivity, 1.0)))
+                    * walk
                 )
         filter_mode = "acorn" if acorn_cost < traverse_cost else "traverse"
         graph_cost = min(traverse_cost, acorn_cost)

@@ -87,6 +87,9 @@ class Filter:
     #: match must satisfy (top-level and ``$and`` only, never under ``$or``/``$not``).
     #: A payload index can use these to narrow candidates; the predicate still decides.
     equalities: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+    #: ``field -> (lo, lo_inclusive, hi, hi_inclusive)`` numeric bounds every match must
+    #: satisfy; ``None`` for an open end.  Same conjunction-only rule as ``equalities``.
+    ranges: dict[str, tuple[Any, bool, Any, bool]] = field(default_factory=dict)
 
     def __call__(self, metadata: Metadata) -> bool:
         return self.predicate(metadata)
@@ -136,6 +139,25 @@ def _ops_on(field: str, ops: list[tuple[str, Any]]) -> Predicate:
     return run
 
 
+_RANGE_OPS = frozenset({"$gt", "$gte", "$lt", "$lte", "$between"})
+
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and v == v  # excludes NaN
+
+
+def _tighten_lo(cur: Any, cur_in: bool, new: Any, new_in: bool) -> tuple[Any, bool]:
+    if cur is None or new > cur or (new == cur and not new_in):
+        return new, new_in
+    return cur, cur_in
+
+
+def _tighten_hi(cur: Any, cur_in: bool, new: Any, new_in: bool) -> tuple[Any, bool]:
+    if cur is None or new < cur or (new == cur and not new_in):
+        return new, new_in
+    return cur, cur_in
+
+
 def compile_filter(spec: dict | None) -> Filter:
     """Compile a filter specification into a :class:`Filter`."""
     if not spec:
@@ -144,6 +166,26 @@ def compile_filter(spec: dict | None) -> Filter:
     eq_fields: set[str] = set()
     clauses = [0]
     equalities: dict[str, tuple[Any, ...]] = {}
+    ranges: dict[str, tuple[Any, bool, Any, bool]] = {}
+
+    def note_range(key: str, op: str, rhs: Any) -> None:
+        lo, lo_in, hi, hi_in = ranges.get(key, (None, True, None, True))
+        if op == "$between" and isinstance(rhs, (list, tuple)) and len(rhs) == 2:
+            lo2, hi2 = rhs
+            if not (_is_number(lo2) and _is_number(hi2)):
+                return
+            lo, lo_in = _tighten_lo(lo, lo_in, lo2, True)
+            hi, hi_in = _tighten_hi(hi, hi_in, hi2, True)
+        elif _is_number(rhs):
+            if op in ("$gt", "$gte"):
+                lo, lo_in = _tighten_lo(lo, lo_in, rhs, op == "$gte")
+            elif op in ("$lt", "$lte"):
+                hi, hi_in = _tighten_hi(hi, hi_in, rhs, op == "$lte")
+            else:
+                return
+        else:
+            return
+        ranges[key] = (lo, lo_in, hi, hi_in)
 
     def build(node: Any, conj: bool = True) -> Predicate:  # noqa: C901 - a compiler is a dispatch table
         if not isinstance(node, dict):
@@ -164,6 +206,8 @@ def compile_filter(spec: dict | None) -> Filter:
                 if isinstance(value, dict) and any(k.startswith("$") for k in value):
                     ops = list(value.items())
                     for op, rhs in ops:
+                        if conj and op in _RANGE_OPS:
+                            note_range(key, op, rhs)
                         if op == "$eq":
                             eq_fields.add(key)
                         if conj and key not in equalities:
@@ -184,4 +228,6 @@ def compile_filter(spec: dict | None) -> Filter:
         return _all_of(parts)
 
     predicate = build(spec)
-    return Filter(predicate, frozenset(fields), frozenset(eq_fields), clauses[0], equalities)
+    return Filter(
+        predicate, frozenset(fields), frozenset(eq_fields), clauses[0], equalities, ranges
+    )
