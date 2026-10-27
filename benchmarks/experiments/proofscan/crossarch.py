@@ -10,18 +10,25 @@ Rules checked:
 Builds: native x86_64, aarch64-unknown-linux-gnu (run under qemu-aarch64-static), wasm32-wasip1 (run
 under Node's built-in WASI, one thread).
 
-    python crossarch.py <scratch dir>
+    python crossarch.py <scratch dir> [--ask LABEL ...]
+
+Asks (default: the 10 nearest): k1000; range_med10 (every vector within the median 10th nearest
+distance of the default answers); ip_k10 and ip_k100 (largest inner products). Results for asks
+other than the default go to crossarch-asks-results.json.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", HERE / "target"))  # builds land here
 PY = sys.executable
 
 DATASETS = (  # name, prep args
@@ -76,7 +83,7 @@ import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
 const [wasmPath, host, ...args] = process.argv.slice(2);
 const env = { PS_HEX: '1' };
-if (process.env.PS_MODE) env.PS_MODE = process.env.PS_MODE;
+for (const [k, v] of Object.entries(process.env)) if (k.startsWith('PS_')) env[k] = v;
 const wasi = new WASI({ version: 'preview1', args: ['proofscan', ...args], env, preopens: { '/w': host } });
 const mod = await WebAssembly.compile(await readFile(wasmPath));
 wasi.start(await WebAssembly.instantiate(mod, wasi.getImportObject()));
@@ -104,17 +111,34 @@ def build():
         env=env,
     )
     return {
-        "x86": HERE / "target/release/proofscan",
-        "arm": HERE / "target/aarch64-unknown-linux-gnu/release/proofscan",
-        "wasm": HERE / "target/wasm32-wasip1/release/proofscan.wasm",
+        "x86": TARGET / "release/proofscan",
+        "arm": TARGET / "aarch64-unknown-linux-gnu/release/proofscan",
+        "wasm": TARGET / "wasm32-wasip1/release/proofscan.wasm",
     }
 
 
-def run(variant, bins, ddir: Path, root: Path, out: Path):
+ASKS = {
+    "default": lambda ddir: {},
+    "k1000": lambda ddir: {"PS_K": "1000"},
+    "range_med10": lambda ddir: {"PS_RADIUS": repr(median_kth(ddir, 10))},
+    "ip_k10": lambda ddir: {"PS_METRIC": "ip"},
+    "ip_k100": lambda ddir: {"PS_METRIC": "ip", "PS_K": "100"},
+}
+
+
+def median_kth(ddir: Path, k: int) -> float:
+    """Median over queries of the k-th distance in the default x86 answers."""
+    vals = []
+    for line in (ddir / "res_x86_prog_t4_avx512.txt").read_text().splitlines():
+        tok = line.split(" | ")[0].split()
+        vals.append(struct.unpack(">d", bytes.fromhex(tok[2 * k]))[0])
+    return sorted(vals)[len(vals) // 2]
+
+
+def run(variant, bins, ddir: Path, root: Path, out: Path, ask: dict):
     arch, mode, threads, kernel = variant
-    env = dict(os.environ, PS_HEX="1")
-    for k in ("PS_SCALAR", "PS_MODE", "PS_KERNEL"):
-        env.pop(k, None)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PS_")}
+    env.update(PS_HEX="1", **ask)
     if mode == "plain":
         env["PS_MODE"] = "plain"
     if kernel:
@@ -154,7 +178,7 @@ def run(variant, bins, ddir: Path, root: Path, out: Path):
     return out.read_text().splitlines(), ""
 
 
-def main(S: Path) -> int:
+def main(S: Path, asks: list[str]) -> int:
     root = S / "xarch"
     root.mkdir(exist_ok=True)
     (root / "wasi_runner.mjs").write_text(WASI_RUNNER)
@@ -172,8 +196,22 @@ def main(S: Path) -> int:
         ("arm", "plain", 1, None),
         ("wasm", "plain", 1, None),
     ]
+    reports = {}
+    for label in asks:
+        reports[label] = check(S, root, bins, variants, label)
+    if asks == ["default"]:
+        (HERE / "crossarch-results.json").write_text(
+            json.dumps(reports["default"], indent=2) + "\n"
+        )
+    else:
+        (HERE / "crossarch-asks-results.json").write_text(json.dumps(reports, indent=2) + "\n")
+    return 0
+
+
+def check(S: Path, root: Path, bins, variants, label: str) -> dict:
     report = {}
     for name, args in DATASETS:
+        ask = None
         answers = {}  # (schedule, variant) -> answer lines
         for sch in SCHEDULES:
             ddir = root / f"{name}_{sch.replace(',', '')}"
@@ -184,6 +222,9 @@ def main(S: Path) -> int:
                     check=True,
                     capture_output=True,
                 )
+            if ask is None:
+                ask = ASKS[label](ddir)  # from the first schedule, so every run asks the same
+            tag = "" if label == "default" else f"_{label}"
             for v in variants:
                 if v[1] == "plain" and sch != SCHEDULES[0]:
                     continue  # the plain scan does not read the representation
@@ -192,7 +233,8 @@ def main(S: Path) -> int:
                     bins,
                     ddir,
                     root,
-                    ddir / f"res_{v[0]}_{v[1]}_t{v[2]}_{v[3] or 'default'}.txt",
+                    ddir / f"res_{v[0]}_{v[1]}_t{v[2]}_{v[3] or 'default'}{tag}.txt",
+                    ask,
                 )
                 answers[(sch, v)] = lines
                 if lines is None:
@@ -214,10 +256,23 @@ def main(S: Path) -> int:
             "answer_mismatches": answer_mismatch,
             "work_counter_mismatches": work_mismatch,
         }
-        print(name, json.dumps(report[name]), flush=True)
-    (HERE / "crossarch-results.json").write_text(json.dumps(report, indent=2) + "\n")
-    return 0
+        if label != "default":  # the shared answer must also be correct
+            first = root / f"{name}_{SCHEDULES[0].replace(',', '')}"
+            flags = {"PS_K": "--k", "PS_RADIUS": "--radius", "PS_METRIC": "--metric"}
+            cmd = [PY, str(HERE / "verify_run.py"), str(first), "all"]
+            cmd.append(str(first / f"res_x86_prog_t4_avx512_{label}.txt"))
+            for key, flag in flags.items():
+                if key in ask:
+                    cmd += [flag, ask[key]]
+            out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+            report[name]["verifier"] = json.loads(out.strip().splitlines()[-1])
+        print(label, name, json.dumps(report[name]), flush=True)
+    return report
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(Path(sys.argv[1])))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scratch", type=Path)
+    ap.add_argument("--ask", action="append", choices=sorted(ASKS))
+    a = ap.parse_args()
+    raise SystemExit(main(a.scratch, a.ask or ["default"]))
