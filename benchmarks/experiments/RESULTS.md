@@ -134,3 +134,95 @@ Proven hits that were wrong: 0. The proof works; paraphrases simply move too far
 (NFCorpus at 2,000 words: 2.00 vs 2.34). Near-duplicate collapse changed nothing; BEIR corpora have no
 duplicates. Value-per-word ordering helped on NFCorpus (+13% at 800 words) and hurt on SciFact. Under
 every policy only 11-39% of the budget's words were relevant.
+
+---
+
+# Round 3: zero-trust audit and an end-to-end prototype (2026-10-27)
+
+Round 2's "0 violations" was re-examined assuming it was wrong. The check had six blind spots: it used
+the same float32 arithmetic as the search, compared only sorted distances, fitted cells on the searched
+data (no drift), had no filters, deletes, ties or hostile inputs, never exercised high-dimensional
+overflow, and was itself never tested.
+
+## A1: an independent verifier, and proof that it catches bugs
+
+`audit/verify.py` never imports search code. In float64 it checks answer size, distinct and eligible
+ids, claimed distances, and the kNN property (no eligible vector outside the answer is strictly
+closer). `audit/run_audit.py` runs a reference search with eight deliberate faults over seven datasets
+(SIFT, GloVe, 384-d text, exact and near duplicates, values snapped onto cell edges, out-of-range drift,
+n = 5) x eleven eligibility masks (none, 10%, 0.2%, exactly 0/1/9/10/11, 10% deleted, combined) x
+queries including far-away, zero and data-point queries: 2,630 searches per implementation.
+
+| Implementation | Violations | Caught on |
+|---|---|---|
+| Correct | **0 / 2,630** | |
+| Lower bound inflated 1% | 9 | duplicates, cell edges only; **never on SIFT, GloVe or text** |
+| float32 arithmetic | 11 | GloVe, text (near-ties) |
+| Stop one step early | 1,183 | all |
+| Wrong cell at one level | 76 | four datasets |
+| Out-of-range values clamped into end cells | 27 | drift only |
+| Filter off by one / ignored | 1,937 / 2,208 | all |
+
+Findings: real data alone would not have caught a 1% bound bug; float32 distance arithmetic produces
+wrong "exact" answers on real text embeddings; open outer cells are required for drift.
+
+## A2: end-to-end Rust prototype (`proofscan/`)
+
+`prep.py` fits a PCA rotation and a per-dimension bit allocation on a sample, builds dyadic quantile
+cells with open outer edges, and packs level 1 into 4-bit SIMD groups. The Rust engine: tau0 from a
+fixed sample; one AVX-512 pass over eligible blocks with 16-bit lower-bound tables (entries rounded
+down, sums saturating); exact distances for the 640 lowest bounds give tau1 >= tau; batched passes over
+survivor lists for the finer levels; canonical exact distances (float64, fixed order, no FMA).
+Every result was checked by `verify_run.py` (the independent verifier, plus the publisher's ground truth
+where the dataset ships one) and by a bound-level self-check (`PS_CHECK_BOUNDS=1`).
+
+| Dataset | n x d | p50 / p99 (4 threads) | Bytes per query vs float32 scan | Verified |
+|---|---|---|---|---|
+| SIFT | 1M x 128 | **4.4 / 11.9 ms** (9.8 ms, 1 thread) | 32 MB vs 512 MB | 200/200 + publisher GT |
+| SIFT, 8 filter/delete masks | 1M x 128 | 0.4-2.4 ms at <=10% selectivity | down to 15 KB | 800/800 |
+| Deep-image | 9.99M x 96 | 87 / 492 ms | 241 MB vs 3.8 GB | 60/60 + publisher GT |
+| Deep-image, uniform 1% / 0.1% filter | 9.99M x 96 | 11.5 / 2.4 ms p50 | 66 MB / 8 MB | 25/25 (1%) |
+| Deep-image, anti-correlated 1% filter | 9.99M x 96 | **66 ms** p50 | 67 MB | 25/25 |
+| OpenAI text-embedding-3-large | 154k x 1536 | 36 / 76 ms | 104 MB vs 944 MB | 100/100 |
+| Same, Matryoshka-truncated | 154k x 256 | 7.9 / 30 ms | 18 MB vs 157 MB | 100/100 |
+| Adversarial: duplicates, snapped, drift | 18-20k x 128 | | | 180/180 |
+
+Bound self-check: **0 violations in 8.2M bounds** checked across SIFT, Deep, OpenAI and the adversarial
+sets. With a 1% fault injected into the Rust bounds, the answer-level check still passed (the 640 exact
+evaluations masked it) while the bound-level check reported thousands of violations on every dataset.
+
+## A3: what the prototype revealed that the models hid
+
+1. **8-bit lookup tables collapse under variance concentration.** PCA puts most of the distance into a
+   few groups; capping each group at 255 units left 68% of vectors after pass 1 against ~1% for the float
+   bound. 16-bit tables (`vpermw`) fixed it, but that kernel runs at ~3.4 GB/s, far below the u8 kernel
+   of H5. **H5's 0.87 ms per 1M applies only to 8-bit tables, which cannot be used with this
+   representation as built.** Kernel speed is open again.
+2. **A rounding guard proportional to |a| + |b|** turned every open outer cell into (-inf, 1e291] and made
+   bounds valid but useless. Validity tests cannot catch useless bounds; pruning ratios must be
+   regression-tested against the float model.
+3. **Best-first refinement** (one heap pop at a time) is optimal in refinement count and slow in
+   practice (~1 s per query at 1M). Batched passes over survivor lists replaced it.
+4. **Per-query O(n) bookkeeping** dominated filtered queries (4 ms even with 7 eligible vectors). After
+   making all work proportional to eligible blocks: 0.4 ms.
+5. **The first-pass bit budget must adapt to the data.** Relative contrast (10th-neighbour distance over
+   median distance) predicts difficulty: SIFT 0.17-0.25, bge-small text 0.30-0.51, OpenAI-3-large
+   0.52-0.62. At 1 bit/dim the OpenAI set kept 59-95% of vectors after pass 1 (254 ms); at 3 bits, 1.2%
+   (36 ms).
+6. **Anti-correlated filters are expensive for proofs**: when every eligible vector is about equally far
+   from the query, 77% survive pass 1 (66 ms at 10M). Graph engines lose recall in the same situation;
+   a proof engine pays in time instead.
+
+## E8: against the closest prior art (EAHR's per-vector int8 bound)
+
+`e8_vs_eahr_pvs.py`. EAHR (arXiv 2608.07152) bounds each vector's score from one int8 code and a
+Cauchy-Schwarz residual. It is tighter, leaving 0.02-0.03% of vectors to refine, but its first pass reads
+104-388 B per vector (SIFT, GloVe, 384-d text) against ours at 24-48 B, plus refinements: measured at
+SIFT 1M, 32 MB per query for ours against 132 MB for an int8 first pass.
+
+## H7: write-time centroid screening against Black-Hole poisoning
+
+`h7_centroid_screening.py`. Screening by similarity to the data's centre flags 100% of naive centroid
+injections with 0.01% false positives on clean data. **Inconclusive**: the naive injection reached the
+top-10 of only 0-1.8% of queries (bge-small, OpenAI, SIFT), far below the paper's 94.4%, so the real
+attack was not reproduced and the defence is untested against it.
