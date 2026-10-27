@@ -1,308 +1,210 @@
-# PROVE v2: a proof-carrying memory engine for AI systems
+# PROVE v3: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, revised (2026-10-27). Nothing here is implemented in the engine yet.
-- **Supersedes**: PROVE v1 (commit `bc83131`), which this version audits in section 1.
-- **Evidence**: `benchmarks/experiments/RESULTS.md`: 9 experiments, every number below comes from them
-  or from a cited source.
+- **Status**: Proposed, third revision (2026-10-27). A Rust prototype of the core exists in
+  `benchmarks/experiments/proofscan/`; nothing is in the engine yet.
+- **Supersedes**: v2 (commit `a192337`) and v1 (`bc83131`).
+- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-3. Every number here is measured there
+  or cited; extrapolations are labelled.
 
----
+## 0. In five lines
 
-## 1. Audit of v1: what was tested, and what was wrong
+1. ANNEX answers vector queries **exactly, with a checkable proof**, by reading a few progressive bits
+   per vector and only touching full vectors for the handful that bounds cannot rule out.
+2. Measured end to end in Rust: SIFT 1M in **4.4 ms p50** on 4 cores; under filters 0.4-2.4 ms; 10M
+   vectors in 87 ms; 1536-d OpenAI embeddings (154k) in 36 ms. **0 wrong answers in 1,490 independently
+   verified queries; 0 invalid bounds in 8.2M checked.**
+3. Proofs are affordable for scoped, filtered, write-heavy memory (per user, tenant or agent: up to about
+   1-2M vectors at d ≤ 128, about 0.1-0.2M at d = 1536 on 4 cores). Beyond that, the contract routes to
+   a calibrated mode. It is never silent about which it used.
+4. The proof idea itself is prior art (VA-file 1998, EAHR 2026). Ours: progressive, data-adaptive
+   resolution that reads **~4x fewer bytes** than the closest prior art, contracts with partial
+   certificates, representation independence, memory semantics, and a verification-first build discipline.
+5. Relevance, abstention and evidence selection are **not** the engine's to promise (rounds 2-3); they
+   are measured hooks.
 
-v1 was written after two experiments. It was then attacked with seven more, on two vector benchmarks
-and three text-retrieval datasets embedded with a modern model.
+## 1. What round 3 changed
 
-| v1 claim | Test | Result | Change in v2 |
+| Belief after v2 | Test | Result | Change in v3 |
 |---|---|---|---|
-| Bit-plane bounds prove the exact top-k at ~1/10 of brute-force bytes | E1: run the real algorithm, check every answer | **Confirmed**: 0 violations in 250 queries; 11-15x fewer bytes | Kept; now the core |
-| "15x fewer bytes" shows the approach is efficient | Compare with the real alternatives | **Framing was flattering**: a graph reads fewer bytes at 1M+, and binary + rerank reads ~1.2x fewer on text embeddings (with no guarantee) | Compare against the strongest alternative, state the guarantee being bought |
-| Speed must come from bytes per vector and SIMD | H5: Rust AVX2/AVX-512 kernel | **Confirmed**: 1M vectors in 0.87 ms (4 cores), 0.44 ms per query batched | Execution becomes a pillar (E) |
-| Uniform cells, random rotation | E2: PCA + variance-based bit allocation | **v1 missed a 10x gain**: undecided vectors 23% → 2.3% (text), 13.5% → 1.6% (SIFT) | Representation is data-adaptive per segment |
-| R: "closer than chance" detects that nothing relevant was found | H3 on SciFact and NFCorpus | **Wrong**: AUROC 0.53-0.73; 92% of unanswerable queries still look highly significant; a small cross-encoder does not fix it | The engine no longer claims relevance verdicts; it exposes signals and hooks |
-| E: evidence selection saves ≥30% of tokens | H6 under word budgets | **Not supported**: MMR hurt, de-duplication found nothing to remove, only 11-39% of budget words were relevant under any policy | Demoted to measured packing features; quality depends on models, not on the engine |
-| A proven semantic cache is a major feature | H4 on 2,000 real paraphrase pairs | **Sound but rarely applicable**: 0 wrong hits, but 0.2-4% reuse at practical sizes (paraphrases move 100x further than neighbour gaps) | Downgraded to exact repeats plus write-driven invalidation |
-| Calibrated-recall mode is our contribution | Literature | **Prior art**: ConANN (VLDB 2025), DARTH (SIGMOD 2026) | Adopted and cited, not claimed |
-| Exact hybrid fusion is open | Literature | **Prior art**: EAHR (2026 preprint), WAND/MaxScore, Threshold Algorithm | Adopted and cited |
-| Exactness improves answers | Literature | **Unproven**: recall@k tracks answer quality poorly ("ANN Search: Recall What Matters", 2026) | The proof is sold as correctness, filter safety, determinism and audit, not as better answers |
-| Missing | Research on the surrounding stack | v1 ignored time, provenance, erasure, embedding-model migration, inner product, encryption, and the LLM's prompt cache | Added: Retention pillar (R), stack map (section 5) |
+| "0 violations" proves correctness | Zero-trust audit: independent float64 verifier; 8 deliberate faults × 7 adversarial datasets × 11 masks | Correct code: 0 / 2,630. But a 1% bound bug was **never caught on real data**, and float32 arithmetic gave **wrong exact answers on real text** | Release gates = adversarial suites + fault injection + bound-level checks (R2, R7); canonical float64 |
+| Answer-level checks are enough | 1% fault injected into the Rust bounds | Answer check passed (redundant exact evaluations masked it); bound self-check reported thousands of violations | Bound-level self-checks in tests, sampled in production |
+| H5: 1M vectors per 0.87 ms | Real data through the real kernel | 8-bit tables collapse under PCA concentration (68% survive); 16-bit tables work but run at ~3.4 GB/s | Representation and kernel are co-designed (R5); kernel speed reopened |
+| Best-first refinement is the algorithm | Prototype | Minimal refinements, ~1 s per query | Batched passes over survivor lists (R4) |
+| Filters make scans faster | Prototype with 8 masks | Only after removing O(n) per-query bookkeeping (4 ms → 0.4 ms at 7 eligible) | Work ∝ eligible scope (R3) |
+| One bit budget fits all | OpenAI-3-large 1536-d | 1 bit/dim kept 59-95% (254 ms); 3 bits kept 1.2% (36 ms) | Per-segment autotuned schedule from a proof cost model |
+| Proofs scale to 10M interactively | Deep 9.99M | 87 ms p50, 492 ms p99; anti-correlated filter 66 ms | Proof-scope ceiling made explicit; calibrated mode above it |
+| Our verified search is novel | Read EAHR and SAQ in full | EAHR (2026) already ranks exactly with deterministic int8 intervals and float32 refinement inside Qdrant; SAQ (SIGMOD 2026) already does PCA + bit allocation | Novelty restated and quantified (section 7) |
+| Centroid screening defends Black-Hole poisoning | H7 | Flags 100% of naive injections at 0.01% false positives, but the naive attack itself barely worked (0-1.8% vs the paper's 94.4%) | Inconclusive; open |
 
-**The lesson.** v1's strongest ideas were the ones closest to the machine; its weakest were claims about
-relevance, which embeddings and models decide, not the engine. v2 keeps the engine to what it can
-guarantee and measure.
+## 2. Design rules (each one bought by a measured failure)
 
-## 2. What the engine controls, and what it does not
+| Rule | Statement | Evidence |
+|---|---|---|
+| R1 | **Representation independence.** An answer depends only on snapshot, scope, query, k, filter and metric, never on codes, schedules, replicas or hardware. Exact distance is canonical: float32 inputs, float64 sums in fixed order, no FMA, ties broken by id | f32 arithmetic broke exactness (A1); replicas may then build different indexes and still answer identically |
+| R2 | **Every bound is checked.** Build-time schema assertions; bound self-checks in every test run; a sampled self-check in production | A 1% fault was invisible to answer checks (A2); the 5-bit packing bug was caught by an assertion |
+| R3 | **Work is proportional to the eligible scope**, in bytes and in bookkeeping | 4 ms → 0.4 ms (A3.4) |
+| R4 | **Batched, SIMD-shaped algorithms** over per-item optimal ones | 1 s → 4.4 ms (A3.3) |
+| R5 | **Representation and kernel are co-designed** with the data | 8-bit tables vs PCA (A3.1); contrast decides bits (A3.5) |
+| R6 | **Proof when affordable, calibrated otherwise, never silent** | Ceiling measured (section 4) |
+| R7 | **Adversarial and fault-injection gates before any claim** | Real data missed a 1% bug (A1) |
+| R8 | **Claim only what the engine controls** | H3, H6 failed (round 2) |
+| R9 | **Usefulness is tested, not only validity** | A guard bug made bounds valid but useless (A3.2); pruning ratio vs the float model is a regression test |
 
-| The engine controls (and v2 guarantees or measures) | The engine does not control (v2 provides hooks, not claims) |
-|---|---|
-| Fidelity to the embedding: the exact answer, with a proof | Whether the embedding ranks the right document first |
-| Filters and tenants: never silently wrong at any selectivity | Whether a document is relevant to the user's need |
-| Freshness: write → visible in microseconds | Whether the model uses the context well |
-| Cost: RAM per vector, bytes per query, CPU per query | The embedding model's quality |
-| Determinism and audit: snapshot, provenance, reproducibility | |
-| Memory semantics: time, provenance, consolidation, erasure | |
-
-**Objective.** For a query under a contract, return the exact (or contractually bounded) answer within
-scope, as cheaply as the hardware allows, with a certificate and provenance, and never be silently
-wrong. Quality improvements (hybrid lexical, rerankers, feedback) plug in on top, and are measured
-before they are claimed.
-
-## 3. The framework: P · R · O · V · E
+## 3. Architecture
 
 ```
- agent / app ──► contract {scope from auth, guarantee, latency, tokens}  (native API, or an MCP tool)
-                         │
-                ┌────────▼─────────┐
-                │ O  Objective     │  plans the cheapest execution meeting the contract
-                └────────┬─────────┘
-      ┌──────────────────▼───────────────────┐       ┌──────────────────────────────┐
-      │ V  Verified search                   │◄─────►│ R  Retention semantics       │
-      │    bounds → refine → proof           │       │    time, provenance, groups, │
-      └──────────────────┬───────────────────┘       │    erasure, model migration  │
-      ┌──────────────────▼───────────────────┐       └──────────────────────────────┘
-      │ P  Progressive representation        │
-      │    adaptive bit slices per segment   │
-      └──────────────────┬───────────────────┘
-      ┌──────────────────▼───────────────────┐
-      │ E  Execution on hardware             │  SIMD · batching · NUMA · NVMe · GPU · WASM
-      └──────────────────────────────────────┘
-   cross-cutting: quality interface (hybrid, rerank hooks, signals) · isolation and integrity · learning loop
+ contract {scope from auth, guarantee, latency, tokens}  ── native API, HTTP, MCP tool
+        │
+        ▼
+ O  Planner: predicted proof cost = scope bytes × first-pass bits + contrast-predicted survivors
+        │                     ├─ affordable ──► V-proof path
+        │                     └─ not affordable / contract allows ──► V-calibrated path
+        ▼
+ V-proof:  tau0 from a fixed sample ──► one SIMD pass over eligible blocks (16-bit tables, rounded down,
+           saturating) ──► exact for the M lowest bounds → tau1 ──► batched refinement passes ──►
+           canonical exact ──► certificate (scope, bytes, survivors per level, tau, self-check sample)
+ V-calibrated: graph or IVF with conformal guarantee (ConANN, DARTH) ──► certificate states the guarantee
+        │
+ P  per segment: PCA rotation (shared per collection epoch), autotuned bit schedule, dyadic quantile cells
+    with open outer edges, level-1 groups ≤ 4 bits, finer levels as slices, float32 originals cold
+ R  two clocks, provenance, groups, supersession, erasure, several embedding spaces per document
+ E  AVX-512 / AVX2 / NEON / WASM kernels; batched queries; io_uring cold tier; object storage; GPU later
 ```
 
-### P: Progressive representation
+**P, revised.**
+- The **schedule is autotuned per segment** from a proof cost model. Sample pseudo-queries (logged
+  queries, or held-out data points), measure the pruning curve per bit budget, and pick the schedule
+  minimising first-pass bytes plus refinement cost. Measured optimum: 2 bits/dim for SIFT and Deep,
+  3 for OpenAI-3-large.
+- **Relative contrast** (10th-neighbour distance over median distance) is recorded per collection and
+  reported as a *proof difficulty index*. It predicts cost before any query runs.
+- **One rotation per collection epoch**, refitted at major compaction, so a query rotates once (d² work:
+  ~1 ms at d = 1536), not once per segment.
+- **Small scopes skip codes**: below a few thousand vectors, a canonical exact scan is cheaper and
+  trivially proven.
+- **Open outer cells always.** Drift is tested by the adversarial suite.
 
-- **Per segment**, fit a PCA rotation on a sample and give each component
-  `round(0.5 log2(variance / θ))` bits (reverse water-filling) for a schedule of budgets, e.g. 1, 1.5, 2,
-  2.5, 3 and 4 bits per dimension on average. Quantile cell grids are dyadic, so each level refines the
-  previous one, and the levels are stored as **slices**: slice 1 holds level 1, slice 2 only the extra
-  bits, and so on. The rotation is orthogonal, so distances and therefore bounds are exact. *(E2: 10x
-  fewer undecided vectors on text and SIFT; on a flat spectrum, as in GloVe, the allocation falls back
-  to near-uniform by itself.)*
-- **RAM**: slice 1 (48 bytes per vector at d = 384, 16 at d = 128) is always hot; slices 2-4 hot or warm;
-  float32 originals cold in the LSM store. Against float32 that is 25-32x less hot memory per vector.
-- **Writes**: rotate (d² multiply-adds, about 20 µs at d = 384, batched), quantise, append. No graph to
-  repair. Deletes and versions are bits in a visibility bitmap.
-- **Drift**: each segment carries its own rotation and cells; compaction refits them; bounds stay valid
-  throughout.
-- **Models**: Matryoshka models already order dimensions by importance; native binary or int8
-  embeddings are accepted, but float input is kept when available because it gives tighter cells.
+**V, revised.** Certificates carry the self-check sample: for a few thousand already-computed exact
+distances per query, the bounds used are re-verified, so production continuously audits its own proofs.
 
-### R: Retention semantics (what is kept, and what it means)
+**Everything else from v2 stands**: R (retention semantics), O (contracts and partial certificates),
+quality hooks, isolation by construction, the learning loop (exact-repeat proven cache, standing queries).
 
-The original goal, "retaining and finding the proper output", lives here. Agent memory is not a bag of
-vectors:
+## 4. Measured envelope (4 vCPU, AVX-512, shared VM)
 
-- **Two clocks.** Transaction time (when we learned it: the existing MVCC sequence) and valid time (when
-  it was true). "What did the agent know on Tuesday?" and "what was true on Tuesday?" are different
-  queries. (Prior art: SQL:2011 temporal tables; Zep's bi-temporal graph.)
-- **Provenance on every version**: source, writer, trust tier, and signature. Output caps any single
-  source's share, and trust is bounded by provenance rather than by confident-sounding content
-  (after the min(provenance, content) rule of Nous, 2026).
-- **Group, never merge.** Near-duplicates (proven within ε by bounds) form a group that keeps every member
-  and provenance. They are shown once, never deleted: templated documents that differ only in a number
-  must stay distinct.
-- **Supersession, not overwrite.** A newer fact links to the one it supersedes; both remain queryable in
-  time.
-- **Erasure.** A legal delete purges every version past the snapshot horizon, plus caches and standing
-  queries that reference it, and leaves an auditable tombstone.
-- **Embedding-model migration.** One document can hold several embedding spaces: dual-write, background
-  re-embed, evaluate, cut over, with an adapter bridge (Drift-Adapter, EMNLP 2025) while it runs. Today,
-  every vector database forces a full re-index.
+| d | n | Mode | p50 | Bytes per query | Status |
+|---|---|---|---|---|---|
+| 128 | 1M | proof | 4.4 ms | 32 MB (vs 512) | measured, verified |
+| 128 | 1M, ≤ 10% filter | proof | 0.4-2.4 ms | ≤ 31 MB | measured, verified |
+| 96 | 10M | proof | 87 ms (p99 492) | 241 MB (vs 3.8 GB) | measured, verified |
+| 96 | 10M, 0.1-1% filter | proof | 2.4-11.5 ms | 8-66 MB | measured; 1% verified |
+| 96 | 10M, anti-correlated 1% filter | proof | 66 ms | 67 MB | measured, verified |
+| 1536 | 154k | proof | 36 ms | 104 MB (vs 944) | measured, verified |
+| 256 (Matryoshka) | 154k | proof | 7.9 ms | 18 MB | measured, verified |
+| 1536 | 1M | proof | ~230 ms | ~680 MB | **extrapolated**; needs the faster kernel |
 
-### O: Objective contracts
+The first pass is currently compute-bound (~3.4 GB/s against ~20 GB/s of memory bandwidth). Closing
+that gap is the single largest lever (open problem 1).
 
-```
-search(q, contract = {snapshot | as_of_valid_time,
-                      guarantee: "proof" | {"recall": 0.98, "alpha": 0.05} | "fast",
-                      latency_ms, tokens, k_max})          # scope comes from authentication
-→ results, certificate, provenance, explain
-```
+## 5. Use cases: where proofs fit
 
-- `proof`: exact answer with a certificate (V). `calibrated`: conformal guarantee over the query
-  distribution, adopted from ConANN and DARTH. `fast`: best effort, labelled as such.
-- If the deadline arrives first: a **partial certificate**, "proven against 83% of the scope".
-- If no plan can meet the contract: an explicit degradation saying which term failed and why. Never silent.
-- Exposed natively (Python, HTTP) and as an **MCP tool server**, so any agent framework can use the
-  engine as memory without glue code.
-
-### V: Verified search
-
-- **Best-first multi-level refinement**: pop the smallest current bound; refine that vector one slice;
-  an exact pop is final. Refinements are minimal for the bounds available (Seidl and Kriegel, 1998).
-  *(E1: 0 violations.)*
-- **Filters, tenants and visibility are bitmaps** ANDed into each SIMD block, so a filter makes the scan
-  smaller at any selectivity. This removes the filtered-graph dilemma measured in Stage 1: walking only
-  matching nodes dropped recall to 0.06 at 0.1% selectivity, and walking everything kept recall but visited
-  the whole graph.
-- **Inner product** as well as L2: interval arithmetic bounds `q·x` just as it bounds `|q − x|`.
-- **Exact hybrid**: rank-safe BM25 bounds (MaxScore/WAND) plus bound-based rank fusion (EAHR), so the
-  fused top-k is exact too.
-- **Composable proofs**: shards scan independently, share the running k-th distance, and the global
-  certificate is the conjunction of shard certificates.
-- **Scope ceiling (honest)**: a proof is linear in the vectors in scope. At d = 128 one 4-core pass covers
-  1M vectors in about 1 ms; at d = 768 and 10M vectors it is tens of milliseconds. Above that, contracts
-  route to `calibrated`, or to a graph accelerator for huge, unfiltered scopes.
-
-### E: Execution on hardware
-
-| Layer | Design rule | Evidence or source |
-|---|---|---|
-| CPU SIMD | Lookup-table kernels with runtime dispatch: AVX2 (`pshufb`), AVX-512 (`vpermb`: 64-entry tables), NEON/SVE2 (`tbl`), WASM SIMD128 (`i8x16.swizzle`) | H5: 0.87 ms per 1M vectors; Quicker ADC; Elastic simdvec |
-| Batching | Several queries per pass over the codes; agents' multi-query fan-outs are natural batches | H5: 2x throughput at 4-8 queries per pass |
-| Memory | Huge pages for slices, NUMA-local partitions, prefetch; the scan is bandwidth-bound (~19 GB/s on this VM) | H5 |
-| Exact stage | Few vectors; FMA, or AMX/VNNI matrix units when refining batches | H5 CPU flags; Elastic's 7-bit VNNI note |
-| Storage | Cold slices and originals via `io_uring` and an explicit buffer pool, not `mmap` | Crotty et al., CIDR 2022; DiskANN-family I/O studies |
-| Object storage | Cold segments in S3-class storage (~$0.02/GB against ~$5/GB of RAM); slices are sequential, so range reads suit them | turbopuffer's architecture |
-| GPU | The same scan at 1-3 TB/s; batch offload; CAGRA only for huge unfiltered scopes | cuVS guidance: brute force when exact results are required |
-| Edge | The kernel compiled to WASM: private, on-device agent memory in a browser | EdgeVec, WebANNS show the demand |
-
-### Cross-cutting: the quality interface (honest)
-
-- The engine reports **signals** (score gaps, rank stability) without calling them relevance, because
-  H3 shows embedding-only signals reach AUROC 0.53-0.73 at best.
-- **Hooks**: a reranker stage (cross-encoder or LLM judge) under the same contract budget; per-tenant
-  isotonic calibration learned from `feedback(used, cited)`. Each must beat measured baselines before it
-  is enabled by default.
-- **Prompt-cache-aware packing**: deterministic ordering and stable chunk boundaries raise the provider's
-  prefix-cache hit rate. Cached input tokens cost roughly a tenth of uncached ones (RAGCache, Cache-Craft;
-  verify current provider prices). This replaces v1's "best evidence at the edges" heuristic, which
-  scatters the cache.
-
-### Cross-cutting: isolation and integrity
-
-- **Tenants are physical partitions** with their own slices, rotation and bitmaps; scope comes from
-  authentication, never from a client filter.
-- **Encryption at rest per tenant.** Embeddings can be inverted back to text (ALGEN, 2025), and lossy
-  codes still leak.
-- **Write-time hub screening** against a reservoir of recent queries: flag and cap rather than block.
-  Detection is known to be partial against targeted hubs (Black-Hole attack, 2026).
-- Provenance caps in output; signed writes; snapshot-pinned answers for audit.
-
-### Cross-cutting: the learning loop (the three further pieces, after testing)
-
-| Piece | Finding | Role in v2 |
-|---|---|---|
-| Proven semantic cache | H4: never wrong, but reusable for only 0.2-4% of paraphrases (23% when caching the top-1000) | Exact-repeat cache whose entries are invalidated precisely by writes; the large-neighbourhood mode is optional for topic-repetitive workloads |
-| Standing queries | Each write is checked against registered `(q, τ)` with slice-1 bounds, cheap per write | Reactive memory ("tell me when"), plus precise cache invalidation. Continuous queries are known from streaming databases; combining them with proofs is ours |
-| Poisoning screening | Offline detectors exist and are partial | Write-time flagging, provenance caps, and audit, without overclaiming |
-
-## 4. Where ANNEX fits
-
-| Product | Approach | What ANNEX does differently |
-|---|---|---|
-| Pinecone, Qdrant, Milvus, Weaviate | Graph or partition indexes, approximate | Exact with a proof; filters cannot degrade recall; O(d) writes; 25-32x less hot RAM |
-| turbopuffer | Object-storage-first, centroid index, approximate | Same cost thinking for the cold tier, with proofs and memory semantics |
-| LanceDB, sqlite-vec, Chroma | Embedded stores | Embedded *and* server *and* WASM from one kernel, with proofs and time |
-| Zep, Mem0, Letta | Memory layers built on top of databases | Memory semantics (time, provenance, erasure) inside the engine, under its guarantees |
-
-**Where it should not compete:** a single 100M+ vector unfiltered index at sub-millisecond latency.
-
-## 5. The stack, layer by layer
-
-| Layer | What ANNEX meets there | Rule |
-|---|---|---|
-| Hardware | SIMD units, cache and DRAM bandwidth, NUMA, NVMe, GPU, matrix units | Spend bytes, not pointer chases; batch |
-| OS | Page cache, huge pages, `io_uring`, threads | Own the buffer pool; pin hot slices |
-| Language | Rust data plane, Python control plane (PyO3), C ABI, WASM | Unsafe SIMD only behind tested safe interfaces, with scalar references |
-| Engine | WAL, LSM segments, MVCC, payload bitmaps, planner | Keep what Stages 0-1 proved; rebuild the vector data plane |
-| Embedding models | Dimensions, Matryoshka ordering, binary/int8 outputs, versions | Adapt per segment; support several spaces per document |
-| Rankers | BM25, cross-encoders, LLM judges | Hooks under contract budgets; measured before default |
-| LLM | Context window, prefix cache, token price | Deterministic packing; provenance travels with each chunk |
-| Agent / protocol | MCP tools, multi-query fan-out, memory writes | Contracts as tool arguments; fan-outs as batches |
-
-## 6. Other ways considered
-
-| Approach | Strength | Why it is not the core |
-|---|---|---|
-| Graphs (HNSW, DiskANN, CAGRA) | Sublinear search at huge scale | No proof; slow writes; under filters either recall collapses or the walk visits the whole graph (Stage 1: 0.06 recall, or 20k of 20k nodes, at 0.1% selectivity); kept as an optional accelerator |
-| Partitions (IVF, SPANN, SPFresh) | Disk-friendly, cheap | Region bounds fail in high dimensions (H2); used only for routing in calibrated mode |
-| Trees, LSH | Classical guarantees | Collapse in high dimensions (same effect as H2) |
-| Binary or RaBitQ + rerank | Very cheap first pass | Estimates, not bounds; our slice 1 plays the same role and adds the proof |
-| Learned sparse (SPLADE, Seismic) | Strong quality, interpretable | A ranker to plug in; WAND-style bounds make it compatible with proofs |
-| Late interaction (ColBERT, PLAID) | Best single-stage quality | Storage-heavy; **research track**: MaxSim has interval bounds, so a proof-carrying late-interaction engine is plausible |
-| Generative retrieval (DSI) | No index | Cannot absorb writes; no guarantees |
-| Long context instead of retrieval | Simple | Token cost; retrieval still decides what goes in |
-| Retrieval inside attention (KV caches) | Same top-k mathematics | Future market for the inner-product kernel |
-| Knowledge graphs (Graphiti) | Relations and time | Time and provenance adopted into R; graph traversal is not the core |
-
-## 7. What is known, and what is ours
-
-| Element | Prior art | Ours |
-|---|---|---|
-| Lower-bound filter-and-refine; optimal multi-step kNN | VA-file and Seidl-Kriegel (1998) | Bounds from data-adaptive (PCA + rate-allocated) progressive slices, per segment |
-| Progressive bounds from codes | E-RaBitQ, SAQ/CAQ, ANSMET | Certificates surfaced to callers, including partial ones under a deadline |
-| Fast-scan SIMD lookup kernels | Quicker ADC, FAISS fastscan, Elastic simdvec | Bound-preserving rounding; the same kernel from AVX-512 down to WASM |
-| Conformal or declarative recall | ConANN, DARTH | Used as the `calibrated` contract level |
-| Exact hybrid fusion | WAND/MaxScore, TA, EAHR | Integrated with dense proofs |
-| Bi-temporal memory, provenance trust | SQL:2011, Zep, Nous, SAGE-Mem | Inside the engine, under its snapshot and proof machinery |
-| Embedding migration | Drift-Adapter; blue-green re-index | Several spaces per document as a storage feature |
-| Prompt-cache-aware RAG | RAGCache, Cache-Craft | Deterministic packing as an engine output mode |
-| Proof-carrying cache, standing queries with proofs | Heuristic semantic caches; continuous kNN | Proven reuse and precise invalidation (measured: niche but exact) |
-| A contract API with guarantee levels and partial certificates | Not found | Ours |
-
-The contribution is an engine in which every component returns a bound, so the whole answer carries
-one, and which treats agent memory semantics as first-class. Most mechanisms individually are known,
-and are cited.
-
-## 8. Scorecard
-
-| Axis | Metric | Target | Measured so far |
+| Use case | Typical scope | Fit | Mode |
 |---|---|---|---|
-| Correctness | Proof violations against brute force | 0 | 0 / 250 (E1) |
-| Correctness | Filtered recall at 0.1% selectivity, without visiting every node | 1.000 by construction | Graph today: 0.06 (acorn) or a whole-graph walk (traverse) |
-| Cost | Bytes per proven query vs float32 scan | ≤ 1/10 | 1/11 to 1/15 measured (E1); ~1/25 estimated with allocation (E2) |
-| Cost | Bytes vs binary + rerank at recall 1.0 | ≤ 1.5x, with a guarantee | 0.26-0.46x on SIFT/GloVe; ~1.2x on text (estimated from E2, E7) |
-| Speed | First pass, 1M × 128-d, 4 cores | ≤ 1 ms | 0.87 ms; 0.44 ms per query batched (H5) |
-| Speed | Proven top-10 end to end, 1M × 384-d | ≤ 5 ms | To measure (Phase B) |
-| Writes | Insert → visible | ≤ 50 µs | Python HNSW today: 6.5 ms |
-| Memory | Hot RAM per vector, d = 384 | ≤ 64 B | Design: 48 B for slice 1 |
-| Memory semantics | Bi-temporal and erasure test suites | 100% pass | To build |
-| Isolation | Cross-tenant leakage, adversarial suite | 0 | To build |
-| Quality hooks | Each hook beats its baseline before it is a default | Yes | H3, H6 baselines recorded |
-| End to end | LongMemEval and a QA set with a fixed LLM: accuracy and tokens | Report, with audit caveats | To run |
+| Agent long-term memory (per user or agent) | 1k-100k, write-heavy, time filters | **Excellent**: O(d) writes, exact, time and provenance | proof |
+| Multi-tenant SaaS RAG | 10k-2M per tenant, ACL filters | **Strong**: isolation by construction, filters cheapen proofs | proof; calibrated for the largest tenants |
+| Compliance, legal, medical retrieval | any; audit matters | **Strong**: reproducible answers, erasure, provenance | proof |
+| Near-duplicate and threshold queries ("all within ε") | any | **Strong**: bounds prune range queries the same way | proof (range contract) |
+| On-device and edge memory | 1k-100k | **Strong** once compiled to WASM | proof |
+| Code search per repository | 10k-1M | Good | proof |
+| Enterprise search, 10M-1B unified corpus | huge | Partial: proofs only for filtered subsets | calibrated |
+| Recommendations, ads, high-QPS single index | huge, approximate is fine | **Poor**: graphs win | not targeted |
+| Retrieval inside attention (KV caches) | per token, microseconds, GPU | Research only | research |
 
-## 9. Keep, rebuild, park
+## 6. Factor review: loophole register
 
-| Part | Decision |
-|---|---|
-| WAL, LSM, recovery, MVCC model, payload index, planner/EXPLAIN, BM25, Raft, server, site, book | **Keep.** MVCC visibility and payload filters become bitmaps |
-| Vector data plane | **Rebuild in Rust**: slices, per-segment PCA allocation, bitmaps, best-first proof search, batched SIMD kernels with runtime dispatch |
-| Python HNSW, PQ, ACORN | **Park.** The graph may return as a Rust accelerator for huge unfiltered scopes |
+| Factor | Risk | Status | Resolution |
+|---|---|---|---|
+| Floating-point rounding in bounds | A bound above the true distance | **Tested** | Widen finite endpoints, relative guard, canonical float64 exact; bound self-checks: 0 / 8.2M |
+| float32 exact distances | Wrong exact answers at near-ties | **Tested** (11 cases) | Canonical float64 (R1) |
+| Drift outside fitted cells | Invalid bounds | **Tested** | Open outer cells; adversarial drift suite |
+| Ties and duplicates | Non-deterministic answers | **Tested** | Tie-break by id; duplicate suites |
+| Lookup-table precision | Bounds valid but useless | **Found and fixed** | 16-bit tables; pruning-ratio regression tests (R9) |
+| u16 sum overflow at high d | Wrapped sums would be invalid bounds | **Designed out** | Saturating adds (only lower a bound); tested at d = 1536 |
+| Variance concentration vs packing | Level-1 bits > 4 overflow a group | **Found and fixed** | Build-time assertion; cap level 1 at 4 bits |
+| Per-query O(n) work | Filters do not speed up | **Fixed** | R3 |
+| High-dimensional, low-contrast embeddings | Proofs cost more | **Measured** | Autotuned schedule; difficulty index; ceiling routed to calibrated mode |
+| Anti-correlated filters | Up to 77% of eligible vectors refined | **Measured** | Contract latency cap → partial certificate; planner predicts from contrast |
+| Adversarial queries (cost DoS) | Worst case = scan everything exactly | Designed | Latency cap and partial certificates; per-tenant budgets |
+| Many segments | Rotation and table setup per segment | Designed | One rotation per epoch; tables per query, not per segment |
+| Replica divergence | Different indexes on replicas | **Turned into a property** | Exact answers are identical anyway (R1) |
+| Upstream embedding non-determinism | The "same" text embeds slightly differently | Out of scope, stated | Exactness is relative to stored vectors |
+| Chunks vs documents | Top-k chunks are not top-k documents | Designed | Document bound = minimum chunk bound; still provable |
+| Large k (100-1000) | Larger tau, more survivors | **Open** | Measure |
+| Inner product (unnormalised MIPS) | Not yet exercised | **Open** | Interval bounds hold mathematically; must be tested like L2 |
+| Erasure and derived models | Rotations and cell edges are fitted on data that may later be erased | Designed | Refit at compaction after erasure; documented timeline incl. WAL |
+| Black-Hole and hubness poisoning | Planted vectors dominate results | **Open** (H7 inconclusive) | Reproduce the published attack with its code; then test screening |
+| Embedding inversion | Stored vectors reveal text | Designed | Per-tenant encryption at rest; codes treated as sensitive |
+| Calibrated mode correctness | Guarantees are marginal over queries | Adopted, cited | State "marginal" in every certificate |
 
-## 10. Phases
+## 7. Prior art, verified, and what remains ours
 
-| Phase | Work | Exit |
+| Element | Prior art (read in full or at source) | Ours, quantified |
 |---|---|---|
-| A (mostly done) | 9 experiments. Remaining: Rust end-to-end proof prototype at 1M/10M with filters; 768/1024-d and Matryoshka models; a GPU run if hardware is available | Section 8 rows that are "to measure" in Phase A |
-| B | Rust data plane and Python API; replaces the vector path behind the existing `Collection` | 0 violations; latency and memory targets |
-| C | Contracts, partial certificates, calibrated level, EXPLAIN certificates, MCP server | Every query meets its contract or reports precisely why not |
-| D | Retention semantics: two clocks, provenance, groups, supersession, erasure, multiple spaces | Temporal and erasure suites |
-| E | Exact hybrid, quality hooks, cache-aware packing, feedback calibration | Each hook beats its recorded baseline |
-| F | Tenant partitions, encryption, hub screening, provenance caps | Security suites |
-| G | Sharded proofs, object-storage tier, GPU path, WASM build | Linear scaling; edge demo |
-| Research | Proof-carrying late interaction; learned relevance calibration from feedback | Paper-grade results or dropped |
+| Filter-and-refine kNN, optimal refinement | VA-file (VLDB 1998); Seidl and Kriegel (SIGMOD 1998): provably fewest candidates | Batched, SIMD-shaped refinement (R4) |
+| Exact dense ranking from deterministic intervals | **EAHR** (arXiv 2608.07152, 2026): per-vector int8 + Cauchy-Schwarz residual, float32 refinement, Qdrant path, finite-precision guard | Progressive multi-level, per-dimension intervals: **24-48 B vs 104-388 B first pass; 32 MB vs 132 MB per query at SIFT 1M**. EAHR's single level is tighter (0.02-0.03% refined) |
+| PCA + bit allocation | **SAQ** (SIGMOD 2026): dynamic-programming allocation for *estimates* | Allocation for *bounds*, nested dyadic levels, autotuned per segment |
+| Conformal recall | ConANN (PVLDB 19(1), 2025): IVF, distribution-free false-negative control; DARTH (SIGMOD 2026) | Used as the calibrated contract level |
+| Exact hybrid fusion | EAHR, WAND/MaxScore, Threshold Algorithm | Integrated with progressive dense proofs |
+| Fast-scan lookup kernels | Quicker ADC, FAISS fastscan, Elastic simdvec | 16-bit tables required by variance-concentrated codes; bound-preserving rounding |
+| Memory semantics, provenance trust | SQL:2011; Zep; Nous (preprint, 2026); SAGE-Mem (ICML 2026) | Inside the engine, under snapshots and proofs |
+| Embedding migration | Drift-Adapter (EMNLP 2025) | Several spaces per document |
+| **Not found in prior art** | | Contracts with partial certificates; representation independence as a design property; production bound self-auditing; the verification methodology (adversarial suites + fault injection + bound-level checks) |
 
-## 11. Risks and open questions
+## 8. Open problems, ranked
 
-- **Numbers come from a shared 4-vCPU VM** and NumPy models; Phase B must reproduce them in the engine.
-- **High-dimensional models** (768-1536-d): slice-1 bytes grow linearly with d, so the proof-scope ceiling
-  drops. Matryoshka ordering and allocation should offset part of it; measure in Phase A.
-- **Flat spectra** (GloVe-like) gain nothing from allocation; there the bounds rely on more bits.
-- **Quality is mostly outside the engine.** v2 commits to measuring hooks, not to promising answers.
-- **Scope**: Phases B-D are a large rebuild of the data plane. Phase A's remaining checks are cheap and
-  come first.
+1. **First-pass kernel speed with 16-bit tables** (3.4 → ≥ 15 GB/s): split byte tables with paired `pshufb`,
+   `vpermi2w` over two groups, batching several queries per pass. Decides the proof-scope ceiling.
+2. **Autotuner and proof cost model**: predict survivors from contrast and spectrum; choose schedules
+   per segment; validate the predictions.
+3. **High-dimensional cost**: 1536-d at 1M is extrapolated at ~230 ms. Test Matryoshka-aware schedules
+   (exact over truncated prefixes as a first level).
+4. **Large k, inner product, range queries**: untested.
+5. **Anti-correlated filters**: predict them and route early.
+6. **Poisoning**: reproduce Black-Hole with the authors' code; re-test screening.
+7. **End-to-end quality**: LongMemEval and a QA set with a fixed LLM, with hooks measured against baselines.
 
-## Sources
+## 9. Phases
 
-- Seidl and Kriegel, *Optimal multi-step k-nearest neighbor search*, SIGMOD 1998. Weber, Schek and Blott (VA-file), VLDB 1998.
-- [SAQ (E-RaBitQ, CAQ)](https://arxiv.org/html/2509.12086); [ANSMET, ISCA 2025](https://people.iiis.tsinghua.edu.cn/~huanchen/publications/ansmet-isca25.pdf); [Quicker ADC](https://arxiv.org/pdf/1812.09162); [Elastic simdvec](https://www.elastic.co/search-labs/blog/vector-search-simd-optimization-simdvec); [Elastic BBQ SIMD](https://www.elastic.co/search-labs/blog/bbq-vector-comparison-simd-instructions).
-- [ConANN, VLDB 2025](https://www.vldb.org/pvldb/vol19/p29-horchidan.pdf); [DARTH, SIGMOD 2026](https://arxiv.org/pdf/2505.19001).
-- [EAHR: exact adaptive hybrid retrieval](https://arxiv.org/pdf/2608.07152).
-- [ANN Search: Recall What Matters](https://arxiv.org/html/2606.04522v1).
-- [RAGCache](https://arxiv.org/pdf/2404.12457); [Cache-Craft](https://arxiv.org/html/2502.15734v1); [Fusion RAG Cache](https://arxiv.org/pdf/2601.12904).
-- [Drift-Adapter, EMNLP 2025](https://arxiv.org/pdf/2509.23471).
-- [Nous: provenance-capped memory](https://arxiv.org/pdf/2606.22030); [SAGE-Mem, ICML 2026](https://icml.cc/virtual/2026/67447); [Mem0 benchmark survey](https://mem0.ai/library/agent-memory/ai-memory-benchmarks-in-2026).
-- [Adversarial Hubness Detector](https://arxiv.org/abs/2602.22427); [Black-Hole attack](https://arxiv.org/pdf/2604.05480); [ALGEN embedding inversion](https://arxiv.org/pdf/2502.11308).
-- [turbopuffer architecture](https://jxnl.co/writing/2025/09/11/turbopuffer-object-storage-first-vector-database-architecture/); [cuVS CAGRA guide](https://docs.nvidia.com/cuvs/user-guide/api-guides/indexing-guide/cagra); [I/O optimisations for disk ANN](https://arxiv.org/pdf/2602.21514); [FreshDiskANN](https://arxiv.org/pdf/2105.09613).
-- [WebANNS](https://arxiv.org/html/2507.00521v2); [EdgeVec](https://docs.rs/crate/edgevec/0.9.0).
-- Crotty, Leis and Pavlo, *Are You Sure You Want to Use MMAP in Your Database Management System?*, CIDR 2022.
-- [Qdrant on filtered search](https://qdrant.tech/blog/filtered-vector-search-acorn/); [Matryoshka Representation Learning](https://arxiv.org/pdf/2205.13147).
+| Phase | Work | Exit criterion |
+|---|---|---|
+| A2 (next) | Open problems 1-4 inside the prototype | 1M × 128 ≤ 2 ms p50; 1M × 1536 ≤ 50 ms; autotuner within 20% of the best schedule; k = 100, MIPS and range verified |
+| B | Port the prototype into the engine behind `Collection` | Release gates: adversarial suites, fault injection caught, 0 bound violations |
+| C | Contracts, planner, partial certificates, calibrated mode, EXPLAIN, MCP server | Every query meets its contract or reports why |
+| D | Retention semantics | Temporal and erasure suites |
+| E | Hybrid, quality hooks, prompt-cache-aware packing | Each hook beats its recorded baseline |
+| F | Isolation, encryption, poisoning defences | Security suites, including the reproduced attack |
+| G | Sharding, object-storage tier, GPU, WASM | Linear scaling; edge demo |
+
+## 10. Scorecard
+
+| Metric | Target | Now |
+|---|---|---|
+| Wrong answers (independent verifier) | 0 | 0 / 1,490 queries (SIFT, Deep, OpenAI, adversarial) |
+| Invalid bounds (self-check) | 0 | 0 / 8.2M |
+| Deliberate faults caught by the gates | 100% | 8/8 (reference), 1/1 (Rust, bound level) |
+| Proven top-10, 1M × 128, 4 cores | ≤ 2 ms | 4.4 ms |
+| Proven top-10, 1M × 1536, 4 cores | ≤ 50 ms | ~230 ms (extrapolated) |
+| Bytes vs closest prior art (EAHR int8) | ≤ 1/3 | ~1/4 (SIFT 1M) |
+| Filtered, ≤ 1% selectivity, 1M | ≤ 1 ms | 0.4-0.7 ms |
+| Insert latency | ≤ 50 µs | not yet in the engine |
+
+## Sources (checked at source this round)
+
+- Seidl and Kriegel, *Optimal Multi-Step k-Nearest Neighbor Search*, SIGMOD 1998 ([PDF](https://www.dbs.ifi.lmu.de/Publikationen/Papers/SIGMOD98.pdf)). Weber, Schek and Blott, VA-file, VLDB 1998.
+- [EAHR: Exact Adaptive Hybrid Retrieval Without Fixed Top-L Cutoffs](https://arxiv.org/abs/2608.07152), arXiv, Aug 2026.
+- [SAQ](https://arxiv.org/abs/2509.12086), accepted at SIGMOD.
+- [ConANN](https://www.vldb.org/pvldb/vol19/p29-horchidan.pdf), PVLDB 19(1), 2025. [DARTH](https://arxiv.org/abs/2505.19001), SIGMOD 2026.
+- [ANN Search: Recall What Matters](https://arxiv.org/abs/2606.04522), arXiv 2026.
+- [Drift-Adapter](https://arxiv.org/abs/2509.23471), EMNLP 2025. [Nous](https://arxiv.org/abs/2606.22030), preprint 2026. [RAGCache](https://arxiv.org/abs/2404.12457), arXiv 2024.
+- [ALGEN](https://arxiv.org/abs/2502.11308), 2025. [Adversarial Hubness Detector](https://arxiv.org/abs/2602.22427), 2026. [Black-Hole attack](https://arxiv.org/abs/2604.05480), accepted at VLDB 2027.
+- Data: ann-benchmarks SIFT-128, GloVe-100, Deep-image-96 (with publisher ground truth); BEIR SciFact, NFCorpus, Quora; [Qdrant DBpedia OpenAI text-embedding-3-large 1536](https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M).
