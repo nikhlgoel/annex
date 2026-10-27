@@ -1,15 +1,16 @@
-# PROVE v4: a proof-carrying memory engine for AI systems
+# PROVE v5: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, fourth revision (2026-10-27). Core prototype in `benchmarks/experiments/proofscan/`;
-  nothing is in the engine yet.
-- **Supersedes**: v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
-- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-4. Numbers are measured there or cited;
+- **Status**: Proposed, fifth revision (2026-10-27). Core prototype in `benchmarks/experiments/proofscan/`;
+  the write-path rules R16-R18 and R21 are already in today's engine (round 5 fixes); the rest is not.
+- **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
+- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-5. Numbers are measured there or cited;
   extrapolations are labelled.
-- **How this version was made**: by attacking the framework from five sides (mathematics, generated
-  stress scenarios, the AI client, the semantics under concurrency, and deployment hazards) and changing
-  the design wherever an attack succeeded.
+- **How this version was made**: v4's six open problems were each built and then attacked under deployment
+  conditions (other machines, other clients, many writers, delayed networks, hostile users). Building the
+  test suites for them exposed nine defects in today's engine, two of which deleted data; they are fixed,
+  and the rules below exist so the new engine cannot reintroduce them.
 
-## 0. In six lines
+## 0. In seven lines
 
 1. ANNEX returns the **exact** nearest vectors with a **certificate**: proof that nothing excluded could be closer.
 2. Two proof strategies, both exact: a **plain canonical scan** (every distance computed) for small scopes, and
@@ -22,8 +23,24 @@
 5. Rules that contradict each other are **ranked explicitly**: legal erasure outranks snapshot repeatability,
    and the certificate says so.
 6. The engine promises only what it controls: exactness, filters, freshness, cost, audit, memory semantics.
+7. Writes are as strict as reads: atomic, conflict-checked on everything read and written, never coerced,
+   and scoped by who wrote them, not by what they say.
 
-## 1. What round 4 found, and what changed
+## 1. What round 5 found, and what changed
+
+| Attack | Finding | Design change |
+|---|---|---|
+| Build the autotuner; validate on 5 datasets it was not fitted on | Survivor fractions predicted well (error 0.007); the first cost model chose plain at Deep 300k: **5.45x slower** | Constants fitted on relative error: right in 19/20, worst 1.35x, at this VM's ±20% noise floor; per-machine calibration |
+| Run the proof on x86 AVX-512, x86 scalar, aarch64, wasm32 | **0 mismatches in 52 runs**, bit for bit, across machines, kernels, threads, schedules, plain vs progressive | R1 holds in practice; the suite gates every new kernel. Node 22.22's WASI host crashes (GC in a fast API call): pin runtimes |
+| Implement erasure-safe edge sync; check it under a delaying, duplicating network | Textbook tombstone collection at causal stability **resurrects erased data** from a stale state (2 and 3 replicas) | R19: two-stage erasure; refuse states older than a collected tombstone |
+| Reproduce Black-Hole (1% poisoning) | Cluster-centroid attack reaches 46-53% of queries; centroid screens block 62-99%; reservoir screen ~0 | Screens are signals; per-source caps bound damage; R20 |
+| Simulate MINJA's retrieval half in its own regime | Filtering by the queried entity, the fix agents need for recall, delivers the injection to **100%** of victim queries | R20: retrieval scope comes from write authority |
+| Many agents, malformed tool calls, the HTTP API | **9 engine defects**: `DELETE /v1/collections/%2E%2E` and `drop_collection("")` deleted directories; id `..` dropped a collection; partial transactions; torn snapshots; lost deletes and updates; coerced inputs; data-dependent filter errors | Fixed with 48 tests; R16-R18, R21 |
+
+Round 4's findings (derived guard, plain-scan crossover, space guard, erasure vs snapshots) stand; see
+v4 (`2acadeb`) and RESULTS rounds 1-4.
+
+<details><summary>Round 4 table (kept for reference)</summary>
 
 | Attack | Finding | Design change |
 |---|---|---|
@@ -36,6 +53,8 @@
 | Malformed filters from an agent | Today's ANNEX returns 0 hits silently for a typo, a wrong type, a wrong case | **Filter diagnostics**; strict mode turns them into errors |
 | Exhaustive exploration of the semantics | Snapshot repeatability and immediate erasure cannot both hold; caches and fitted models retain erased data unless purged; standing queries must run at commit | **Erasure outranks snapshots** with redaction markers; cache keyed by snapshot; purge and refit on erasure |
 | Harness hygiene | A scripted edit matched nothing silently; the verifier passed a stale result file after an engine crash | Every tool in the verification chain fails loudly (rule R15) |
+
+</details>
 
 ## 2. Design rules
 
@@ -58,6 +77,12 @@ Each rule exists because a measured failure required it.
 | R13 | **Rank conflicting guarantees explicitly**: legal erasure > snapshot repeatability > cache reuse; the certificate reports which applied |
 | R14 | **Time is never read from a clock for correctness**: transaction time is the log position; valid time comes from the client |
 | R15 | **The verification chain must fail loudly**: no stale outputs, asserted edits, independent verifiers |
+| R16 | **Every multi-document write is one logged unit**: validated before the first write, applied on recovery only if its commit marker is durable, and a failure half-way stops writes until recovery |
+| R17 | **Readers see only complete writes, and transactions check what they read as well as what they wrote**: snapshots use the last fully applied position; any write, including a delete, after a read or a start is a conflict |
+| R18 | **Names and identifiers survive every transport**: anything that becomes a path is validated where it becomes one; ids a client library would rewrite (dot segments) are refused; destructive calls never take their target from something a client can rewrite |
+| R19 | **Erasure has two stages and leaves no payload**: applied locally, then stable on every replica, and the receipt says which. Tombstones carry no payload, are collected only at stability, and replicas refuse states older than a collected tombstone. Delete is not erasure until the bytes are gone from every file |
+| R20 | **Retrieval scope comes from write authority, never from content**: a record is retrievable under an entity or a shared scope only if a principal authorised for it wrote or promoted it; provenance travels with every hit. Geometric screening is a signal, not a defence |
+| R21 | **Inputs are refused, never coerced**: no flattening of shapes, no undefined directions (zero vectors under cosine), no k < 1, no filter whose meaning depends on the data it meets |
 
 ## 3. Architecture
 
@@ -86,6 +111,14 @@ filter diagnostics; consistency level and log position read; redactions applied 
 - `consistency`: linearizable (leader read), `snapshot s`, or bounded staleness; partitions and replicas
   report which they delivered.
 - `strict`: unknown fields, type mismatches and space-guard failures become errors instead of warnings.
+
+**Added in v5**:
+- Every hit carries its provenance (writing principal, promotion, source); every write carries the
+  principal it is authorised as (R20).
+- Every read returns the version it saw; writes may name it (`if_version`), so stateless HTTP and MCP
+  agents get compare-and-set (R17).
+- An erasure receipt states `applied` or `stable`, and lists replicas or devices still holding the payload
+  (R19).
 
 ## 4. Numerical soundness, derived
 
@@ -122,10 +155,10 @@ earns its place in large tenants, enterprise subsets and anything above the cros
 
 ## 6. Hazard register
 
-These are the conditions a deployed system meets. Each row names the hazard, its source, what v4 does,
-and its status (**T**: tested, **D**: designed, **O**: open).
+These are the conditions a deployed system meets. Each row names the hazard, its source, what v5 does,
+and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5 are marked ▲.
 
-| Area | Hazard | Source | v4 response | Status |
+| Area | Hazard | Source | v5 response | Status |
 |---|---|---|---|---|
 | Numerics | Invalid bounds from rounding | Round 4 N1 | Derived guard (§4) | T |
 | Numerics | Exactness broken by float32 | Round 3 A1 | Canonical float64 | T |
@@ -138,24 +171,29 @@ and its status (**T**: tested, **D**: designed, **O**: open).
 | AI client | Token budget measured with the wrong tokenizer | reasoning | Contract carries tokenizer id; counts are per tokenizer | D |
 | AI client | Agent requests huge k or floods queries | reasoning | Per-tenant budgets; partial certificates | D |
 | AI client | Agent re-ingests its own outputs (memory pollution loops) | reasoning | Provenance marks model-generated writes; duplicate groups; caps per source in output | D |
-| AI client | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704) | Per-user isolation, write authorisation separate from read, provenance trust caps | D |
-| AI client | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076) | Optimistic transactions with conflict errors (exist in ANNEX); isolation level in the contract | D |
+| AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2 | R20: scope from write authority; provenance on every hit. Entity filters alone deliver the injection to 100% of victim queries | T (simulated retrieval) |
+| AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T (engine), D (`if_version`) |
+| AI client ▲ | Malformed tool-call arguments (shapes, zero vectors, k ≤ 0, huge or NUL ids, operator typos) | round 5 B8-B9 | R21: refused with a reason, never coerced | T |
+| Interface ▲ | Path traversal through collection names; ids rewritten by HTTP clients; URL-shaped ids | round 5 B1-B3 | R18 | T |
+| Interface ▲ | API unauthenticated unless a key is set | round 5 H2 | Authentication on by default; principals feed R20 | O |
 | Protocol | MCP tool poisoning, descriptor changes after approval | [arXiv 2512.06556](https://arxiv.org/html/2512.06556v1), [2603.22489](https://arxiv.org/abs/2603.22489) | Static, versioned tool descriptors; least privilege; no server-initiated sampling | D |
 | Security | Embedding inversion | ALGEN | Per-tenant encryption at rest | D |
-| Security | Black-Hole and hubness poisoning | VLDB 2027 paper | Write-time screening; reproduce the real attack first | O |
+| Security ▲ | Black-Hole and hubness poisoning | [arXiv 2604.05480](https://arxiv.org/abs/2604.05480); round 5 A1 | Centroid screens as signals (block 62-99%); per-source caps (≤ 1 of 10 slots); R20 for shared scopes | T (partial) |
 | Network | Partition, high latency, lossy links | reasoning | Consistency level in the contract; Raft; certificates state what was delivered | D |
 | Network | Clock skew | reasoning | R14: no wall clock in correctness | D |
-| Network | Offline edge memory syncing with a server | reasoning | **Open**: merge semantics for two memories that diverged | O |
-| Hardware | No AVX-512 (older x86, ARM, WASM) | R1 | Kernel fallbacks with identical answers; cross-architecture differential CI | D |
+| Network ▲ | Offline edge memory syncing with a server | round 5 S1 | Causal merge with siblings; R19 tombstone rule; lease after which an unsynced device wipes the scope | T (model), D (lease) |
+| Hardware ▲ | No AVX-512 (older x86, ARM, WASM) | R1; round 5 C | Scalar fallback bit-identical to AVX-512 on x86, aarch64, wasm32 (52 runs); NEON and AVX2 kernels must pass the same suite | T (scalar), O (NEON, AVX2) |
+| Runtime ▲ | Host runtime bugs (Node 22.22 WASI crashes once ~17 MB is read) | round 5 C | Pin the host runtime per release; run the determinism suite on it | T |
 | Hardware | Bit flips in stored codes | reasoning | Block checksums; production self-check sample | D |
 | Hardware | Thermal throttling, noisy neighbours | reasoning | Latency budgets → partial certificates | D |
 | Lifecycle | Embedding-model upgrade | Drift-Adapter | Several spaces per document; space guard catches mixed use | D |
 | Lifecycle | Index format upgrade | R1 | Differential replay: old vs new format must answer identically | D |
-| Lifecycle | Silent data loss after crash recovery (seen in ZVec) | [postmortem](https://community.temporal.io/t/postmortem-silent-data-loss-in-an-in-process-vector-store-and-the-case-for-durable-execution/19749) | WAL plus recovery tests that compare against a write log, not a count | D (ANNEX has torn-write tests) |
+| Lifecycle ▲ | Silent data loss after crash recovery (seen in ZVec); half-applied transactions | [postmortem](https://community.temporal.io/t/postmortem-silent-data-loss-in-an-in-process-vector-store-and-the-case-for-durable-execution/19749); round 5 B4 | R16: commit markers in the log; recovery drops unmarked transaction frames | T |
+| Lifecycle ▲ | Delete leaves the vector's bytes in segment files until an internal compaction | round 5 E1 | R19: an erase operation that rewrites affected segments and reports when the bytes are gone | O |
 | Semantics | Erasure vs snapshot repeatability | N6 | Erasure outranks; redaction markers | T (model) |
 | Semantics | Stale caches, erased data in caches and fitted models | N6 | Snapshot-keyed cache; purge and refit on erasure | T (model) |
 | Operations | Wrong metric or dimension at collection creation | reasoning | Validation at creation and at every write; space guard | D |
-| Operations | Proof cost regressions from a bad schedule | N3 | Autotuner with pruning-ratio regression tests | D |
+| Operations ▲ | Proof cost regressions from a bad schedule or plain/progressive choice | N3; round 5 T | Autotuner: 19/20 right, worst 1.35x; constants calibrated per machine; validation set grows with every new dataset | T (one machine) |
 | Legal | Data residency, audit | reasoning | Tenant placement; certificates and provenance as the audit record | D |
 | Quality | No relevant document exists (RAG failure point 1) | [Barnett et al., 2024](https://arxiv.org/abs/2401.05856); H3 | Signals and hooks, not verdicts | T (signals weak) |
 
@@ -166,11 +204,17 @@ and its status (**T**: tested, **D**: designed, **O**: open).
 3. **Fault injection**: every new bound path ships with a deliberate fault the gates must catch.
 4. **Generative scenarios**: the 400-scenario generator (and growing) runs on every change; any failure is
    kept as a replayable seed.
-5. **Model checking**: the semantics model grows with each new feature (transactions, sync, replication);
-   a TLA+ specification follows for the replicated case.
-6. **Cross-architecture determinism**: x86 AVX-512, AVX2, ARM NEON and WASM must return bit-identical answers.
-7. **Red team**: reproduce published attacks (Black-Hole, MINJA, MCP tool poisoning) before claiming defences.
-8. **Real workloads**: agent-memory benchmarks (LongMemEval), MCP clients, multi-agent concurrency.
+5. **Model checking**: the explicit-state checkers (`model_check.py`, `sync_model.py`, `sync_impl_model.py`,
+   `replication_model.py`) grow with each feature. A model must check an *implementation* against a
+   specification; a model that computes its own invariants proves nothing (round 5 caught two such).
+   TLA+/TLC when the toolchain can be fetched (blocked by HTTP 429 in round 5).
+6. **Cross-architecture determinism**: `crossarch.py`: every kernel and runtime must return bit-identical
+   answers and work counters.
+7. **Red team**: reproduce published attacks in the regime they were published in before claiming a
+   defence (round 5's first MINJA simulation looked safe only because its regime was wrong).
+8. **Engine abuse suites** (`agents/`): many agents, malformed tool calls, the HTTP surface against a real
+   server. Every defect gets a regression test that fails on the old engine.
+9. **Real workloads**: agent-memory benchmarks (LongMemEval), MCP clients.
 
 ## 8. Prior art, verified, and what remains ours
 
@@ -184,20 +228,23 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 
 ## 9. Open problems, ranked
 
-1. **Autotuner and cost model.** It decides plain vs progressive and the schedule. Being wrong costs up to 8x.
-2. **First-pass kernel speed** with 16-bit tables (~3.4 GB/s now). It moves the crossover and the ceiling.
-3. **Offline edge sync semantics**: two memories that diverged must merge without violating erasure or provenance.
-4. **Reproduce Black-Hole and MINJA** against the system; then test defences.
-5. **Large k, inner product, range queries**: untested.
-6. **Cross-architecture determinism**: untested (x86 only so far).
+1. **Erasure end to end**: delete is not erasure on disk today; an erase operation with two-stage receipts
+   (R19) across segments, caches, fitted models, replicas and edge devices.
+2. **Authority-scoped memory (R20)** with authentication on by default; promotion workflow for shared scopes.
+3. **First-pass kernel speed** (~3.4 GB/s) and NEON/AVX2 kernels, gated by the determinism suite.
+4. **Autotuner in Rust**, per-machine calibration, and a validation set beyond 20 decisions on one machine.
+5. **Agent interfaces**: `if_version` compare-and-set, schema-aware filter diagnostics, an MCP server with
+   static descriptors.
+6. **Large k, inner product, range queries**: untested.
 7. **End-to-end quality**: LongMemEval and QA with a fixed LLM.
 
 ## 10. Phases
 
 | Phase | Work | Exit |
 |---|---|---|
-| A3 (next) | Autotuner + cost model; faster 16-bit kernel; k/MIPS/range; ARM and WASM determinism | Planner picks the faster strategy in ≥ 95% of the crossover sweep; gates pass on every architecture |
-| B | Port into the engine behind `Collection`, with space guard and filter diagnostics | All verification-program gates |
+| A3 | Autotuner + cost model; ARM and WASM determinism | **Met in round 5** (19/20, 95% within 20%; 52/52 identical) |
+| A4 (next) | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Determinism suite passes on every kernel; tuner validation holds on a second machine |
+| B | Port into the engine behind `Collection`, with space guard and filter diagnostics, keeping R16-R21 | All verification-program gates, including the abuse suites |
 | C | Contracts, certificates, consistency levels, strict mode, MCP server with static descriptors | Every query meets its contract or reports why |
 | D | Retention semantics incl. erasure-with-redaction | Model-checked semantics; temporal and erasure suites |
 | E | Hybrid, quality hooks, packing | Each hook beats its baseline |
@@ -213,3 +260,5 @@ All v3 sources (checked at source), plus:
 - [S-Bus: multi-agent state coordination](https://arxiv.org/pdf/2605.17076) (preprint).
 - [ZVec silent data loss postmortem](https://community.temporal.io/t/postmortem-silent-data-loss-in-an-in-process-vector-store-and-the-case-for-durable-execution/19749); [Pinecone March 2023 incident](https://www.pinecone.io/blog/march-1-2023-incident/).
 - Higham, *Accuracy and Stability of Numerical Algorithms* (2nd ed.), ch. 3, for the g_m dot-product error bound.
+- [Black-Hole attack on vector databases](https://arxiv.org/abs/2604.05480) (VLDB 2027), reproduced in round 5.
+- RFC 3986 §5.2.4 (remove_dot_segments), why ids `.` and `..` cannot travel in a URL path.
