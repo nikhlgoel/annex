@@ -1,11 +1,12 @@
 # PROVE v5: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, fifth revision (2026-10-27), updated after round 6. Core prototype in
+- **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6 and 7 (phase A4: AVX2 and NEON
+  kernels, any k, radius and inner-product queries in the prototype). Core prototype in
   `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18 and R21 (round 5), erasure (R19)
   for a single store, its backups and its Raft replicas, filter diagnostics, compare-and-set and protected
   mode (round 6). The rest is not.
 - **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
-- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-5. Numbers are measured there or cited;
+- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-7. Numbers are measured there or cited;
   extrapolations are labelled.
 - **How this version was made**: v4's six open problems were each built and then attacked under deployment
   conditions (other machines, other clients, many writers, delayed networks, hostile users). Building the
@@ -245,11 +246,13 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 1. **Crypto-erasure**: per-scope keys held outside the storage medium, so destroying a key erases data on
    SSDs, copy-on-write filesystems, storage snapshots and backups, which zero-filling cannot reach.
 2. **Authority-scoped memory (R20)**: principals behind the API key; promotion workflow for shared scopes.
-3. **First-pass kernel speed** (~3.4 GB/s) and NEON/AVX2 kernels, gated by the determinism suite.
-4. **Autotuner in Rust**, per-machine calibration, and a validation set beyond 20 decisions on one machine.
+3. **Native inner-product bounds** (per-cell maximum of y_j·t): reusing distance bounds is exact but loose
+   for long vectors; with lognormal lengths the proof is 1.5-2.4× slower than the plain scan (round 7).
+4. **Autotuner in Rust**, per-machine calibration, and validation on a second, real machine (ARM ran only
+   under emulation, so NEON's speed is unmeasured).
 5. **Agent interfaces**: an MCP server with static descriptors (compare-and-set and filter diagnostics are
    done). Run the TLA+ specification under TLC.
-6. **Large k, inner product, range queries**: untested.
+6. **First-pass speed** beyond the round 7 lane masks (AVX-512 first pass 4.2 ms at SIFT 1M, 1 thread).
 7. **End-to-end quality**: LongMemEval and QA with a fixed LLM.
 
 ## 10. Phases
@@ -257,7 +260,7 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 | Phase | Work | Exit |
 |---|---|---|
 | A3 | Autotuner + cost model; ARM and WASM determinism | **Met in round 5** (19/20, 95% within 20%; 52/52 identical) |
-| A4 (next) | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Determinism suite passes on every kernel; tuner validation holds on a second machine |
+| A4 | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Kernels, any k, radius and inner product **met in round 7** (76 + 304 runs identical; 640 + 400 checks exact). Open: tuner in Rust on a second machine; native inner-product bounds |
 | B | Port into the engine behind `Collection`, with space guard and filter diagnostics, keeping R16-R21 | All verification-program gates, including the abuse suites |
 | C | Contracts, certificates, consistency levels, strict mode, MCP server with static descriptors | Every query meets its contract or reports why |
 | D | Retention semantics incl. erasure-with-redaction | Model-checked semantics; temporal and erasure suites |
