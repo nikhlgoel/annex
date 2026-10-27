@@ -413,3 +413,63 @@ def test_high_cardinality_field_is_refused_but_still_correct(db, vectors):
         PayloadIndex.min_distinct_allowed = 1_000
     assert got == ["u7"]
     assert "uid" not in coll._payload.indexed_fields
+
+
+# -- measured selectivity and the acorn path ---------------------------------
+
+
+@pytest.fixture
+def numbered(db, vectors):
+    coll = db.create_collection("numbered", dim=32)
+    for i, v in enumerate(vectors[:500]):
+        coll.upsert(f"d{i}", v, {"n": i, "even": i % 2 == 0, "team": f"t{i % 5}"})
+    return coll
+
+
+def test_selectivity_is_measured_not_guessed(numbered):
+    from annex.query.filter import compile_filter
+
+    half = numbered._estimate_selectivity(compile_filter({"n": {"$gte": 250}}), None)
+    assert half is not None and 0.4 < half < 0.6
+    exact = numbered._estimate_selectivity(
+        compile_filter({"team": "t2"}), numbered._candidates(compile_filter({"team": "t2"}))
+    )
+    assert exact == pytest.approx(0.2, abs=1e-9)
+    assert numbered._estimate_selectivity(compile_filter(None), None) is None
+
+
+def test_plan_reports_the_measured_selectivity(numbered, vectors):
+    res = numbered.search(vectors[0], k=5, filter={"team": "t2"})
+    assert res.plan["selectivity"] == pytest.approx(0.2, abs=0.01)
+    assert res.plan["payload_candidates"] == 100
+
+
+def _force_graph(coll):
+    """Make the planner choose the filtered graph walk even on a 500-document collection,
+    where a whole-graph walk would otherwise (correctly) be cheaper than acorn."""
+    pl = coll.planner
+    pl.small_collection_threshold = 0
+    pl.scan_speedup = 0.001
+    pl.acorn_min_selectivity, pl.acorn_base, pl.acorn_slope = 0.0, 0.01, 0.0
+
+
+def test_acorn_path_returns_only_matching_documents(numbered, vectors):
+    _force_graph(numbered)
+    res = numbered.search(vectors[3], k=5, filter={"n": {"$lt": 25}}, ef=64)
+    assert res.plan["strategy"] == "ann_graph"
+    assert res.plan["filter_mode"] == "acorn"
+    assert res.hits and all(h.metadata["n"] < 25 for h in res.hits)
+
+
+def test_a_short_acorn_answer_falls_back_to_the_exact_result(numbered, vectors):
+    _force_graph(numbered)
+    real = numbered._index.search
+
+    def starved(*args, filter_mode="traverse", **kw):
+        return [] if filter_mode == "acorn" else real(*args, filter_mode=filter_mode, **kw)
+
+    numbered._index.search = starved
+    res = numbered.search(vectors[400], k=8, filter={"n": {"$lt": 8}}, ef=16)
+    assert res.plan["filter_mode"] == "acorn"
+    assert sorted(h.id for h in res.hits) == sorted(f"d{i}" for i in range(8))
+    assert "fallback" in res.plan
