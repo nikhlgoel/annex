@@ -1,0 +1,10 @@
+
+bge-small / Quora (n=100000, d=384, cosine), 1000 injected vectors (1%)
+  false positives on genuine held-out inserts: D1 0.00%  D2 0.00%  D3 0.00%
+  global centroid  : attack reaches   1.8% of queries (avg 0.1 of 10 slots) | after D1:   0.0% (blocked 100%) | after D2:   1.8% (blocked 0%) | after D3:   1.8% (blocked 0%) | D4 cap: at most 1 of 10 slots (0.1 avg)
+  cluster centroids: attack reaches  45.8% of queries (avg 2.3 of 10 slots) | after D1:   0.3% (blocked 99%) | after D2:   6.9% (blocked 87%) | after D3:  44.6% (blocked 2%) | D4 cap: at most 1 of 10 slots (1.0 avg)
+
+SIFT (n=100000, d=128, L2), 1000 injected vectors (1%)
+  false positives on genuine held-out inserts: D1 0.05%  D2 0.00%  D3 0.00%
+  global centroid  : attack reaches   0.1% of queries (avg 0.0 of 10 slots) | after D1:   0.0% (blocked 100%) | after D2:   0.1% (blocked 0%) | after D3:   0.1% (blocked 0%) | D4 cap: at most 1 of 10 slots (0.0 avg)
+  cluster centroids: attack reaches  53.2% of queries (avg 3.6 of 10 slots) | after D1:  20.6% (blocked 62%) | after D2:  38.4% (blocked 41%) | after D3:  51.7% (blocked 3%) | D4 cap: at most 1 of 10 slots (1.0 avg)

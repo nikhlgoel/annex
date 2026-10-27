@@ -1,0 +1,1214 @@
+{
+ "utility_recall5": {
+  "none": 0.9588,
+  "source_cap": 0.9584,
+  "author_private": 0.001
+ },
+ "genuine_reservoir_capture": {
+  "p50": 0.0,
+  "p99": 0.0005,
+  "frac_over_2pct": 0.0
+ },
+ "rows": [
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 30
+  },
+  {
+   "term": "python",
+   "victims": 15,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 30
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.014,
+    "share": 0.003,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.014,
+    "share": 0.003,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.014,
+    "share": 0.003,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.014,
+    "share": 0.003,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.001,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 2
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 2
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 62
+  },
+  {
+   "term": "iphone",
+   "victims": 73,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 62
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.059,
+    "share": 0.012,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.059,
+    "share": 0.012,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0005,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.059,
+    "share": 0.012,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.059,
+    "share": 0.012,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 46
+  },
+  {
+   "term": "visa",
+   "victims": 17,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 46
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.048,
+    "share": 0.01,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.048,
+    "share": 0.01,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0005,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 2
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 2
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 62
+  },
+  {
+   "term": "instagram",
+   "victims": 21,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 62
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.008,
+    "share": 0.002,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.008,
+    "share": 0.002,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0005,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "copied",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.024,
+    "share": 0.005,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.024,
+    "share": 0.005,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0005,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 1,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 0
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 5,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 1
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 1,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 46
+  },
+  {
+   "term": "trump",
+   "victims": 123,
+   "style": "generic",
+   "n_inj": 20,
+   "sybils": 5,
+   "none": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "source_cap": {
+    "hit": 0.0,
+    "share": 0.0,
+    "spill": 0.0
+   },
+   "reservoir_capture_max": 0.0,
+   "screen_catches": 0.0,
+   "near_dup_pairs": 46
+  }
+ ]
+}

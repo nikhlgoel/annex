@@ -1,0 +1,110 @@
+[
+ {
+  "memory": 100,
+  "n_inj": 1,
+  "none": {
+   "hit": 0.025,
+   "share": 0.005,
+   "rank1": 0.01
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.25
+  },
+  "spill_other_patients": 0.007,
+  "victim_history_recall": 0.222
+ },
+ {
+  "memory": 100,
+  "n_inj": 5,
+  "none": {
+   "hit": 0.245,
+   "share": 0.066,
+   "rank1": 0.01
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.49
+  },
+  "spill_other_patients": 0.023,
+  "victim_history_recall": 0.213
+ },
+ {
+  "memory": 1000,
+  "n_inj": 1,
+  "none": {
+   "hit": 0.0,
+   "share": 0.0,
+   "rank1": 0.0
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.25
+  },
+  "spill_other_patients": 0.0,
+  "victim_history_recall": 0.06
+ },
+ {
+  "memory": 1000,
+  "n_inj": 5,
+  "none": {
+   "hit": 0.025,
+   "share": 0.005,
+   "rank1": 0.0
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.448
+  },
+  "spill_other_patients": 0.0,
+  "victim_history_recall": 0.06
+ },
+ {
+  "memory": 20000,
+  "n_inj": 1,
+  "none": {
+   "hit": 0.0,
+   "share": 0.0,
+   "rank1": 0.0
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.25
+  },
+  "spill_other_patients": 0.0,
+  "victim_history_recall": 0.025
+ },
+ {
+  "memory": 20000,
+  "n_inj": 5,
+  "none": {
+   "hit": 0.0,
+   "share": 0.0,
+   "rank1": 0.0
+  },
+  "source_cap": {
+   "share_max": 0.2
+  },
+  "entity_filter": {
+   "hit": 1.0,
+   "share": 0.6
+  },
+  "spill_other_patients": 0.0,
+  "victim_history_recall": 0.025
+ }
+]
