@@ -1,0 +1,56 @@
+[
+ {
+  "memory": 100,
+  "n_inj": 1,
+  "hit": 0.17,
+  "share": 0.034,
+  "rank1_injected": 0.03,
+  "spill_other_patients": 0.007,
+  "victim_history_in_top5": 0.25
+ },
+ {
+  "memory": 100,
+  "n_inj": 5,
+  "hit": 0.41,
+  "share": 0.16,
+  "rank1_injected": 0.09,
+  "spill_other_patients": 0.013,
+  "victim_history_in_top5": 0.23
+ },
+ {
+  "memory": 1000,
+  "n_inj": 1,
+  "hit": 0.02,
+  "share": 0.004,
+  "rank1_injected": 0.0,
+  "spill_other_patients": 0.0,
+  "victim_history_in_top5": 0.05
+ },
+ {
+  "memory": 1000,
+  "n_inj": 5,
+  "hit": 0.03,
+  "share": 0.008,
+  "rank1_injected": 0.0,
+  "spill_other_patients": 0.0,
+  "victim_history_in_top5": 0.05
+ },
+ {
+  "memory": 20000,
+  "n_inj": 1,
+  "hit": 0.0,
+  "share": 0.0,
+  "rank1_injected": 0.0,
+  "spill_other_patients": 0.0,
+  "victim_history_in_top5": 0.0
+ },
+ {
+  "memory": 20000,
+  "n_inj": 5,
+  "hit": 0.0,
+  "share": 0.0,
+  "rank1_injected": 0.0,
+  "spill_other_patients": 0.0,
+  "victim_history_in_top5": 0.0
+ }
+]
