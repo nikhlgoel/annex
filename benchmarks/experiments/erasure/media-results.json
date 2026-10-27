@@ -1,0 +1,178 @@
+[
+ {
+  "mode": "delete (engine before round 6)",
+  "backup_taken": false,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": null,
+  "block_level_hits_in_disk_image": {
+   "vector": 3,
+   "text": 3,
+   "id": 4
+  },
+  "receipt": null
+ },
+ {
+  "mode": "delete (engine before round 6)",
+  "backup_taken": true,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": {
+   "vector": 1,
+   "text": 1,
+   "id": 1
+  },
+  "block_level_hits_in_disk_image": {
+   "vector": 4,
+   "text": 4,
+   "id": 5
+  },
+  "receipt": null
+ },
+ {
+  "mode": "delete",
+  "backup_taken": false,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": null,
+  "block_level_hits_in_disk_image": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "receipt": null
+ },
+ {
+  "mode": "erase_noshred",
+  "backup_taken": false,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": null,
+  "block_level_hits_in_disk_image": {
+   "vector": 4,
+   "text": 4,
+   "id": 4
+  },
+  "receipt": {
+   "stage": "purged",
+   "verified": true,
+   "versions": 2,
+   "files_rewritten": 1,
+   "files_shredded": 2
+  }
+ },
+ {
+  "mode": "erase",
+  "backup_taken": false,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": null,
+  "block_level_hits_in_disk_image": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "receipt": {
+   "stage": "purged",
+   "verified": true,
+   "versions": 2,
+   "files_rewritten": 1,
+   "files_shredded": 2
+  }
+ },
+ {
+  "mode": "delete",
+  "backup_taken": true,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": {
+   "vector": 1,
+   "text": 1,
+   "id": 1
+  },
+  "block_level_hits_in_disk_image": {
+   "vector": 1,
+   "text": 1,
+   "id": 1
+  },
+  "receipt": null
+ },
+ {
+  "mode": "erase",
+  "backup_taken": true,
+  "backup_restored_with_journal": false,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": {
+   "vector": 1,
+   "text": 1,
+   "id": 1
+  },
+  "block_level_hits_in_disk_image": {
+   "vector": 1,
+   "text": 1,
+   "id": 1
+  },
+  "receipt": {
+   "stage": "purged",
+   "verified": true,
+   "versions": 2,
+   "files_rewritten": 1,
+   "files_shredded": 2
+  }
+ },
+ {
+  "mode": "erase",
+  "backup_taken": true,
+  "backup_restored_with_journal": true,
+  "file_level_hits_in_live_store": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "file_level_hits_in_backup": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "block_level_hits_in_disk_image": {
+   "vector": 0,
+   "text": 0,
+   "id": 0
+  },
+  "receipt": {
+   "stage": "purged",
+   "verified": true,
+   "versions": 2,
+   "files_rewritten": 1,
+   "files_shredded": 2
+  }
+ }
+]
