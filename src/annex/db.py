@@ -35,7 +35,14 @@ from typing import Any
 import numpy as np
 
 from .config import CollectionConfig, StorageConfig, check_name
-from .errors import ConflictError, CorruptionError, NotFoundError, SchemaError, TransactionError
+from .errors import (
+    ConflictError,
+    CorruptionError,
+    NotFoundError,
+    QueryError,
+    SchemaError,
+    TransactionError,
+)
 from .index import build_index
 from .index.space import PQSpace
 from .kernel import info as kernel_info
@@ -52,12 +59,17 @@ from .util.math import l2_normalize, score_from_distance, validate_vector
 from .util.timing import Stopwatch
 
 CONFIG_FILE = "collection.json"
+MAX_ID_CHARS = 4096
 
 
 def _check_record(doc_id: DocId, metadata: Metadata) -> None:
     """Reject ids HTTP clients cannot address and metadata the log cannot encode, before any write."""
     if not isinstance(doc_id, str) or not doc_id:
         raise SchemaError("document id must be a non-empty string")
+    if len(doc_id) > MAX_ID_CHARS or "\x00" in doc_id:
+        raise SchemaError(
+            f"document id must be at most {MAX_ID_CHARS} characters and contain no NUL"
+        )
     if any(part in (".", "..") for part in doc_id.split("/")):
         raise SchemaError(
             f"document id {doc_id!r} has a '.' or '..' path segment, which HTTP clients rewrite"
@@ -84,7 +96,21 @@ class Transaction:
             self._handle = collection._snapshots.acquire(self.start_seq)  # noqa: SLF001
         self._ops: list[tuple[str, tuple[Any, ...]]] = []
         self._touched: set[DocId] = set()
+        self._reads: dict[DocId, Seq] = {}  # doc -> visible sequence when this transaction read it
         self._done = False
+
+    # -- reads ----------------------------------------------------------
+    def get(self, doc_id: DocId, *, include_vector: bool = False) -> Hit | None:
+        """Read the latest committed version; commit fails if it changes before then.
+
+        Read-modify-write through this method cannot lose a concurrent update, even when the
+        transaction was opened long before the read.
+        """
+        self._check_open()
+        coll = self.collection
+        with coll._lock:  # noqa: SLF001 - same module
+            self._reads[doc_id] = coll.current_seq
+            return coll.get(doc_id, include_vector=include_vector)
 
     # -- staging --------------------------------------------------------
     def upsert(
@@ -162,6 +188,7 @@ class Collection:
         self._broken: str | None = None  # set when a commit failed half-way (e.g. disk full)
         self._next_key = 0
         self._rebuild_from_store()
+        self._visible_seq: Seq = self._store.seq
 
     # ------------------------------------------------------------------
     # construction / persistence
@@ -176,7 +203,8 @@ class Collection:
 
     @property
     def current_seq(self) -> Seq:
-        return self._store.seq
+        """The last sequence number whose write is complete: snapshots never see half a transaction."""
+        return self._visible_seq
 
     def __len__(self) -> int:
         return len(self._current)
@@ -212,7 +240,13 @@ class Collection:
 
     def _prepare(self, vector) -> np.ndarray:
         vec = validate_vector(vector, self.config.dim, self.config.dtype)
-        return l2_normalize(vec) if self.metric.normalizes else vec
+        if not self.metric.normalizes:
+            return vec
+        if not vec.any():
+            raise SchemaError(
+                "a zero vector has no direction: cosine similarity is undefined for it"
+            )
+        return l2_normalize(vec)
 
     # ------------------------------------------------------------------
     # writes
@@ -226,7 +260,9 @@ class Collection:
     ) -> Seq:
         """Insert or replace one document; returns the commit sequence number."""
         with self._lock:
-            return self._apply_upsert(doc_id, vector, metadata or {}, text)
+            seq = self._apply_upsert(doc_id, vector, metadata or {}, text)
+            self._visible_seq = self._store.seq
+            return seq
 
     def _apply_upsert(
         self,
@@ -308,6 +344,7 @@ class Collection:
             raise
         self._store.commit_txn()
         self._store.checkpoint()
+        self._visible_seq = self._store.seq
 
     def delete(self, doc_id: DocId) -> bool:
         """Delete a document.  Returns ``False`` if it was not present."""
@@ -321,6 +358,7 @@ class Collection:
             self._store.delete(doc_id, seq=seq)
             self._versions[key].dead = seq
             self._deleted_at[doc_id] = seq
+            self._visible_seq = self._store.seq
             return True
 
     def transaction(self) -> Transaction:
@@ -337,15 +375,17 @@ class Collection:
             else:
                 staged.append((op, args))
         with self._lock:
-            for doc_id in txn._touched:  # noqa: SLF001 - same module
+            checks = dict.fromkeys(txn._touched, txn.start_seq)  # noqa: SLF001 - same module
+            checks.update(txn._reads)  # noqa: SLF001 - a read is checked from the moment it was made
+            for doc_id, since in checks.items():
                 key = self._current.get(doc_id)
                 written = (
                     self._versions[key].born if key is not None else self._deleted_at.get(doc_id, 0)
                 )
-                if written > txn.start_seq:
+                if written > since:
                     raise ConflictError(
                         f"document {doc_id!r} was modified concurrently "
-                        f"(written at {written} > snapshot={txn.start_seq})"
+                        f"(written at {written} > read at {since})"
                     )
             applied = 0
             with self._atomic():
@@ -369,15 +409,16 @@ class Collection:
     # reads
     # ------------------------------------------------------------------
     def get(self, doc_id: DocId, *, include_vector: bool = False) -> Hit | None:
-        key = self._current.get(doc_id)
-        if key is None:
-            return None
-        ver = self._versions[key]
-        vec = None
-        if include_vector:
-            rec = self._store.get(doc_id)
-            vec = None if rec is None else rec.vector
-        return Hit(doc_id, 1.0, ver.metadata, ver.text, vec)
+        with self._lock:  # never observe a transaction half-applied
+            key = self._current.get(doc_id)
+            if key is None:
+                return None
+            ver = self._versions[key]
+            vec = None
+            if include_vector:
+                rec = self._store.get(doc_id)
+                vec = None if rec is None else rec.vector
+            return Hit(doc_id, 1.0, ver.metadata, ver.text, vec)
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
@@ -507,6 +548,8 @@ class Collection:
         snapshot:
             Read at a pinned point in time instead of "now".
         """
+        if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
+            raise QueryError(f"k must be a positive integer, got {k!r}")
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)
