@@ -1,0 +1,93 @@
+[
+ {
+  "dataset": "sift-128",
+  "n": 10000,
+  "progressive_p50_ms": 1.618,
+  "plain_p50_ms": 0.445,
+  "speedup": 0.28
+ },
+ {
+  "dataset": "sift-128",
+  "n": 30000,
+  "progressive_p50_ms": 1.984,
+  "plain_p50_ms": 1.189,
+  "speedup": 0.6
+ },
+ {
+  "dataset": "sift-128",
+  "n": 100000,
+  "progressive_p50_ms": 3.116,
+  "plain_p50_ms": 3.583,
+  "speedup": 1.15
+ },
+ {
+  "dataset": "sift-128",
+  "n": 300000,
+  "progressive_p50_ms": 3.198,
+  "plain_p50_ms": 10.636,
+  "speedup": 3.33
+ },
+ {
+  "dataset": "sift-128",
+  "n": 1000000,
+  "progressive_p50_ms": 4.999,
+  "plain_p50_ms": 36.363,
+  "speedup": 7.27
+ },
+ {
+  "dataset": "bge-384",
+  "n": 10000,
+  "progressive_p50_ms": 8.164,
+  "plain_p50_ms": 1.235,
+  "speedup": 0.15
+ },
+ {
+  "dataset": "bge-384",
+  "n": 30000,
+  "progressive_p50_ms": 18.051,
+  "plain_p50_ms": 3.252,
+  "speedup": 0.18
+ },
+ {
+  "dataset": "bge-384",
+  "n": 100000,
+  "progressive_p50_ms": 35.52,
+  "plain_p50_ms": 8.971,
+  "speedup": 0.25
+ },
+ {
+  "dataset": "bge-384",
+  "n": 200000,
+  "progressive_p50_ms": 40.087,
+  "plain_p50_ms": 20.572,
+  "speedup": 0.51
+ },
+ {
+  "dataset": "oai-1536",
+  "n": 10000,
+  "progressive_p50_ms": 19.811,
+  "plain_p50_ms": 4.396,
+  "speedup": 0.22
+ },
+ {
+  "dataset": "oai-1536",
+  "n": 30000,
+  "progressive_p50_ms": 23.525,
+  "plain_p50_ms": 13.123,
+  "speedup": 0.56
+ },
+ {
+  "dataset": "oai-1536",
+  "n": 100000,
+  "progressive_p50_ms": 26.909,
+  "plain_p50_ms": 47.556,
+  "speedup": 1.77
+ },
+ {
+  "dataset": "oai-1536",
+  "n": 150000,
+  "progressive_p50_ms": 28.647,
+  "plain_p50_ms": 70.115,
+  "speedup": 2.45
+ }
+]
