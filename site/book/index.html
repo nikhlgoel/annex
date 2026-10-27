@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ANNEX: The Book</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="book.css">
+</head>
+<body>
+<div id="stage"><div id="book" aria-live="polite"></div></div>
+<div class="hot" id="hot-l" aria-label="Previous page"></div>
+<div class="hot" id="hot-r" aria-label="Next page"></div>
+<nav id="bar">
+  <a href="../index.html" title="Project site">site</a>
+  <a href="setup.html" title="Setup guide">setup</a>
+  <button id="toc" title="Contents">contents</button>
+  <button id="prev" title="Previous">&larr;</button>
+  <span>page <input id="pg" type="number" min="0" max="13" value="0" aria-label="Page number"> / 13</span>
+  <button id="next" title="Next">&rarr;</button>
+</nav>
+<div id="pages" hidden>
+<section class="page cover nofoot" data-page="0"><svg class="rose" viewBox="0 0 100 100" fill="none" stroke="#7fd1c8" stroke-width="2"><circle cx="50" cy="50" r="44"/><circle cx="50" cy="50" r="30" opacity=".5"/><path d="M50 6 58 50 50 94 42 50Z" fill="#7fd1c8" fill-opacity=".25"/><path d="M6 50 50 42 94 50 50 58Z" opacity=".6"/></svg><div><div class="kicker" style="color:#7fd1c8">A vector database, from first principles</div><h1>ANNEX</h1><p class="tag">The Book: how it works, how it was built, what went wrong, and what it measured.</p></div><div class="meta">nikhlgoel / pythonPJ<br>Python · Rust · static site</div></section>
+<section class="page colophon nofoot" data-page="1"><h3>About this book</h3><p>This is the working notebook of the ANNEX project, written alongside the code. Every number in it comes from a file in <code>benchmarks/</code> or <code>logs/</code>; every claim about behaviour is backed by a test.</p><p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the Contents. Links like <code>#p12</code> open a given page.</p><p class="note">Chapters are added as the features they describe are built, so the book never describes code that does not exist.</p></section>
+<section class="page contents" data-page="2"><h1>Contents</h1><ul class="toclist"><li class="ch"><a href="#p4" data-go="4"><span>1. What ANNEX is</span><span class="dots"></span><span class="n">4</span></a></li><li class="pg"><a href="#p5" data-go="5"><span>The problem in plain words</span><span class="dots"></span><span class="n">5</span></a></li><li class="pg"><a href="#p6" data-go="6"><span>What ANNEX provides</span><span class="dots"></span><span class="n">6</span></a></li><li class="pg"><a href="#p7" data-go="7"><span>Why from scratch</span><span class="dots"></span><span class="n">7</span></a></li><li class="ch"><a href="#p8" data-go="8"><span>2. Architecture</span><span class="dots"></span><span class="n">8</span></a></li><li class="pg"><a href="#p9" data-go="9"><span>The layers</span><span class="dots"></span><span class="n">9</span></a></li><li class="pg"><a href="#p10" data-go="10"><span>A query&#x27;s journey</span><span class="dots"></span><span class="n">10</span></a></li><li class="pg"><a href="#p11" data-go="11"><span>A write&#x27;s journey</span><span class="dots"></span><span class="n">11</span></a></li></ul><div class="foot"><span>ANNEX</span><span>2</span></div></section>
+<section class="page blank nofoot" data-page="3"></section>
+<section class="page opener" data-page="4"><div class="num">1</div><div class="kicker">Chapter 1</div>
+<h1>What ANNEX is, and why it exists</h1>
+<p class="lead">A search engine that finds things by meaning, built from scratch so every part can be understood.</p>
+<div class="foot"><span>1. What ANNEX is</span><span>4</span></div></section>
+<section class="page " data-page="5">
+<h2>The problem in plain words</h2>
+<p>AI models turn text, images or audio into a list of numbers called an <b>embedding</b>. Two things that mean similar things get similar numbers. "Cheap flights to Paris" and "low-cost airfare France" land close together; "banana bread" lands far away.</p>
+<p>To search by meaning you embed the question, then find the stored embeddings closest to it. With 10 million stored, comparing against every one is far too slow.</p>
+<h3>The trick</h3>
+<p>Build a <b>map</b> ahead of time. Each stored vector keeps links to a few near neighbours. A query enters the map anywhere and walks downhill towards closer and closer points, never visiting most of the data. This is <b>approximate nearest neighbour</b> (ANN) search. "Approximate" means it can miss the true best match, so the key number is <b>recall</b>: of the real top 10, how many did it return?</p>
+<div class="note">Recall and speed trade against each other. Every result in this book is a point on that trade-off.</div>
+<div class="foot"><span>1. What ANNEX is</span><span>5</span></div></section>
+<section class="page " data-page="6">
+<h2>What ANNEX provides</h2>
+<table>
+<tr><th>Capability</th><th>What it means</th></tr>
+<tr><td>Vector search</td><td>HNSW graph index, or exact scan when that is cheaper</td></tr>
+<tr><td>Compression</td><td>Product quantisation: vectors stored as short byte codes</td></tr>
+<tr><td>Keyword search</td><td>BM25 inverted index, merged with vector results by rank fusion</td></tr>
+<tr><td>Filters</td><td>"year &gt;= 2014 and topic = ann" applied during search</td></tr>
+<tr><td>Query planner</td><td>Estimates cost, picks a strategy, and shows its reasoning like SQL <code>EXPLAIN</code></td></tr>
+<tr><td>Durability</td><td>Write-ahead log and LSM segments; survives crashes</td></tr>
+<tr><td>Transactions</td><td>MVCC snapshots: readers never block writers</td></tr>
+<tr><td>Replication</td><td>Raft consensus across nodes</td></tr>
+<tr><td>Serving</td><td>HTTP API (FastAPI), CLI, and a Python library</td></tr>
+<tr><td>Native speed</td><td>Optional Rust kernel for hot loops</td></tr>
+</table>
+<div class="foot"><span>1. What ANNEX is</span><span>6</span></div></section>
+<section class="page " data-page="7">
+<h2>Why build it from scratch</h2>
+<p>The practical way to build a vector database is to wrap FAISS and SQLite. That is the right call for a product with a deadline. This project has a different aim: the artefact is the <b>understanding</b>. A wrapper around FAISS shows you can read its README.</p>
+<p>So the graph index, quantiser, log, segments, MVCC, inverted index, rank fusion, planner and consensus protocol are all implemented directly. NumPy supplies arrays and BLAS, not algorithms.</p>
+<h3>Honest position</h3>
+<ul>
+<li>Tested at tens of thousands of vectors, not billions.</li>
+<li>Single-threaded Python plus a small Rust kernel; established engines are faster.</li>
+<li>Its edge is to be <b>explainable, embedded and verifiable</b>, not the highest QPS.</li>
+</ul>
+<p>The decision is recorded in <code>docs/adr/0001</code>; the native-code scope in <code>0007</code>.</p>
+<div class="foot"><span>1. What ANNEX is</span><span>7</span></div></section>
+<section class="page opener" data-page="8"><div class="num">2</div><div class="kicker">Chapter 2</div>
+<h1>The shape of the system</h1>
+<p class="lead">Five layers, each knowing only the one beneath it.</p>
+<div class="foot"><span>2. Architecture</span><span>8</span></div></section>
+<section class="page " data-page="9">
+<h2>The layers</h2>
+<svg viewBox="0 0 400 330" font-family="IBM Plex Sans, sans-serif" font-size="11">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.4">
+<rect x="20" y="10" width="360" height="40" rx="6"/>
+<rect x="20" y="75" width="360" height="70" rx="6"/>
+<rect x="20" y="170" width="360" height="40" rx="6"/>
+<rect x="20" y="235" width="360" height="40" rx="6"/>
+<rect x="20" y="295" width="360" height="30" rx="6"/>
+</g>
+<g fill="#1c2422" text-anchor="middle">
+<text x="200" y="35" font-weight="600">Database / Transaction  (Python API, HTTP, CLI)</text>
+<text x="200" y="93" font-weight="600">Collection: planner, filter, fusion</text>
+<g font-size="10" fill="#0a6a67"><rect x="40" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="85" y="123">exact scan</text>
+<rect x="155" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="200" y="123">HNSW graph</text>
+<rect x="270" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="315" y="123">BM25 index</text></g>
+<text x="200" y="195" font-weight="600">MVCC: versions (born, dead) and snapshots</text>
+<text x="200" y="260" font-weight="600">LSMStore: WAL, memtable, segments</text>
+<text x="200" y="314" font-weight="600">Raft cluster (replicates commands)</text>
+</g>
+<g stroke="#0a6a67" stroke-width="1.4" marker-end="url(#a)"><path d="M200 50V73"/><path d="M200 145V168"/><path d="M200 210V233"/></g>
+</svg>
+<p>The cluster layer sits beside the stack: it replicates <i>commands</i>, and each node applies them to its own collection.</p>
+<div class="foot"><span>2. Architecture</span><span>9</span></div></section>
+<section class="page " data-page="10">
+<h2>A query's journey</h2>
+<ol>
+<li><b>Compile the filter.</b> The filter language becomes a function plus statistics about how many documents it keeps (its <i>selectivity</i>).</li>
+<li><b>Plan.</b> The planner prices an exact scan against a graph walk and picks <code>exact_scan</code>, <code>ann_graph</code>, <code>hybrid</code> or <code>lexical_only</code>.</li>
+<li><b>Run the dense stage.</b> Distances are computed with NumPy; small gathers and top-k selection go to the Rust kernel when it is installed.</li>
+<li><b>Run the text stage,</b> if a query string was given.</li>
+<li><b>Fuse.</b> Reciprocal rank fusion merges both ranked lists by rank, not by raw score.</li>
+<li><b>Return</b> hits plus the plan that produced them.</li>
+</ol>
+<div class="note">Why a planner? A very selective filter leaves few candidates, so scanning them beats walking a graph that keeps hitting excluded nodes. The planner makes that call per query.</div>
+<div class="foot"><span>2. Architecture</span><span>10</span></div></section>
+<section class="page " data-page="11">
+<h2>A write's journey</h2>
+<ol>
+<li>Append a CRC-checked frame to the <b>write-ahead log</b> (WAL).</li>
+<li>Update the in-memory <b>memtable</b>; return to the caller.</li>
+<li>When the memtable grows past a limit, <b>flush</b> it to an immutable segment file and rotate the WAL.</li>
+</ol>
+<h3>After a crash</h3>
+<p>Read the manifest, load segments oldest first, replay the WAL tail. Higher sequence numbers win. A frame failing its CRC ends replay and the file is cut there: a half-written frame was never acknowledged, so dropping it is correct.</p>
+<h3>Updates never overwrite</h3>
+<p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
+<div class="foot"><span>2. Architecture</span><span>11</span></div></section>
+<section class="page blank nofoot" data-page="12"></section>
+<section class="page back-cover nofoot" data-page="13"><div><svg class="rose" viewBox="0 0 100 100" fill="none" stroke="#7fd1c8" stroke-width="2"><circle cx="50" cy="50" r="44"/><circle cx="50" cy="50" r="30" opacity=".5"/><path d="M50 6 58 50 50 94 42 50Z" fill="#7fd1c8" fill-opacity=".25"/><path d="M6 50 50 42 94 50 50 58Z" opacity=".6"/></svg><p>ANNEX<br><span style="font-size:.8em">2 chapters so far</span></p></div></section>
+</div>
+<script src="book.js"></script>
+</body>
+</html>
