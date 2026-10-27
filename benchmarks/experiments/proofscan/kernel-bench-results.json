@@ -1,0 +1,59 @@
+{
+ "dataset": "sift1m",
+ "repeats": 5,
+ "mismatches": [],
+ "median_ms": {
+  "before": {
+   "avx512_t1": {
+    "pass1_tighten": 6.082,
+    "total": 9.55
+   },
+   "avx512_t4": {
+    "pass1_tighten": 2.907,
+    "total": 6.196
+   },
+   "avx2_t1": {
+    "pass1_tighten": 7.675,
+    "total": 10.915
+   },
+   "avx2_t4": {
+    "pass1_tighten": 3.294,
+    "total": 6.604
+   },
+   "scalar_t1": {
+    "pass1_tighten": 62.105,
+    "total": 66.524
+   },
+   "scalar_t4": {
+    "pass1_tighten": 19.149,
+    "total": 22.929
+   }
+  },
+  "final": {
+   "avx512_t1": {
+    "pass1_tighten": 4.226,
+    "total": 6.831
+   },
+   "avx512_t4": {
+    "pass1_tighten": 2.119,
+    "total": 4.589
+   },
+   "avx2_t1": {
+    "pass1_tighten": 6.201,
+    "total": 8.606
+   },
+   "avx2_t4": {
+    "pass1_tighten": 2.838,
+    "total": 5.241
+   },
+   "scalar_t1": {
+    "pass1_tighten": 61.788,
+    "total": 65.266
+   },
+   "scalar_t4": {
+    "pass1_tighten": 19.314,
+    "total": 22.174
+   }
+  }
+ }
+}
