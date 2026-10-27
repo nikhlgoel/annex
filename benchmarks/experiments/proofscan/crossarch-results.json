@@ -1,27 +1,27 @@
 {
   "sift20k": {
-    "runs": 13,
+    "runs": 19,
     "failed": 0,
     "queries": 40,
     "answer_mismatches": [],
     "work_counter_mismatches": []
   },
   "bge20k": {
-    "runs": 13,
+    "runs": 19,
     "failed": 0,
     "queries": 40,
     "answer_mismatches": [],
     "work_counter_mismatches": []
   },
   "cancel_d256": {
-    "runs": 13,
+    "runs": 19,
     "failed": 0,
     "queries": 40,
     "answer_mismatches": [],
     "work_counter_mismatches": []
   },
   "mixed_d512": {
-    "runs": 13,
+    "runs": 19,
     "failed": 0,
     "queries": 40,
     "answer_mismatches": [],
