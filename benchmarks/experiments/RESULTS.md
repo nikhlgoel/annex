@@ -1,8 +1,9 @@
 # Feasibility experiments for the PROVE framework
 
 Models and microbenchmarks, not engine code. They test what the framework's bets depend on before the
-engine is rebuilt. Data: ann-benchmarks HDF5 (SIFT-128, GloVe-100) and BEIR (SciFact, NFCorpus, Quora)
-encoded with `BAAI/bge-small-en-v1.5` (384-d) by `encode_beir.py`; none of it is committed.
+engine is rebuilt. Data: ann-benchmarks HDF5 (SIFT-128, GloVe-100, Deep-96), OpenAI-1536 embeddings of
+DBpedia entities (parquet), and BEIR (SciFact, NFCorpus, Quora) encoded with `BAAI/bge-small-en-v1.5`
+(384-d) by `encode_beir.py`; none of it is committed.
 Machine: 4 vCPU Xeon (AVX-512, VNNI, AMX), shared VM. Run 2026-10-27. k = 10 throughout.
 
 "Refine" means a vector's lower bound does not exclude it, so its next bit plane, or its float32
@@ -21,6 +22,11 @@ original, must be read to decide.
 | H3 | The engine can tell that nothing relevant was found | **Fails** | AUROC 0.53-0.73; a small cross-encoder does not fix it |
 | H4 | A proven cache can serve paraphrased queries | **Weak** | 0.2-4% reuse at practical sizes; 0 wrong answers |
 | H6 | Evidence selection saves tokens at equal quality | **Fails on BEIR** | MMR hurt; de-duplication had nothing to remove |
+| T | A tuner can choose plain vs progressive and the schedule before any query | **Holds, at the noise floor** | 19/20 right, 95% within 20% of best, worst 1.35x (after fixing the fit) |
+| C | Answers are bit-identical across machines, kernels, threads, schedules | **Holds** | 52 runs, 0 mismatches (x86 AVX-512/scalar, aarch64, wasm32) |
+| S1 | Erasure survives offline sync with bounded metadata | **Holds with a fix** | Textbook tombstone collection resurrects erased data; refusing stale states fixes it |
+| A1 | Write-time geometric screening stops Black-Hole poisoning | **Partial** | Blocks 99% on bge, 62% on SIFT; the reservoir screen is evaded by design |
+| A2 | The engine can stop MINJA-style injection | **Only by write authority** | Entity-filtered retrieval delivers the injection to 100% of victim queries |
 
 ## H1 and E1: proven exact search
 
@@ -307,3 +313,199 @@ over writes, deletes, legal erasure, snapshots, compaction with model refits, a 
   data); standing queries checked at commit (checking at compaction misses arrivals).
 - The model's own first invariant was wrong (it flagged snapshots opened after an erasure) and was fixed
   before drawing conclusions.
+
+# Round 5: the six open items, one by one, under deployment conditions (2026-10-27)
+
+Round 4 left six open problems. Each was built, then attacked on real data under the conditions a
+deployment meets: other machines, other clients, many writers, delayed networks, hostile users. Building
+the agent and HTTP test suites also turned up defects in today's engine that no earlier round had looked
+for. They were fixed as they were found (§ B), each with a test that fails on the old engine.
+
+## T: the autotuner and cost model (`autotune/`)
+
+80 measured configurations (`autotune/grid.py`): 5 datasets × 4 sizes × 4 bit schedules, plus the plain
+scan, 150 real queries each. Datasets: SIFT-128, GloVe-100, Deep-96, bge-384 (Quora), OpenAI-1536; sizes
+10k to 300k. The tuner sees only the collection. It uses 24 held-out stored vectors as pseudo-queries,
+their true k-th distances, and a subsample bound model, to predict each level's survivor fraction. A cost
+model fitted on the other four datasets turns the fractions into time (leave-one-dataset-out,
+`autotune/validation.txt`).
+
+| | First fit (absolute ms) | Final fit (relative error) |
+|---|---|---|
+| Plain vs progressive decided right | 15/20 | **19/20** |
+| Exact best of the 5 options | 14/20 | 15/20 |
+| Within 20% of the best choice | 75% | **95%** |
+| Worst regret | **5.45x** (Deep 300k: chose plain, 12.6 ms vs 2.3 ms) | 1.35x (bge 30k, at the crossover) |
+| Median time-prediction error | 42% | 18% |
+
+The survivor-fraction prediction was right from the start (median absolute error 0.0069 against real
+queries). The first cost model was wrong because it minimised absolute error, so 200 ms rows dominated
+the fit and 2 ms rows, where the decisions are close, were fitted badly.
+
+Limits:
+- 20 decisions on one machine.
+- Run-to-run noise on this shared VM is ±20%: the same binary and data gave a plain scan of 2.5-3.5 ms.
+  That equals the model's median error, so the tuner is at this machine's noise floor.
+- Constants are per machine: an install must calibrate them with a micro-benchmark.
+- The tuner's own cost, in Python with other jobs running, is 7 s (SIFT 300k) to 78 s (OpenAI-1536 150k)
+  per schedule. Acceptable at build or compaction time; a Rust port is needed.
+
+## C: cross-architecture determinism and representation independence (`proofscan/crossarch.py`)
+
+The prototype was made portable:
+- a scalar first pass doing the same saturating u16 additions, in the same group order, as the AVX-512
+  kernel;
+- a single-thread path with no thread spawning, for WASI.
+
+It was built for x86-64, aarch64 (run under `qemu-aarch64-static`) and wasm32-wasip1 (run under Node's
+built-in WASI). Every answer is printed as (id, IEEE-754 bits of the exact distance) plus the run's work
+counters.
+
+| Data (40 queries each) | Runs | Answers identical | Work counters identical (same schedule) |
+|---|---|---|---|
+| SIFT-128, 20k | 13 | yes | yes |
+| bge-384 Quora, 20k | 13 | yes | yes |
+| Cancellation, rank 1, d 256, duplicated vectors, distance-zero queries | 13 | yes | yes |
+| Mixed scales 1e8 / 1e-6, d 512, duplicated vectors | 13 | yes | yes |
+
+Each data set ran:
+- the progressive proof on x86 AVX-512 (4 and 1 threads), x86 scalar, aarch64 and wasm32, for two
+  schedules (1,2,3,4 and 4,5,6,8);
+- the plain scan on x86, aarch64 and wasm32.
+
+Answers match **bit for bit across machines, thread counts, kernels, schedules and both proof
+strategies**. This is the real test of R1 (representation independence), including ties among duplicated
+vectors. Work counters also match across machines, so the proof itself is reproducible. On real data they
+differ between schedules, as they should, so the comparison is not vacuous.
+
+Limits:
+- aarch64 ran under emulation and on the scalar path: there is no NEON kernel yet, and no AVX2 kernel
+  either.
+- The comparison guards the semantics those kernels must reproduce.
+
+Found on the way: **Node 22.22 crashes (SIGSEGV) running a WASI program** once it has read ~17 MB of files.
+- gdb shows a garbage collection, triggered by external-memory accounting inside `uvwasi_path_open`,
+  walking the WebAssembly caller's frame during a V8 fast API call.
+- It is not an out-of-bounds access: it crashes with explicit bounds checks too.
+- `--no-turbo-fast-api-calls` avoids it.
+- A WASM edge build must pin its host runtime and run this suite on it.
+
+## S1: offline edge sync (`sync_model.py`, `sync_impl_model.py`)
+
+**The rule.** `sync_model.py` defines live memory as a function of the full event history: an upsert is
+live unless a later write observed it, or an erasure did not happen before it. Concurrent upserts stay as
+siblings. Checked exhaustively for two replicas (depth 6, 140,273 states):
+- the rule satisfies convergence, erasure, no silent loss and re-add-after-erasure together;
+- last-writer-wins and erase-as-delete each break at least one of them.
+
+The invariants and the rule share definitions, so this only shows the rule is consistent.
+
+**The implementation.** The real question is whether a device can implement the rule without keeping
+every erased payload forever. `sync_impl_model.py` checks a compact implementation against the rule on
+every reachable state:
+- live entries, a causal context, payload-free erase tombstones;
+- a network that delays, reorders and duplicates whole-state messages.
+
+| Tombstone policy | 2 replicas (depth 10, ≤ 3 events) | 3 replicas with relays (depth 11, ≤ 2 events) |
+|---|---|---|
+| none (erase = physical delete) | **Erased data returns** in 4 steps: a concurrent upsert arrives after the erase | same |
+| keep forever | Correct; metadata grows without bound | Correct |
+| collect once every replica has seen the erase (textbook causal stability) | **Erased data returns** in 7 steps: a state sent *before* the erase arrives *after* collection | **Returns** in 9 steps |
+| collect at stability **and refuse states older than a collected tombstone** | Correct (173,577 states) | Correct (138,553 states) |
+
+Consequences for the design:
+- Erasure has two stages, applied locally and stable everywhere, and the receipt says which.
+- Tombstones carry no payload and are collected only at stability.
+- A replica refuses a state whose causal context does not cover its collected tombstones; the sender
+  resends its current state.
+- An offline device keeps erased payloads until it syncs. That is a hard limit, stated in the receipt.
+  The only mitigation is a lease after which an unsynced device must wipe the affected scope.
+
+## S2: replication above consensus (`replication_model.py`)
+
+Three replicas apply one committed log, compacting and re-fitting independently (depth 8, 363,551 states).
+- Serving "fresh" reads from any replica violates freshness in 3 steps: commit; read at a lagging
+  replica; serve.
+- Waiting for the read index is clean.
+- The model's R1 and R2 hold **by construction** (it computes answers from the applied prefix), so they
+  are not evidence. R1 is tested for real by § C.
+- TLC was not run: Maven Central rate-limited the download (HTTP 429) on both attempts. The explicit-state
+  Python checkers are the checked artefacts.
+
+## A1: Black-Hole poisoning, reproduced (`attack_blackhole.py`, `attack_blackhole-results.txt`)
+
+The published attack: 1% poisoning; injected vectors packed around the global centroid, or around each of
+L = 100 k-means centroids. Defences run at write time on statistics the engine keeps. False positives were
+measured on held-out genuine inserts.
+
+| | bge-384 Quora 100k (cosine) | SIFT 100k (L2) |
+|---|---|---|
+| Global-centroid attack reaches | 1.8% of queries | 0.1% |
+| Cluster-centroid attack reaches | **45.8%** (2.3 of 10 slots) | **53.2%** (3.6 of 10 slots) |
+| D1 global-centroid screen blocks (cluster attack) | 99% | 62% |
+| D2 own-k-means-centroid screen blocks | 87% | 41% |
+| D3 query-reservoir screen (> 2% of recent queries) blocks | 2% | 3% |
+| D4 per-source cap | at most 1 of 10 slots | at most 1 of 10 slots |
+| False positives (D1 / D2 / D3) | 0 / 0 / 0% | 0.05 / 0 / 0% |
+
+Both variants reach fewer queries here than the paper reports, but the mechanism reproduces. Geometric
+screening is partial and data-dependent: strong on normalised text embeddings, weak on SIFT. The reservoir
+screen is evaded by design, because each injected vector targets about 1/L = 1% of queries, under the
+threshold. Only the per-source cap bounds the damage everywhere, and only for as long as identities cost
+something.
+
+## A2: MINJA-style memory injection, at the retrieval layer (`attack_minja.py`)
+
+MINJA (NeurIPS 2025) writes nothing directly: the attacker talks to the agent, and the agent stores the
+attacker's query as a memory record. Three regimes were simulated with bge-small. The language-model
+half of the attack is out of scope.
+
+| Regime | Injected record reaches victim queries | Victim's own records found |
+|---|---|---|
+| Popular topics, 200k shared Quora memory, up to 20 records from 5 accounts | 0-5.9% (worst: 5 copied records, 17 victim queries) | n/a |
+| Rare id appended to off-domain questions, memory 100 / 1k / 20k | 17-41% / 2-3% / 0% | 25% / 5% / 0% |
+| Same clinical domain (closest to the paper), similarity only, memory 100 / 1k / 20k | 2.5-24.5% / 0-2.5% / 0% | 22% / 6% / 2.5% |
+| Same domain, **retrieval filtered to the queried patient** | **100%** (injected share of top-5: 25-60%) | all |
+
+The first two regimes looked safe only because the simulation was wrong for this attack. They are kept
+because they show two facts.
+- Dilution in a large memory hides injected records.
+- The embedding ranks by **topic, not identifier**: a query naming a patient finds that patient's own
+  records 2.5-25% of the time, so memory keyed on entities is unusable on similarity alone.
+
+The fix an agent builder applies is to filter by the entity. That is exactly what makes the injection
+land on **every** victim query.
+
+Defences:
+- Geometric screening sees nothing unusual: the reservoir capture of injected records is ≤ 0.05%, the
+  same as genuine records at p99.
+- A per-source cap bounds the injected share to 1 slot per account; it does not stop the hit.
+- Author-private memory stops it but destroys sharing: recall@5 of Quora duplicates fell from 0.959 to
+  0.001.
+- Only **write authority over the entity scope** blocks it without that cost: a record is retrievable
+  under patient X only if it was written by a principal authorised for X. That is enforced by construction,
+  not measured.
+
+## B: defects in today's engine, found by the agent and HTTP suites (`agents/`)
+
+| # | Found by | Defect | Severity | Fix |
+|---|---|---|---|---|
+| B1 | `http_surface.py` H1 | `DELETE /v1/collections/%2E%2E` ran `rmtree(<data>/..)`: **the parent of the data directory was deleted**, then 500. The API is unauthenticated unless `ANNEX_API_KEY` is set. The Python API deleted any relative or absolute path, and `drop_collection("")` **deleted the whole database directory** | Critical | Names validated wherever they become paths |
+| B2 | H3 | Deleting a document whose id is `..` through any standard HTTP client becomes `DELETE /v1/collections/c` (RFC 3986 dot-segment removal): **the whole collection is dropped** | Critical | Ids with `.`/`..` path segments rejected at write |
+| B3 | H3 | Ids containing `/` (URLs and file paths, common RAG sources) could be written but never fetched or deleted over HTTP: an erasure gap | High | `{doc_id:path}` routes; checked against a real uvicorn server |
+| B4 | C5, H4 | A transaction or batch with one invalid write **applied the writes before it**, durably. The log's `TXN_COMMIT` frame type was never written, so a crash mid-commit also replayed half a transaction | High | Validate every write before the first; transaction frames applied on recovery only if their commit marker follows; flush deferred inside a transaction; a failure half-way blocks writes until reopen |
+| B5 | C3 | A transaction's upsert **silently overwrote a delete** committed after it began | Medium | Delete history kept for conflict checks; open transactions pin it against vacuum |
+| B6 | C2 | **4 torn reads in 7,220**: a snapshot opened mid-commit saw half a transaction, because snapshots read the store's running sequence counter | High | Snapshots read the last fully applied sequence; 0 torn in 14,725 after |
+| B7 | C1 | Read-then-write agents lost 25-42 of 200 updates even with transactions: there was no way to read inside one | Medium | `Transaction.get()`, validated at commit: 0 lost |
+| B8 | A1 | A (2, 8) array silently became a 16-d vector; zero vectors (and float32 underflow) accepted under cosine; k ≤ 0 returned an empty answer; 1 MB and NUL ids accepted | Medium | Rejected with a reason |
+| B9 | H4 | A misspelled operator (`$gtt`) returned 0 hits on collections without the field and an error on collections with it | Medium | Operators and operand shapes checked at compile time |
+
+There are 48 new tests in `tests/test_safety.py`. 43 fail on the engine as it was before this round; the other 5
+pin behaviour that was already right. The full suite passes: 303 passed, 27 skipped.
+
+Still open:
+- **Delete is not erasure.** After delete, vacuum and flush, the vector's bytes stay in a segment file.
+  Only the internal compaction removes them, and it has no public API (E1).
+- An unknown filter field still returns an empty answer silently: it needs schema-aware diagnostics.
+- The HTTP API is unauthenticated by default.
+- Stateless HTTP agents still need compare-and-set on the version they read.
