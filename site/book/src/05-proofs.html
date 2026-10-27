@@ -65,3 +65,36 @@
 <p>On SIFT the crossover sits near 100,000 vectors; at 1 million the progressive proof is 7.3 times faster. For 1536-d OpenAI embeddings it lies between 30,000 and 100,000. For bge-384 it depends on the bit schedule: above 200,000 with a poor one, between 30,000 and 100,000 with a good one. Many agent memories are smaller than that, so the plain scan is a common case, and rule R11 says: <b>the cheapest proof wins</b>.</p>
 <p class="kicker">Source: proofscan/crossover-results.json</p>
 </section>
+
+<section class="page" data-title="More, within, or highest">
+<h2>More, within, or highest</h2>
+<p>Agents ask three kinds of question. The proof is the same for all three; only the threshold τ that decides what may be skipped changes.</p>
+<svg viewBox="0 0 400 178" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" font-weight="600" text-anchor="middle"><text x="66" y="12">the k nearest</text><text x="200" y="12">all within r</text><text x="334" y="12">highest score</text></g>
+<g fill="#00938a" fill-opacity=".55"><circle cx="40" cy="50" r="2.5"/><circle cx="92" cy="40" r="2.5"/><circle cx="54" cy="96" r="2.5"/><circle cx="100" cy="88" r="2.5"/><circle cx="30" cy="80" r="2.5"/><circle cx="80" cy="112" r="2.5"/>
+<circle cx="172" cy="48" r="2.5"/><circle cx="228" cy="40" r="2.5"/><circle cx="190" cy="104" r="2.5"/><circle cx="236" cy="96" r="2.5"/><circle cx="166" cy="84" r="2.5"/><circle cx="214" cy="114" r="2.5"/></g>
+<g fill="#c85f1a"><circle cx="72" cy="62" r="3"/><circle cx="58" cy="74" r="3"/><circle cx="76" cy="80" r="3"/><circle cx="206" cy="60" r="3"/><circle cx="194" cy="76" r="3"/></g>
+<circle cx="66" cy="72" r="17" fill="none" stroke="#00938a" stroke-width="1.3"/>
+<circle cx="66" cy="72" r="30" fill="none" stroke="#00938a" stroke-width="1" stroke-dasharray="3 3" stroke-opacity=".6"/>
+<circle cx="200" cy="72" r="22" fill="none" stroke="#5b63c4" stroke-width="1.4"/>
+<path d="M200 72 L222 72" stroke="#5b63c4" stroke-width="1"/><text x="209" y="69" fill="#5b63c4" font-size="8.5">r</text>
+<g fill="#1c2422"><path d="M63 69 l3 -6 l3 6 l-6 -3.6 h6z"/><path d="M197 69 l3 -6 l3 6 l-6 -3.6 h6z"/></g>
+<g stroke-width="1.6" fill="none"><path d="M300 120 L318 62" stroke="#00938a"/><path d="M300 120 L366 70" stroke="#c85f1a"/><path d="M300 120 L338 96" stroke="#00938a"/><path d="M300 120 L386 108" stroke="#00938a"/><path d="M300 120 L304 52" stroke="#5b63c4" stroke-dasharray="4 2"/></g>
+<circle cx="300" cy="120" r="2.5" fill="#1c2422"/><text x="296" y="48" fill="#5b63c4" font-size="8.5">q</text>
+<g fill="#1c2422" font-size="9"><text x="4" y="138">τ = the k-th best found so far.</text><text x="4" y="150">It starts loose (dashed), then</text><text x="4" y="162">tightens as better ones appear.</text>
+<text x="140" y="138">τ = r² from the start: no</text><text x="140" y="150">estimate and no tightening.</text><text x="140" y="162">Answers can be empty or huge.</text>
+<text x="272" y="138">⟨x, q⟩ grows with angle</text><text x="272" y="150">AND length: a long vector at</text><text x="272" y="162">a wider angle can win (amber).</text></g>
+</svg>
+<p>Each is checked against its own definition by the independent verifier: for a radius, nothing returned lies outside it and a short answer leaves nothing inside; for scores, nothing outside the answer scores higher than the lowest inside.</p>
+</section>
+
+<section class="page" data-title="Scores that depend on length">
+<h2>Scores that depend on length</h2>
+<p>The bounds in this chapter are on distance. Scores come from the same bounds through one identity:</p>
+<pre>|x − q|²  =  |x|² + |q|² − 2⟨x, q⟩
+so  ⟨x, q⟩ ≥ τ   only if   |x − q|² ≤ |x|² + |q|² − 2τ</pre>
+<p>Every vector gets its own skip radius, which grows with its length. The refinement steps know each vector's length; the first pass, which reads 4 bits per dimension, does not, so it must assume the longest. With lengths that vary, that skips <b>nothing</b>.</p>
+<!-- include: charts/normgroup.svg -->
+<p><b>The fix</b>: store each vector's length class (one of 16) as one more 4-bit group, and give it a table entry that charges a short vector what the longest one would be allowed extra. The SIMD kernels did not change. Rounding of the three sums is covered by a derived margin, as for distances.</p>
+<p class="kicker">Sources: proofscan/kr-ip-results.json · a4-scale-results.json</p>
+</section>

@@ -23,30 +23,29 @@
 <section class="page" data-title="The test matrix">
 <h2>The test matrix</h2>
 <p>Each run prints every answer as (id, the 64 bits of its distance) plus the work counters.</p>
-<svg viewBox="0 0 400 230" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
-<g fill="#5d6b67" text-anchor="middle" font-weight="600"><text x="200" y="14">SIFT 20k</text><text x="255" y="14">bge 20k</text><text x="310" y="14">rank-1</text><text x="365" y="14">mixed</text></g>
-<g fill="#1c2422">
-<text x="4" y="38">x86 AVX-512, 4 threads, 2 schedules</text>
-<text x="4" y="62">x86 AVX-512, 1 thread, 2 schedules</text>
-<text x="4" y="86">x86 scalar fallback, 2 schedules</text>
-<text x="4" y="110">aarch64 (ARM), 2 schedules</text>
-<text x="4" y="134">wasm32 (Node WASI), 2 schedules</text>
-<text x="4" y="158">plain scan: x86, ARM, WASM</text></g>
-<g fill="#5d6b67" font-size="8.5" text-anchor="middle"><text x="310" y="172">(numeric attack)</text><text x="365" y="172">(1e8 / 1e-6)</text></g>
-<g fill="#00938a">
-<rect x="186" y="26" width="28" height="16" rx="3"/><rect x="241" y="26" width="28" height="16" rx="3"/><rect x="296" y="26" width="28" height="16" rx="3"/><rect x="351" y="26" width="28" height="16" rx="3"/>
-<rect x="186" y="50" width="28" height="16" rx="3"/><rect x="241" y="50" width="28" height="16" rx="3"/><rect x="296" y="50" width="28" height="16" rx="3"/><rect x="351" y="50" width="28" height="16" rx="3"/>
-<rect x="186" y="74" width="28" height="16" rx="3"/><rect x="241" y="74" width="28" height="16" rx="3"/><rect x="296" y="74" width="28" height="16" rx="3"/><rect x="351" y="74" width="28" height="16" rx="3"/>
-<rect x="186" y="98" width="28" height="16" rx="3"/><rect x="241" y="98" width="28" height="16" rx="3"/><rect x="296" y="98" width="28" height="16" rx="3"/><rect x="351" y="98" width="28" height="16" rx="3"/>
-<rect x="186" y="122" width="28" height="16" rx="3"/><rect x="241" y="122" width="28" height="16" rx="3"/><rect x="296" y="122" width="28" height="16" rx="3"/><rect x="351" y="122" width="28" height="16" rx="3"/>
-<rect x="186" y="146" width="28" height="16" rx="3"/><rect x="241" y="146" width="28" height="16" rx="3"/><rect x="296" y="146" width="28" height="16" rx="3"/><rect x="351" y="146" width="28" height="16" rx="3"/></g>
-<g fill="#fff" text-anchor="middle" font-weight="700"><text x="200" y="38">=</text><text x="255" y="38">=</text><text x="310" y="38">=</text><text x="365" y="38">=</text><text x="200" y="62">=</text><text x="255" y="62">=</text><text x="310" y="62">=</text><text x="365" y="62">=</text><text x="200" y="86">=</text><text x="255" y="86">=</text><text x="310" y="86">=</text><text x="365" y="86">=</text><text x="200" y="110">=</text><text x="255" y="110">=</text><text x="310" y="110">=</text><text x="365" y="110">=</text><text x="200" y="134">=</text><text x="255" y="134">=</text><text x="310" y="134">=</text><text x="365" y="134">=</text><text x="200" y="158">=</text><text x="255" y="158">=</text><text x="310" y="158">=</text><text x="365" y="158">=</text></g>
-<rect x="4" y="178" width="392" height="46" rx="6" fill="#fff" stroke="#d9d2bf"/>
-<g fill="#1c2422"><text x="14" y="196" font-weight="600">52 runs, 40 queries each: 0 answer mismatches, 0 work-counter mismatches</text>
-<text x="14" y="213">"=" : identical to x86 AVX-512 (4 threads, schedule 1,2,3,4), bit for bit</text></g>
-</svg>
+<svg viewBox="0 0 400 240" font-family="IBM Plex Sans, sans-serif" font-size="9.5"><g fill="#5d6b67" text-anchor="middle" font-weight="600"><text x="200" y="14">SIFT 20k</text><text x="255" y="14">bge 20k</text><text x="310" y="14">rank-1</text><text x="365" y="14">mixed</text></g><g fill="#5d6b67" font-size="8.5" text-anchor="middle"><text x="310" y="24">(numeric attack)</text><text x="365" y="24">(1e8 / 1e-6)</text></g><g fill="#1c2422"><text x="4" y="44">x86 AVX-512, 1 and 4 threads</text><text x="4" y="66">x86 AVX2, 1 and 4 threads</text><text x="4" y="88">x86 scalar</text><text x="4" y="110">aarch64 NEON (under QEMU)</text><text x="4" y="132">aarch64 scalar (under QEMU)</text><text x="4" y="154">wasm32 (Node WASI)</text><text x="4" y="176">plain scan: x86, ARM, WASM</text></g><g fill="#00938a"><rect x="186" y="32" width="28" height="16" rx="3"/><rect x="241" y="32" width="28" height="16" rx="3"/><rect x="296" y="32" width="28" height="16" rx="3"/><rect x="351" y="32" width="28" height="16" rx="3"/><rect x="186" y="54" width="28" height="16" rx="3"/><rect x="241" y="54" width="28" height="16" rx="3"/><rect x="296" y="54" width="28" height="16" rx="3"/><rect x="351" y="54" width="28" height="16" rx="3"/><rect x="186" y="76" width="28" height="16" rx="3"/><rect x="241" y="76" width="28" height="16" rx="3"/><rect x="296" y="76" width="28" height="16" rx="3"/><rect x="351" y="76" width="28" height="16" rx="3"/><rect x="186" y="98" width="28" height="16" rx="3"/><rect x="241" y="98" width="28" height="16" rx="3"/><rect x="296" y="98" width="28" height="16" rx="3"/><rect x="351" y="98" width="28" height="16" rx="3"/><rect x="186" y="120" width="28" height="16" rx="3"/><rect x="241" y="120" width="28" height="16" rx="3"/><rect x="296" y="120" width="28" height="16" rx="3"/><rect x="351" y="120" width="28" height="16" rx="3"/><rect x="186" y="142" width="28" height="16" rx="3"/><rect x="241" y="142" width="28" height="16" rx="3"/><rect x="296" y="142" width="28" height="16" rx="3"/><rect x="351" y="142" width="28" height="16" rx="3"/><rect x="186" y="164" width="28" height="16" rx="3"/><rect x="241" y="164" width="28" height="16" rx="3"/><rect x="296" y="164" width="28" height="16" rx="3"/><rect x="351" y="164" width="28" height="16" rx="3"/></g><g fill="#fff" text-anchor="middle" font-weight="700"><text x="200" y="44">=</text><text x="255" y="44">=</text><text x="310" y="44">=</text><text x="365" y="44">=</text><text x="200" y="66">=</text><text x="255" y="66">=</text><text x="310" y="66">=</text><text x="365" y="66">=</text><text x="200" y="88">=</text><text x="255" y="88">=</text><text x="310" y="88">=</text><text x="365" y="88">=</text><text x="200" y="110">=</text><text x="255" y="110">=</text><text x="310" y="110">=</text><text x="365" y="110">=</text><text x="200" y="132">=</text><text x="255" y="132">=</text><text x="310" y="132">=</text><text x="365" y="132">=</text><text x="200" y="154">=</text><text x="255" y="154">=</text><text x="310" y="154">=</text><text x="365" y="154">=</text><text x="200" y="176">=</text><text x="255" y="176">=</text><text x="310" y="176">=</text><text x="365" y="176">=</text></g><rect x="4" y="190" width="392" height="46" rx="6" fill="#fff" stroke="#d9d2bf"/><g fill="#1c2422"><text x="14" y="208" font-weight="600">76 runs (19 per dataset, 2 bit schedules), 40 queries each: 0 answer</text><text x="14" y="224">and 0 work-counter mismatches. "=": identical to x86 AVX-512, bit for bit.</text></g></svg>
 <p>Answers match across schedules and across the two proof strategies too: that is representation independence measured, not assumed. Work counters differ between schedules, as they should, so the comparison is not vacuous.</p>
-<p class="kicker">Source: proofscan/crossarch-results.json · ARM ran under QEMU on the scalar path</p>
+<p class="kicker">Source: proofscan/crossarch-results.json · ARM ran under QEMU (NEON and scalar)</p>
+</section>
+
+<section class="page" data-title="Three kernels, one sum">
+<h2>Three kernels, one sum</h2>
+<p>The first pass adds one 16-bit table entry per group of dimensions, for 32 vectors at once. Each instruction set fetches the entries its own way:</p>
+<svg viewBox="0 0 400 214" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<g fill="#5d6b67" font-weight="600"><text x="4" y="14">table for one group: 16 entries × 16 bits</text></g>
+<g fill="#fff" stroke="#d9d2bf"><rect x="4" y="20" width="192" height="16" rx="2"/></g>
+<g stroke="#d9d2bf"><path d="M16 20v16M28 20v16M40 20v16M52 20v16M64 20v16M76 20v16M88 20v16M100 20v16M112 20v16M124 20v16M136 20v16M148 20v16M160 20v16M172 20v16M184 20v16"/></g>
+<g fill="#00938a" fill-opacity=".2"><rect x="214" y="20" width="84" height="16" rx="2"/></g><g fill="#5b63c4" fill-opacity=".2"><rect x="306" y="20" width="84" height="16" rx="2"/></g>
+<g fill="#1c2422" font-size="8.5" text-anchor="middle"><text x="256" y="31">low bytes</text><text x="348" y="31">high bytes</text></g>
+<g fill="#1c2422">
+<text x="4" y="62" font-weight="600">AVX-512</text><text x="70" y="62">one 16-bit permute (vpermw) per 32 lanes</text>
+<text x="4" y="88" font-weight="600">AVX2</text><text x="70" y="88">no 16-bit permute: two byte shuffles (vpshufb)</text><text x="70" y="100">into the low- and high-byte tables, then rejoin</text>
+<text x="4" y="126" font-weight="600">NEON</text><text x="70" y="126">two byte lookups (tbl), interleaved (zip)</text>
+<text x="4" y="152" font-weight="600">scalar</text><text x="70" y="152">one array lookup per vector</text></g>
+<rect x="4" y="166" width="392" height="44" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="184">All four then add the same 16-bit values, saturating at 65,535, in the</text><text x="14" y="198">same group order. Integer sums in a fixed order cannot differ: bit-identical.</text></g>
+</svg>
+<!-- include: charts/kernels.svg -->
 </section>
 
 <section class="page" data-title="A crash that was not ours">

@@ -64,7 +64,7 @@ Each rule exists because a measured failure required it.
 
 | Rule | Statement |
 |---|---|
-| R1 | **Representation independence.** An answer depends only on snapshot, scope, query, k, filter and metric. Exact distance is canonical: float32 inputs, float64 sums in fixed order, no FMA, ties by id |
+| R1 | **Representation independence.** An answer depends only on snapshot, scope, query, k, filter and metric. Exact distance (squared L2 or inner product) is canonical: float32 inputs, float64 sums in fixed order, no FMA, ties by id |
 | R2 | **Every bound is checked**: build-time assertions, self-checks in every test, a sampled self-check in production that includes the nearest vectors |
 | R3 | **Work is proportional to the eligible scope**, in bytes and in bookkeeping |
 | R4 | **Batched, SIMD-shaped algorithms** over per-item optimal ones |
@@ -137,6 +137,17 @@ Inputs are float32 vectors x and a query q. Let u = 2^-53 and g_m = m·u / (1 �
    so the f64 sum of squared gaps, times (1 − g_(d+2))² / (1 + δ), is ≤ Ď.
 5. **Tables.** Entries are floored and sums saturate, so both only lower a bound; the final scale
    multiplication carries a (1 − 4ε) factor.
+6. **Inner product, from the same bounds.** The canonical score Š = fl64(Σ x_i q_i) in fixed order (float32
+   products are exact in f64) satisfies |Š − S| ≤ g_d · ‖x‖‖q‖, and canonical norms N̂ are within g_d of
+   ‖x‖². In real arithmetic ‖x − q‖² = ‖x‖² + ‖q‖² − 2⟨x, q⟩, so any vector with Š ≥ τ has
+   Ď ≤ T(N̂_x) = [(N̂_x + N̂_q)/(1 − g) − 2τ + 2g·√(N̂_x N̂_q)/(1 − g)]·(1 + g), g = g_(d+3), plus 16ε for
+   the formula's own rounding. Items 1-5 are reused unchanged; only the threshold is per vector.
+7. **Norm group.** T grows with N̂_x, so a first pass that does not know a vector's norm must use T(N̂_max),
+   which prunes nothing once norms vary. Each vector's norm bucket (16 quantile buckets) is stored as one
+   more 4-bit group with entry ⌊(N̂_max − hi_b)(1 − 8ε)/scale⌋ ≤ T(N̂_max) − T(N̂_x); every qualifying
+   vector's first-pass sum then stays within T(N̂_max). The kernels do not change.
+8. **Radius.** A range query fixes τ = r² from the start (no sample, no tightening); with k as well,
+   τ = min(r², k-th best seen). Answers keep only Ď ≤ r², sorted by (Ď, id).
 
 Assumptions, stated: IEEE-754 binary64 arithmetic in the bound code; no denormal flush in that code;
 ECC memory (a bit flip in stored codes would invalidate bounds, which the production self-check is meant
@@ -185,7 +196,7 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | Network | Partition, high latency, lossy links | reasoning | Consistency level in the contract; Raft; certificates state what was delivered | D |
 | Network | Clock skew | reasoning | R14: no wall clock in correctness | D |
 | Network ▲ | Offline edge memory syncing with a server | round 5 S1 | Causal merge with siblings; R19 tombstone rule; lease after which an unsynced device wipes the scope | T (model), D (lease) |
-| Hardware ▲ | No AVX-512 (older x86, ARM, WASM) | R1; round 5 C | Scalar fallback bit-identical to AVX-512 on x86, aarch64, wasm32 (52 runs); NEON and AVX2 kernels must pass the same suite | T (scalar), O (NEON, AVX2) |
+| Hardware ▲ | No AVX-512 (older x86, ARM, WASM) | R1; rounds 5 C, 7 | AVX2, NEON and scalar first passes bit-identical to AVX-512 on x86, aarch64, wasm32 (76 runs, answers and work counters) | T |
 | Runtime ▲ | Host runtime bugs (Node 22.22 WASI crashes after reading 16-21 MB) | round 5 C | Pin the host runtime per release; run the determinism suite on it | T |
 | Hardware | Bit flips in stored codes | reasoning | Block checksums; production self-check sample | D |
 | Hardware | Thermal throttling, noisy neighbours | reasoning | Latency budgets → partial certificates | D |
