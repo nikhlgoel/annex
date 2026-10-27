@@ -1,0 +1,23 @@
+bge-384    n=  10000: picked plain    (   1.12 ms) best plain    (   1.12 ms) regret 1.00x | plain 1.12 ms
+bge-384    n=  30000: picked 4,5,6,8  (   4.15 ms) best plain    (   3.08 ms) regret 1.35x | plain 3.08 ms
+bge-384    n= 100000: picked 4,5,6,8  (   4.67 ms) best 3,4,5,7  (   4.33 ms) regret 1.08x | plain 10.63 ms
+bge-384    n= 200000: picked 3,4,5,7  (   5.55 ms) best 3,4,5,7  (   5.55 ms) regret 1.00x | plain 23.80 ms
+deep-96    n=  10000: picked plain    (   0.37 ms) best plain    (   0.37 ms) regret 1.00x | plain 0.37 ms
+deep-96    n=  30000: picked plain    (   1.19 ms) best plain    (   1.19 ms) regret 1.00x | plain 1.19 ms
+deep-96    n= 100000: picked 4,5,6,8  (   2.21 ms) best 3,4,5,7  (   2.09 ms) regret 1.06x | plain 2.54 ms
+deep-96    n= 300000: picked 3,4,5,7  (   2.60 ms) best 4,5,6,8  (   2.31 ms) regret 1.12x | plain 12.61 ms
+glove-100  n=  10000: picked plain    (   0.38 ms) best plain    (   0.38 ms) regret 1.00x | plain 0.38 ms
+glove-100  n=  30000: picked plain    (   0.98 ms) best plain    (   0.98 ms) regret 1.00x | plain 0.98 ms
+glove-100  n= 100000: picked 4,5,6,8  (   2.39 ms) best 4,5,6,8  (   2.39 ms) regret 1.00x | plain 2.54 ms
+glove-100  n= 300000: picked 4,5,6,8  (   3.26 ms) best 4,5,6,8  (   3.26 ms) regret 1.00x | plain 8.53 ms
+oai-1536   n=  10000: picked plain    (   4.46 ms) best plain    (   4.46 ms) regret 1.00x | plain 4.46 ms
+oai-1536   n=  30000: picked plain    (  13.47 ms) best plain    (  13.47 ms) regret 1.00x | plain 13.47 ms
+oai-1536   n= 100000: picked 4,5,6,8  (  25.73 ms) best 4,5,6,8  (  25.73 ms) regret 1.00x | plain 43.67 ms
+oai-1536   n= 150000: picked 4,5,6,8  (  29.57 ms) best 4,5,6,8  (  29.57 ms) regret 1.00x | plain 67.02 ms
+sift-128   n=  10000: picked plain    (   0.67 ms) best plain    (   0.67 ms) regret 1.00x | plain 0.67 ms
+sift-128   n=  30000: picked plain    (   1.50 ms) best plain    (   1.50 ms) regret 1.00x | plain 1.50 ms
+sift-128   n= 100000: picked 3,4,5,7  (   1.90 ms) best 3,4,5,7  (   1.90 ms) regret 1.00x | plain 3.71 ms
+sift-128   n= 300000: picked 3,4,5,7  (   2.46 ms) best 4,5,6,8  (   2.39 ms) regret 1.03x | plain 12.22 ms
+
+plain-vs-progressive decided right: 19/20; exact-best picks: 15/20; regret median 1.00x, mean 1.03x, max 1.35x; within 20% of best: 95%; median |predicted - actual| time error 18%
+pass-1 survivor fraction: median abs error 0.0069 (predicted from pseudo-queries vs measured on real queries)
