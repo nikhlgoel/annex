@@ -19,6 +19,23 @@ Status of the eight-phase plan:
 
 ---
 
+
+## Stage 0: real-data baselines (2026-10-27)
+
+First comparison against established engines on a standard dataset: SIFT
+(128-d, L2) from the ann-benchmarks HDF5, first 20,000 vectors, 1,000 queries,
+recall@10 against exact ground truth, one thread, M=16, efConstruction=200.
+Harness: `benchmarks/baseline_sift.py`; results: `benchmarks/baseline-sift-n20000.json`.
+
+At matched recall, hnswlib and FAISS-HNSW are about 16-25x faster per query and
+build about 35x faster. See [BENCHMARKS.md](BENCHMARKS.md#stage-0-sift-baseline).
+
+**Learned:** at the *same `ef`* ANNEX reports higher recall than both C++ engines
+(0.987 vs 0.978 at ef=32). That is not a win until explained: the engines may
+define `ef` differently, so only the recall-vs-QPS curve is comparable. Open item.
+
+---
+
 ## P6 — Performance (in progress)
 
 **Done: the native kernel.** Shipped `annex-kernel`, a Rust crate exposed
