@@ -25,7 +25,7 @@ from .. import __version__
 from ..cluster.service import RaftService
 from ..cluster.wire import decode_message, encode_message
 from ..db import Database
-from ..errors import AnnexError, ConflictError, NotFoundError, QueryError, SchemaError
+from ..errors import AnnexError, ConfigError, ConflictError, NotFoundError, QueryError, SchemaError
 from .schemas import (
     CreateCollectionRequest,
     HitOut,
@@ -39,6 +39,7 @@ log = logging.getLogger("annex.server")
 
 _STATUS = {
     NotFoundError: 404,
+    ConfigError: 400,
     SchemaError: 400,
     QueryError: 400,
     ConflictError: 409,
@@ -143,7 +144,9 @@ def create_app(
         )
         return UpsertResponse(upserted=count, seq=coll.current_seq)
 
-    @app.get("/v1/collections/{name}/documents/{doc_id}", tags=["documents"], dependencies=auth)
+    @app.get(
+        "/v1/collections/{name}/documents/{doc_id:path}", tags=["documents"], dependencies=auth
+    )
     def get_document(name: str, doc_id: str, include_vector: bool = False) -> dict[str, Any]:
         hit = collection(name).get(doc_id, include_vector=include_vector)
         if hit is None:
@@ -154,7 +157,7 @@ def create_app(
         return payload
 
     @app.delete(
-        "/v1/collections/{name}/documents/{doc_id}",
+        "/v1/collections/{name}/documents/{doc_id:path}",
         status_code=204,
         tags=["documents"],
         dependencies=auth,

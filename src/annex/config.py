@@ -14,6 +14,17 @@ from .errors import ConfigError
 from .types import IndexKind, Metric
 
 
+def check_name(name: object) -> str:
+    """Collection names become directory names: letters, digits, '_' and '-', at most 64 characters."""
+    if (
+        not isinstance(name, str)
+        or not 0 < len(name) <= 64
+        or not name.replace("_", "").replace("-", "").isalnum()
+    ):
+        raise ConfigError(f"invalid collection name: {name!r}")
+    return name
+
+
 @dataclass(frozen=True, slots=True)
 class HNSWConfig:
     """Parameters of the hierarchical navigable small-world graph.
@@ -103,8 +114,7 @@ class CollectionConfig:
     dtype: str = "float32"
 
     def __post_init__(self) -> None:
-        if not self.name or not self.name.replace("_", "").replace("-", "").isalnum():
-            raise ConfigError(f"invalid collection name: {self.name!r}")
+        check_name(self.name)
         if self.dim < 1:
             raise ConfigError("dim must be >= 1")
         if self.index is IndexKind.HNSW_PQ and self.dim % self.pq.subvectors:
