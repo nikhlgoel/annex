@@ -140,6 +140,28 @@ def _ops_on(field: str, ops: list[tuple[str, Any]]) -> Predicate:
 
 
 _RANGE_OPS = frozenset({"$gt", "$gte", "$lt", "$lte", "$between"})
+_FIELD_OPS = _RANGE_OPS | {"$eq", "$ne", "$in", "$nin", "$contains", "$regex", "$exists"}
+
+
+def _check_op(field: str, op: str, rhs: Any) -> None:
+    """Reject malformed conditions when the filter is compiled, whatever the data holds.
+
+    Evaluation alone only fails on documents that have the field, so a typo would otherwise
+    return an empty answer on some collections and an error on others.
+    """
+    if op not in _FIELD_OPS:
+        raise QueryError(f"unknown operator {op!r} on field {field!r}")
+    if op in ("$in", "$nin") and not isinstance(rhs, (list, tuple, set)):
+        raise QueryError(f"{op} on {field!r} needs a list, got {type(rhs).__name__}")
+    if op == "$between" and not (isinstance(rhs, (list, tuple)) and len(rhs) == 2):
+        raise QueryError(f"$between on {field!r} needs [low, high]")
+    if op == "$regex":
+        if not isinstance(rhs, str):
+            raise QueryError(f"$regex on {field!r} needs a string")
+        try:
+            re.compile(rhs)
+        except re.error as exc:
+            raise QueryError(f"invalid $regex on {field!r}: {exc}") from exc
 
 
 def _is_number(v: Any) -> bool:
@@ -206,6 +228,7 @@ def compile_filter(spec: dict | None) -> Filter:
                 if isinstance(value, dict) and any(k.startswith("$") for k in value):
                     ops = list(value.items())
                     for op, rhs in ops:
+                        _check_op(key, op, rhs)
                         if conj and op in _RANGE_OPS:
                             note_range(key, op, rhs)
                         if op == "$eq":
