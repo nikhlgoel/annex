@@ -27,13 +27,12 @@
 <p>The most useful findings were mistakes in the checks themselves:</p>
 <ul>
 <li>A verifier passed a <b>stale result file</b> after the engine had crashed. Now every run deletes old outputs and checks line counts.</li>
-<li>Scripted edits <b>matched nothing</b> and changed nothing, silently. Every edit now asserts it matched exactly once.</li>
 <li>Two model checkers computed their invariants from the same definitions as the code under test: <b>circular</b>. Only checking an implementation against a separate specification counts.</li>
 <li>The first MINJA simulation <b>looked safe because its setting was wrong</b>.</li>
 <li>A stress test reported lost writes that were really <b>erasures in flight</b> when the process was killed.</li>
 <li>The book's own page checker measured overflow but not <b>visibility</b>: every odd page was blank on phones.</li>
-<li>A fault that inflated bounds by 1% <b>could not fire</b> on real data, whose bounds sit far below the true distances. Its size is now a parameter.</li>
-<li>The verifier allowed an absolute slack of 10<sup>-12</sup>. At radius 0, exact duplicates then looked like boundary ties, and a <b>dropped result passed</b>.</li>
+<li>A 1% bound fault <b>could not fire</b> on real data, whose bounds sit far below the distances.</li>
+<li>An absolute slack of 10<sup>-12</sup> in the verifier let a <b>dropped result pass</b> at radius 0.</li>
 </ul>
 <div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
 </section>

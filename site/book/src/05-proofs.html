@@ -86,6 +86,14 @@
 <text x="272" y="138">⟨x, q⟩ grows with angle</text><text x="272" y="150">AND length: a long vector at</text><text x="272" y="162">a wider angle can win (amber).</text></g>
 </svg>
 <p>Each is checked against its own definition by the independent verifier: for a radius, nothing returned lies outside it and a short answer leaves nothing inside; for scores, nothing outside the answer scores higher than the lowest inside.</p>
+<table>
+<tr><th>SIFT, 1 million vectors</th><th>Proof</th><th>Plain scan</th></tr>
+<tr><td>k = 1 / 10 / 100</td><td>3.1 / 4.8 / 10 ms</td><td>42 ms</td></tr>
+<tr><td>k = 1,000</td><td>32 ms</td><td>42 ms</td></tr>
+<tr><td>radius (~470 results)</td><td>5.3 ms</td><td>43 ms</td></tr>
+<tr><td>10 highest scores</td><td>5.2 ms</td><td>39 ms</td></tr>
+</table>
+<p class="kicker">Source: proofscan/a4-scale-results.json · 4 threads</p>
 </section>
 
 <section class="page" data-title="Scores that depend on length">
@@ -93,8 +101,8 @@
 <p>The bounds in this chapter are on distance. Scores come from the same bounds through one identity:</p>
 <pre>|x − q|²  =  |x|² + |q|² − 2⟨x, q⟩
 so  ⟨x, q⟩ ≥ τ   only if   |x − q|² ≤ |x|² + |q|² − 2τ</pre>
-<p>Every vector gets its own skip radius, which grows with its length. The refinement steps know each vector's length; the first pass, which reads 4 bits per dimension, does not, so it must assume the longest. With lengths that vary, that skips <b>nothing</b>.</p>
+<p>So each vector's skip radius grows with its length. The first pass does not know lengths and must assume the longest: with varied lengths it skips <b>nothing</b>.</p>
 <!-- include: charts/normgroup.svg -->
-<p><b>The fix</b>: store each vector's length class (one of 16) as one more 4-bit group, and give it a table entry that charges a short vector what the longest one would be allowed extra. The SIMD kernels did not change. Rounding of the three sums is covered by a derived margin, as for distances.</p>
+<p><b>Fix</b>: each vector's length class (1 of 16) rides along as one more 4-bit group. 4.4 times faster, yet <b>still slower than the plain scan</b>: long vectors are far from q, so distance bounds say little about their score, and rule R11 picks the plain scan. Native score bounds are the open fix. With equal lengths (most embedding models) scores cost what distances do.</p>
 <p class="kicker">Sources: proofscan/kr-ip-results.json · a4-scale-results.json</p>
 </section>

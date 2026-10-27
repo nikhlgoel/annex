@@ -568,3 +568,63 @@ checks that each page is what the reader sees, and that no code block or SVG lab
 
 Side finding: the Python engine accepts about 130 writes per second (pure-Python HNSW insertion), one more
 reason the hot path moves to the Rust prototype.
+
+## R7: phase A4 (`proofscan/`: kernels, any k, radius, inner product)
+
+**Kernels.** AVX2 and NEON first passes (byte-table lookups, then the same saturating u16 additions in
+the same group order) are bit-identical to AVX-512 and scalar: 76/76 runs (section C). All SIMD kernels
+now compare the 32 sums with the threshold in one instruction and visit only the lanes that pass. SIFT
+1M, 10 nearest, median of 5 interleaved rounds (`kernel_bench.py`, `kernel-bench-results.json`):
+
+| First pass + tightening, ms | before | after |
+|---|---|---|
+| AVX-512, 1 thread | 6.08 | **4.23** |
+| AVX-512, 4 threads | 2.91 | **2.12** |
+| AVX2, 1 thread | 7.68 | **6.20** |
+| AVX2, 4 threads | 3.29 | **2.84** |
+| scalar, 1 thread (unchanged code) | 62.1 | 61.8 |
+
+Answers and work counters identical across all 60 runs. `PS_FAULT` was also read from the environment
+for every bound inside the refinement loop; it is now read once (AVX-512 total 9.55 → 6.83 ms).
+
+**Queries.** `PS_K` (any k; 0 = all), `PS_RADIUS` (squared L2; τ fixed at r², no sample, no tightening),
+`PS_METRIC=ip` with k or `PS_MIN_IP`. Inner product reuses the L2 bounds through
+|x − q|² = |x|² + |q|² − 2⟨x, q⟩ with a derived per-vector limit (PROVE §4.6). The first pass knows no
+vector's length and had to assume the longest, which pruned **nothing** once lengths vary (20,000 of
+20,000 survivors); each vector's length class now rides in the first pass as one more 4-bit group (§4.7).
+
+| Suite | Rows | Exact, all kernels and plain bit-identical | Self-check flags under ×1.5 fault | Wrong answers caught under fault | Damaged answers rejected |
+|---|---|---|---|---|---|
+| L2: k, radius, both (`kr-results.json`), 4 datasets × filters | 100 | 100 | 2.9-4.8M per dataset | 740 | 6,060/6,060 |
+| Inner product (`kr-ip-results.json`), 5 datasets incl. varied lengths | 140 | 140 | 2.7-4.0M per dataset | 1,061 | 7,896/7,896 |
+| Cross-architecture, 4 asks (`crossarch-asks-results.json`) | 16 × 19 runs | 0 mismatches; shared answers verified | | | |
+| Fuzz with random asks (`fuzz/fuzz-400-asks-summary.json`) | 400 | 400 | 0 violations | | |
+
+At scale (`a4_scale.py`, `a4-scale-results.json`; 4 threads; 50 queries verified per ask, publisher ground
+truth matched at k = 10):
+
+| | SIFT 1M: proof / plain ms | × | bge-384 200k, lognormal lengths: proof / plain ms | × |
+|---|---|---|---|---|
+| k = 1 | 3.1 / 41.6 | 13.4 | 3.6 / 26.7 | 7.5 |
+| k = 10 | 4.8 / 41.2 | 8.6 | 4.3 / 25.4 | 5.9 |
+| k = 100 | 10.0 / 43.5 | 4.4 | 8.7 / 26.0 | 3.0 |
+| k = 1000 | 31.6 / 42.3 | 1.3 | 35.6 / 26.6 | **0.75** |
+| radius, median 10th | 5.3 / 43.1 | 8.2 | 2.2 / 25.5 | 11.8 |
+| radius, median 100th | 12.0 / 44.6 | 3.7 | 6.1 / 25.3 | 4.2 |
+| inner product, k = 10 | 5.2 / 38.8 | 7.4 | 34.5 / 22.4 | **0.65** |
+| inner product, k = 100 | 11.7 / 39.5 | 3.4 | 55.1 / 22.5 | **0.41** |
+| inner product, k = 10, no length group | 5.9 | | 152 (200,000 survivors) | |
+
+Findings:
+- **Inner product with varied lengths loses to the plain scan.** The length group cuts the first pass from
+  200,000 to 22,089 survivors (4.4× faster), but converting distance bounds into score bounds is loose for
+  long vectors (they are far from q in L2), so 3,795 exact scores remain. Rule R11 picks the plain scan
+  there; native score bounds (per-cell maximum of y_j·t) are the open fix. With near-constant lengths
+  (SIFT; unit-normalised embeddings) inner product costs what L2 does.
+- **k = 1000 at 200k** also loses (0.75×): the answer itself touches most of the survivors.
+- **Small k hides broken bounds.** At k ≤ 10 a ×1.5 bound fault never changed an answer: the 640 exact
+  distances that tighten τ already hold the top 10. Radius and large-k queries, which do not lean on
+  them, exposed it on every dataset. Answer checks alone cannot certify bounds (R2).
+- **The checks were wrong three times.** A 1% fault could not fire on natural data (bounds sit well below
+  the distances); the verifier's absolute 10⁻¹² slack let a dropped result pass at radius 0 (exact
+  duplicates) and was lax on tiny-scale data; a negative minimum score was read as a command-line flag.
