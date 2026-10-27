@@ -1,0 +1,202 @@
+{
+  "k1000": {
+    "sift20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "bge20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "cancel_d256": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "mixed_d512": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    }
+  },
+  "range_med10": {
+    "sift20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "bge20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "cancel_d256": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "mixed_d512": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    }
+  },
+  "ip_k10": {
+    "sift20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "bge20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "cancel_d256": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "mixed_d512": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    }
+  },
+  "ip_k100": {
+    "sift20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "bge20k": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "cancel_d256": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    },
+    "mixed_d512": {
+      "runs": 19,
+      "failed": 0,
+      "queries": 40,
+      "answer_mismatches": [],
+      "work_counter_mismatches": [],
+      "verifier": {
+        "checked": 40,
+        "violations": 0,
+        "publisher_gt_mismatches": null
+      }
+    }
+  }
+}
