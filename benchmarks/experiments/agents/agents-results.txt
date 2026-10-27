@@ -1,0 +1,29 @@
+C1 plain           : final count 95 of 200 increments (105 lost), 0 conflicts retried
+C1 txn_after_read  : final count 172 of 200 increments (28 lost), 494 conflicts retried
+C1 txn_before_read : final count 200 of 200 increments (0 lost), 503 conflicts retried
+C1 txn_get         : final count 200 of 200 increments (0 lost), 444 conflicts retried
+C2 atomicity: 0 torn reads in 14725 snapshot reads
+C3 lost delete: conflict raised
+C5 atomicity with one bad write: raised SchemaError; visible now none; after reopen none
+C4 snapshot vs vacuum: snapshot answer unchanged=True; reclaimed 0 while open, 5 after close
+E1 after write + flush   : erased bytes found in ['mem/data/seg-000000-1793119672661.aseg']
+E1 after delete          : erased bytes found in ['mem/data/seg-000000-1793119672661.aseg']
+E1 after vacuum + flush  : erased bytes found in ['mem/data/seg-000000-1793119672661.aseg']
+E1 after compaction      : erased bytes found in no files
+E1 after close           : erased bytes found in no files
+A1 vector shaped (2, 8) for dim 16        -> rejected: SchemaError: expected a 1-D vector of dim 16, got shape (2, 8)
+A1 vector shaped (1, 16)                  -> accepted (51)
+A1 vector with NaN                        -> rejected: SchemaError: vector contains NaN or Inf
+A1 vector 1e39 (overflows float32)        -> rejected: SchemaError: vector contains NaN or Inf
+A1 vector 1e-50 (underflows to 0)         -> rejected: SchemaError: a zero vector has no direction: cosine similarity is undefined for it
+A1 all-zero vector (cosine undefined)     -> rejected: SchemaError: a zero vector has no direction: cosine similarity is undefined for it
+A1 empty id                               -> rejected: SchemaError: document id must be a non-empty string
+A1 1 MB id                                -> rejected: SchemaError: document id must be at most 4096 characters and contain no NUL
+A1 id with newline and NUL                -> rejected: SchemaError: document id must be at most 4096 characters and contain no NUL
+A1 metadata nested 200 levels             -> accepted (52)
+A1 metadata non-JSON value (set)          -> rejected: SchemaError: metadata of 'x8' is not JSON-serialisable: Object of type set is not J
+A1 search k = 10**7                       -> accepted (52)
+A1 search k = 0                           -> rejected: QueryError: k must be a positive integer, got 0
+A1 search k = -5                          -> rejected: QueryError: k must be a positive integer, got -5
+A1 search query all zeros                 -> rejected: SchemaError: a zero vector has no direction: cosine similarity is undefined for it
+A1 search query wrong dim                 -> rejected: SchemaError: expected vector of dim 16, got 15

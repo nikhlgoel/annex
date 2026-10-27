@@ -1,0 +1,23 @@
+H1 python drop_collection(../../victim)                       -> rejected: ConfigError
+H1 python drop_collection(<absolute path>)                    -> rejected: ConfigError
+H1 python create_collection('..')                             -> rejected: ConfigError
+H1 HTTP DELETE /v1/collections/%2E%2E                         -> status 400; parent of data dir intact
+H1 HTTP DELETE /v1/collections/..                             -> status 404; parent of data dir intact
+H1 HTTP DELETE /v1/collections/%2e%2e                         -> status 400; parent of data dir intact
+H2 create collection with no credentials, no key configured   -> status 201
+H3 https://example.com/a/b?x=1#frag                           -> upsert 200; get 200; delete 204
+H3 a/b                                                        -> upsert 200; get 200; delete 204
+H3 a%2Fb                                                      -> upsert 200; get 404; delete 404
+H3 ..                                                         -> upsert rejected 400
+H3 id with spaces                                             -> upsert 200; get 200; delete 204
+H4 upsert: wrong dimension                                    -> status 400 (0.0 MB body)
+H4 upsert: NaN as string                                      -> status 400 (0.0 MB body)
+H4 upsert: vector of strings                                  -> status 422 (0.0 MB body)
+H4 upsert: nested vector                                      -> status 422 (0.0 MB body)
+H4 upsert: 200k documents in one call (~20 MB)                -> status 422 (14.1 MB body)
+H4 upsert: batch with one bad document in the middle          -> status 400; persisted none
+H4 search: k = 10**9                                          -> status 422 {"detail":[{"type":"less_than_equal","loc":["body","k"],"msg":"Input should be less than o
+H4 search: k = -1                                             -> status 422 {"detail":[{"type":"greater_than_equal","loc":["body","k"],"msg":"Input should be greater 
+H4 search: unknown filter field                               -> status 200 {"hits":[],"took_ms":0.2596399999674759,"candidates_scanned":0,"plan":{"strategy":"exact_s
+H4 search: filter operator typo                               -> status 400 {"error":"QueryError","detail":"unknown operator '$gtt' on field 'x'"}
+H4 search: query all zeros (cosine)                           -> status 400 {"error":"SchemaError","detail":"a zero vector has no direction: cosine similarity is unde
