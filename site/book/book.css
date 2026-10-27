@@ -11,6 +11,7 @@
   --amber: #9c540a;
   --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-serif: "Newsreader", Georgia, "Times New Roman", serif;
   --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
 }
 
@@ -103,12 +104,25 @@ body {
 .page.opener h1 { font-size: 2.5em; max-width: 8em; }
 
 /* cover */
-.page.cover { background: linear-gradient(160deg, #0b3d3b, #072524 70%); color: #e8f2ef; padding: 3em 2.6em; display: flex; flex-direction: column; justify-content: space-between; }
-.page.cover h1 { font-size: 4.4em; letter-spacing: .02em; margin: 0; }
-.page.cover .tag { font-size: 1.15em; color: #9fc9c3; max-width: 16em; }
-.page.cover .meta { font: .8em var(--f-mono); color: #7fa9a3; }
-.page.cover .rose { width: 8em; opacity: .9; margin: 0 0 1em; }
-.page.back-cover { background: #072524; color: #7fa9a3; display: grid; place-items: center; text-align: center; }
+.page.cover {
+  background:
+    radial-gradient(90% 60% at 80% 8%, #12353a 0%, transparent 60%),
+    radial-gradient(circle at 1px 1px, #ffffff0a 1px, transparent 1.2px) 0 0 / 1.6em 1.6em,
+    linear-gradient(170deg, #0b2229, #06151b 75%);
+  color: #e6efec; padding: 3.2em 3em 2.6em;
+  display: flex; flex-direction: column; justify-content: space-between;
+}
+.page.cover .top { display: flex; flex-direction: column; align-items: flex-start; gap: 1.6em; }
+.page.cover .mark { width: 7em; height: 7em; margin: 0; flex: none; }
+.page.cover .kicker { color: #8fb0b0; margin: 0; letter-spacing: .2em; font-size: .7em; }
+.page.cover h1 { font: 500 4.6em/1 var(--f-serif); letter-spacing: .14em; margin: 0 0 .25em; color: #f1f5f2; }
+.page.cover hr { width: 3.2em; border: 0; border-top: 1px solid #d4b483; margin: 0 0 1.3em; opacity: .8; }
+.page.cover .tag { font: italic 400 1.2em/1.55 var(--f-serif); color: #9fbcbb; max-width: 17em; margin: 0; }
+.page.cover .meta { display: flex; justify-content: space-between; font: .72em var(--f-mono); color: #6f9391; letter-spacing: .06em; border-top: 1px solid #ffffff14; padding-top: 1em; }
+.page.back-cover { background: linear-gradient(170deg, #0b2229, #06151b 75%); color: #6f9391; display: grid; place-items: center; text-align: center; }
+.page.back-cover .mark { width: 4.6em; margin: 0 auto 1.2em; opacity: .85; }
+.page.back-cover p { font: 400 1em/1.6 var(--f-serif); letter-spacing: .2em; }
+.page.back-cover span { font: .7em var(--f-mono); letter-spacing: .08em; }
 
 /* contents */
 .toclist { list-style: none; padding: 0 !important; margin: 0; }

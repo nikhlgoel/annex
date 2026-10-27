@@ -22,11 +22,21 @@ PAGE_RE = re.compile(r'<section class="page(?P<attrs>[^>]*)>(?P<body>.*?)</secti
 TITLE_RE = re.compile(r'data-title="([^"]*)"')
 CHAPTER_RE = re.compile(r"<!--\s*chapter:\s*(\d+)\s*\|\s*(.+?)\s*-->")
 
-COMPASS = (
-    '<svg class="rose" viewBox="0 0 100 100" fill="none" stroke="#7fd1c8" stroke-width="2">'
-    '<circle cx="50" cy="50" r="44"/><circle cx="50" cy="50" r="30" opacity=".5"/>'
-    '<path d="M50 6 58 50 50 94 42 50Z" fill="#7fd1c8" fill-opacity=".25"/>'
-    '<path d="M6 50 50 42 94 50 50 58Z" opacity=".6"/></svg>'
+MARK = (
+    '<svg class="mark" viewBox="0 0 120 120" fill="none" stroke-linecap="round">'
+    '<circle cx="60" cy="60" r="54" stroke="#9cc3c0" stroke-opacity=".28" stroke-width=".8"/>'
+    '<circle cx="60" cy="60" r="34" stroke="#9cc3c0" stroke-opacity=".2" stroke-width=".8"/>'
+    '<g stroke="#9cc3c0" stroke-opacity=".55" stroke-width=".9">'
+    '<path d="M60 6 30 24 12 60 30 96 60 114 90 96 108 60 90 24Z" stroke-opacity=".18"/>'
+    '<path d="M60 6 60 60M30 24 60 60M12 60 60 60M30 96 60 60M90 96 60 60M108 60 60 60M90 24 60 60"/>'
+    '<path d="M60 60 76 38M60 60 44 80" stroke="#d4b483" stroke-opacity=".9"/></g>'
+    '<g fill="#0a1f26" stroke="#9cc3c0" stroke-width="1.1">'
+    '<circle cx="60" cy="6" r="2.6"/><circle cx="30" cy="24" r="2.6"/><circle cx="12" cy="60" r="2.6"/>'
+    '<circle cx="30" cy="96" r="2.6"/><circle cx="60" cy="114" r="2.6"/><circle cx="90" cy="96" r="2.6"/>'
+    '<circle cx="108" cy="60" r="2.6"/><circle cx="90" cy="24" r="2.6"/>'
+    '<circle cx="76" cy="38" r="3" stroke="#d4b483"/><circle cx="44" cy="80" r="3" stroke="#d4b483"/></g>'
+    '<circle cx="60" cy="60" r="5.5" fill="#d4b483"/><circle cx="60" cy="60" r="10" stroke="#d4b483" stroke-opacity=".5" stroke-width=".9"/>'
+    "</svg>"
 )
 
 
@@ -102,9 +112,10 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
     attrs = f'class="page {cls}{"" if p["foot"] else " nofoot"}" data-page="{i}"'
     if cls == "cover":
         inner = (
-            f'{COMPASS}<div><div class="kicker" style="color:#7fd1c8">A vector database, from first principles</div>'
-            f"<h1>{TITLE}</h1><p class=\"tag\">{SUBTITLE}: how it works, how it was built, what went wrong, and what it measured.</p></div>"
-            '<div class="meta">nikhlgoel / pythonPJ<br>Python · Rust · static site</div>'
+            f'<div class="top">{MARK}<span class="kicker">Vector search, from first principles</span></div>'
+            f'<div class="mid"><h1>{TITLE}</h1><hr><p class="tag">{SUBTITLE}: how it works, how it was built, '
+            "what went wrong, and what it measured.</p></div>"
+            '<div class="meta"><span>nikhlgoel / pythonPJ</span><span>Python · Rust · static site</span></div>'
         )
     elif cls == "colophon":
         inner = (
@@ -128,7 +139,7 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
         head = "<h1>Contents</h1>" if idx == 0 else "<h2>Contents (continued)</h2>"
         inner = f'{head}<ul class="toclist">{rows}</ul>'
     elif cls == "back-cover":
-        inner = f"<div>{COMPASS}<p>{TITLE}<br><span style=\"font-size:.8em\">{total_chapters} chapters so far</span></p></div>"
+        inner = f"<div>{MARK}<p>{TITLE}<br><span>{total_chapters} chapters so far</span></p></div>"
     elif cls == "blank":
         inner = ""
     elif cls == "opener":
@@ -148,7 +159,7 @@ SHELL = """<!doctype html>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,wght@0,400;0,500;1,400&display=swap">
 <link rel="stylesheet" href="book.css">
 </head>
 <body>
