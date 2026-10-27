@@ -93,13 +93,15 @@ def main():
     rng = np.random.default_rng(0)
     sample = X[rng.choice(n, min(n, 100_000), replace=False)].astype(np.float64)
     mu = sample.mean(0)
-    if args.no_pca:
-        R = np.eye(d)
+    if args.no_pca or len(sample) < 2 or d < 2:
+        R = np.eye(
+            d
+        )  # degenerate scopes: no model to fit (the engine should use a plain exact scan)
     else:
-        w, V = np.linalg.eigh(np.cov((sample - mu).T))
+        w, V = np.linalg.eigh(np.atleast_2d(np.cov((sample - mu).T)))
         R = V[:, ::-1].copy()
     Ys = (sample - mu) @ R
-    var = Ys.var(0) + 1e-30
+    var = (Ys.var(0) if len(Ys) > 1 else np.ones(d)) + 1e-30
     # level 1 is packed into 4-bit SIMD groups, so no dimension may exceed 4 bits there
     bits = np.stack([waterfill(var, b * d, 4 if i == 0 else MAXB) for i, b in enumerate(budgets)])
     bits = np.maximum.accumulate(bits, axis=0)
@@ -165,7 +167,24 @@ def main():
     gdims.tofile(out / "groups.i32")
     if gt is not None:
         np.asarray(gt[:, :10], dtype=np.int32).tofile(out / "gt10.i32")
+    # rigorous floating-point guard inputs (docs/framework/PROVE.md, numerical soundness): every rotated
+    # coordinate computed here is within g * |x - mu| * max_j |R[:, j]| of its exact value, with
+    # g = (d+1)u / (1 - (d+1)u), u = 2^-53, whatever the summation order or FMA use.
+    u = 2.0**-53
+    gam = (d + 1) * u / (1 - (d + 1) * u)
+    max_dev = 0.0
+    for s0 in range(0, n, 200_000):
+        dv = np.linalg.norm(X[s0 : s0 + 200_000].astype(np.float64) - mu, axis=1)
+        if len(dv):
+            max_dev = max(max_dev, float(dv.max()))
+    guard = {
+        "gamma": gam,
+        "max_dev": max_dev * (1 + 1e-9),
+        "colnorm_max": float(np.linalg.norm(R, axis=0).max()) * (1 + 1e-12),
+        "orth_defect": float(np.linalg.norm(R.T @ R - np.eye(d))) * 2 + 1e-15,
+    }
     meta = {
+        "guard": guard,
         "n": int(n),
         "npad": int(npad),
         "d": int(d),

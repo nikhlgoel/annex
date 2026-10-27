@@ -13,11 +13,13 @@ use std::io::Write;
 use std::time::Instant;
 
 const K: usize = 10;
-const GUARD_REL: f64 = 1e-9;
 static BOUND_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Data {
+    /// derived floating-point guard: absolute widening for data-side rotation error, and multiplicative
+    /// factor covering summation rounding and the rotation's orthogonality defect
+    w_data: f64, gamma: f64, colnorm: f64, orth: f64,
     n: usize, npad: usize, d: usize, g: usize, levels: usize, maxb: usize,
     pass1: Vec<u8>, codes: Vec<u8>, vectors: Vec<f32>, rot: Vec<f64>, mean: Vec<f64>,
     edges: Vec<f64>, bits: Vec<u8>, groups: Vec<i32>,
@@ -31,6 +33,11 @@ fn read<T: Copy>(path: &str) -> Vec<T> {
     v
 }
 
+fn ffield(meta: &str, key: &str) -> f64 {
+    let i = meta.find(&format!("\"{key}\": ")).unwrap() + key.len() + 4;
+    meta[i..].chars().take_while(|c| c.is_ascii_digit() || "+-.eE".contains(*c)).collect::<String>().parse().unwrap()
+}
+
 fn field(meta: &str, key: &str) -> usize {
     let i = meta.find(&format!("\"{key}\": ")).unwrap() + key.len() + 4;
     meta[i..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
@@ -39,7 +46,9 @@ fn field(meta: &str, key: &str) -> usize {
 impl Data {
     fn load(dir: &str) -> Data {
         let meta = fs::read_to_string(format!("{dir}/meta.json")).unwrap();
+        let (gamma, max_dev, colnorm, orth) = (ffield(&meta, "gamma"), ffield(&meta, "max_dev"), ffield(&meta, "colnorm_max"), ffield(&meta, "orth_defect"));
         Data {
+            w_data: gamma * max_dev * colnorm, gamma, colnorm, orth,
             n: field(&meta, "n"), npad: field(&meta, "npad"), d: field(&meta, "d"), g: field(&meta, "groups"),
             levels: field(&meta, "levels"), maxb: field(&meta, "maxb"),
             pass1: read(&format!("{dir}/pass1.u8")), codes: read(&format!("{dir}/codes.u8")),
@@ -70,12 +79,9 @@ impl Data {
 
 fn fault() -> f64 { if std::env::var("PS_FAULT").as_deref() == Ok("inflate") { 1.01 } else { 1.0 } }
 
-#[inline] fn gap2(y: f64, a: f64, b: f64) -> f64 {
-    // widen each FINITE endpoint so rounding in the rotation can never exclude the true coordinate
-    // (an infinite endpoint stays infinite; widening by |a| + |b| once turned outer cells into (-inf, 1e291])
-    let a = if a.is_finite() { a - GUARD_REL * (a.abs() + 1.0) } else { a };
-    let b = if b.is_finite() { b + GUARD_REL * (b.abs() + 1.0) } else { b };
-    let g = if y < a { a - y } else if y > b { y - b } else { 0.0 };
+/// Squared gap from y to [a - w, b + w]; w covers rotation rounding on both sides (derived, not guessed).
+#[inline] fn gap2(y: f64, a: f64, b: f64, w: f64) -> f64 {
+    let g = if y < a - w { (a - w) - y } else if y > b + w { y - (b + w) } else { 0.0 };
     g * g
 }
 
@@ -83,7 +89,7 @@ fn fault() -> f64 { if std::env::var("PS_FAULT").as_deref() == Ok("inflate") { 1
 fn level_lb(d: &Data, level: usize, id: usize, y: &[f64]) -> f64 {
     let c = &d.codes[id * d.d..(id + 1) * d.d];
     let mut s = 0.0;
-    for j in 0..d.d { let (a, b) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, b); }
+    for j in 0..d.d { let (a, b) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, b, 0.0); }
     s * (1.0 - 1e-7)
 }
 
@@ -121,7 +127,7 @@ unsafe fn pass_blocks(d: &Data, tabs: &[__m512i], mask: &[u64], b0: usize, b1: u
 }
 
 /// Tables of lower bounds in units of `scale`, rounded down and capped: both only lower the bound.
-fn build_lut(d: &Data, y: &[f64], tau: f64) -> (Vec<__m512i>, f64) {
+fn build_lut(d: &Data, y: &[f64], tau: f64, w: f64, shrink: f64) -> (Vec<__m512i>, f64) {
     let mut contrib = vec![[0.0f64; 16]; d.g];
     let mut total_max = 0.0f64;
     for gi in 0..d.g {
@@ -133,9 +139,9 @@ fn build_lut(d: &Data, y: &[f64], tau: f64) -> (Vec<__m512i>, f64) {
                 let j = j as usize; let b1 = d.bits_at(0, j);
                 let t = (code >> shift) & ((1 << b1) - 1); shift += b1;
                 let bmax = d.bits_at(d.levels - 1, j); let sh = bmax - b1;
-                s += gap2(y[j], d.edge(j, t << sh), d.edge(j, (t + 1) << sh));
+                s += gap2(y[j], d.edge(j, t << sh), d.edge(j, (t + 1) << sh), w);
             }
-            contrib[gi][code] = s * (1.0 - 1e-7) * fault();
+            contrib[gi][code] = s * shrink * fault();
             if s.is_finite() { gmax = gmax.max(s); }
         }
         total_max += gmax;
@@ -175,11 +181,50 @@ fn run_pass(d: &Data, tabs: &[__m512i], mask: &[u64], threads: usize, thr: u16) 
 #[allow(dead_code)]
 struct Stats { pass1_survivors: usize, blocks: usize, refined: Vec<usize>, exact: usize, t_us: [f64; 4], tau_hat: f64 }
 
+/// Plain canonical scan: exact float64 distance for every eligible vector. Also a proof (nothing is
+/// skipped); the baseline the progressive pipeline must beat.
+fn plain(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>, Stats) {
+    let t0 = Instant::now();
+    let dd = d.d;
+    let per = d.n.div_ceil(threads);
+    let mut all: Vec<(f64, u32)> = Vec::new();
+    std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads).map(|ti| {
+            s.spawn(move || {
+                let (lo, hi) = (ti * per, ((ti + 1) * per).min(d.n));
+                let mut best: Vec<(f64, u32)> = Vec::with_capacity(K + 1);
+                for i in lo..hi {
+                    if (mask[i / 64] >> (i % 64)) & 1 == 0 { continue; }
+                    let e = exact(&d.vectors[i * dd..(i + 1) * dd], q);
+                    if best.len() < K || (e, i as u32) < best[best.len() - 1] {
+                        let pos = best.partition_point(|x| *x < (e, i as u32));
+                        best.insert(pos, (e, i as u32));
+                        best.truncate(K);
+                    }
+                }
+                best
+            })
+        }).collect();
+        for h in hs { all.extend(h.join().unwrap()); }
+    });
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    all.truncate(K);
+    let t = (Instant::now() - t0).as_secs_f64() * 1e6;
+    let st = Stats { pass1_survivors: 0, blocks: 0, refined: vec![0; d.levels], exact: d.n, t_us: [0.0, 0.0, t, t], tau_hat: 0.0 };
+    (all.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
+}
+
 fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>, Stats) {
     let t0 = Instant::now();
     let dd = d.d;
     let mut y = vec![0.0f64; dd];
     for i in 0..dd { let qi = q[i] as f64 - d.mean[i]; let row = &d.rot[i * dd..(i + 1) * dd]; for j in 0..dd { y[j] += qi * row[j]; } }
+    // derived guard: query-side rotation error + data-side error; shrink covers the f64 sums of the
+    // bound and of the canonical distance (gamma each) and the rotation's orthogonality defect
+    let qdev = (0..dd).map(|i| { let t = q[i] as f64 - d.mean[i]; t * t }).sum::<f64>().sqrt() * (1.0 + 1e-12);
+    let w = (d.w_data + d.gamma * qdev * d.colnorm) * (1.0 + 1e-9) + 1e-300;
+    let g2 = d.gamma * 2.0 + 4.0 * f64::EPSILON;
+    let shrink = (1.0 - g2) * (1.0 - g2) / (1.0 + d.orth) * (1.0 - 4.0 * f64::EPSILON);
     let eligible = |i: usize| (mask[i / 64] >> (i % 64)) & 1 == 1;
     // tau0: k-th exact distance in a fixed stride sample of eligible vectors (>= tau); only scales tables
     let mut samp: Vec<(f64, u32)> = Vec::new();
@@ -191,32 +236,32 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
     let t1 = Instant::now();
     // one pass over eligible blocks: keep bounds <= tau0 (tau0 >= tau), then exact distances for the
     // M lowest bounds give tau1 >= tau, usually within a few percent of it
-    let (tabs, scale) = build_lut(d, &y, tau0);
-    if std::env::var("PS_CHECK_BOUNDS").is_ok() {
-        // bound-level self-check: every bound the engine uses must be <= the exact distance
+    let (tabs, scale) = build_lut(d, &y, tau0, w, shrink);
+    let check = std::env::var("PS_CHECK_BOUNDS").is_ok();
+    let mut tab16 = vec![[0u16; 32]; if check { d.g } else { 0 }];
+    if check { for (gi, t) in tabs.iter().enumerate() { unsafe { _mm512_storeu_si512(tab16[gi].as_mut_ptr() as *mut _, *t) }; } }
+    // bound-level self-check: every bound the engine uses must be <= the canonical exact distance.
+    // Applied to every vector whose exact distance this query computes (sample, tightening set and
+    // final survivors), which includes the near neighbours where violations would matter.
+    let check_bound = |id: usize, ex: f64| {
         use std::sync::atomic::Ordering::Relaxed;
-        let mut tab16 = vec![[0u16; 32]; d.g];
-        for (gi, t) in tabs.iter().enumerate() { unsafe { _mm512_storeu_si512(tab16[gi].as_mut_ptr() as *mut _, *t) }; }
-        for &(ex, id) in &samp {
-            let id = id as usize; let (b, t) = (id / 32, id % 32);
-            let mut q1: u32 = 0;
-            for gi in 0..d.g {
-                let byte = d.pass1[b * d.g * 16 + gi * 16 + (t % 16)];
-                let code = if t < 16 { byte & 15 } else { byte >> 4 };
-                q1 += tab16[gi][code as usize] as u32;
-            }
-            let lb1 = (q1.min(65535) as f64) * scale;
-            BOUND_CHECKS.fetch_add(1, Relaxed);
-            if lb1 > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
-            for level in 1..d.levels {
-                let c = &d.codes[id * dd..(id + 1) * dd];
-                let mut s = 0.0;
-                for j in 0..dd { let (a, bb) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, bb); }
-                BOUND_CHECKS.fetch_add(1, Relaxed);
-                if s * (1.0 - 1e-7) * fault() > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
-            }
+        let (b, t) = (id / 32, id % 32);
+        let mut q1: u32 = 0;
+        for gi in 0..d.g {
+            let byte = d.pass1[b * d.g * 16 + gi * 16 + (t % 16)];
+            let code = if t < 16 { byte & 15 } else { byte >> 4 };
+            q1 += tab16[gi][code as usize] as u32;
         }
-    }
+        BOUND_CHECKS.fetch_add(1, Relaxed);
+        if (q1.min(65535) as f64) * scale * (1.0 - 4.0 * f64::EPSILON) > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+        let c = &d.codes[id * dd..(id + 1) * dd];
+        for level in 1..d.levels {
+            let mut s = 0.0;
+            for j in 0..dd { let (a, bb) = d.interval(level, j, c[j] as usize); s += gap2(y[j], a, bb, w); }
+            BOUND_CHECKS.fetch_add(1, Relaxed);
+            if s * shrink * fault() > ex { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+        }
+    };
     let thr0: u16 = if tau0.is_finite() { let t = (tau0 / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
     let (mut cand, blocks) = run_pass(d, &tabs, mask, threads, thr0);
     let m = (64 * K).min(cand.len());
@@ -229,6 +274,7 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
     let tau = if exact_seen.len() >= K { exact_seen[K - 1].0 } else { f64::INFINITY };
     let thr: u16 = if tau.is_finite() { let t = (tau / scale).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } else { 65535 };
     let mut surv: Vec<u32> = cand.iter().filter(|&&(v, _)| v <= thr).map(|&(_, id)| id).collect();
+    let _ = &surv;
     let pass1_survivors = surv.len();
     let t2 = Instant::now();
     // progressive passes over survivor lists
@@ -238,7 +284,7 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
         let mut shifts = Vec::with_capacity(dd);
         for j in 0..dd {
             let b = d.bits_at(level, j); let bmax = d.bits_at(d.levels - 1, j); let sh = bmax - b;
-            let t: Vec<f64> = if b == 0 { vec![0.0] } else { (0..(1usize << b)).map(|c| gap2(y[j], d.edge(j, c << sh), d.edge(j, (c + 1) << sh))).collect() };
+            let t: Vec<f64> = if b == 0 { vec![0.0] } else { (0..(1usize << b)).map(|c| gap2(y[j], d.edge(j, c << sh), d.edge(j, (c + 1) << sh), w)).collect() };
             tables.push(t); shifts.push(if b == 0 { 8 } else { sh });
         }
         refined[level] = surv.len();
@@ -246,7 +292,7 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
             let c = &d.codes[id as usize * dd..(id as usize + 1) * dd];
             let mut s = 0.0;
             for j in 0..dd { s += tables[j][(c[j] as usize) >> shifts[j]]; }
-            s * (1.0 - 1e-7) * fault() <= tau
+            s * shrink * fault() <= tau
         });
     }
     for &id in &surv {
@@ -255,6 +301,7 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize) -> (Vec<(u32, f64)>
     }
     exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
     exact_seen.dedup_by_key(|e| e.1);
+    if check { for &(ex, id) in &exact_seen { check_bound(id as usize, ex); } }
     exact_seen.truncate(K);
     if std::env::var("PS_DEBUG").is_ok() && exact_seen.len() == K { eprintln!("tau0/tau={:.3} tau1/tau={:.3} m_exact={}", tau0 / exact_seen[K - 1].0, tau / exact_seen[K - 1].0, n_exact); }
     let t3 = Instant::now();
@@ -282,7 +329,7 @@ fn main() {
     let mut stage = [0.0f64; 4];
     for qi in 0..nq {
         let q = &queries[qi * d.d..(qi + 1) * d.d];
-        let (res, st) = search(&d, q, &mask, threads);
+        let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads) } else { search(&d, q, &mask, threads) };
         write!(f, "{}", res.len()).unwrap();
         for (id, dist) in &res { write!(f, " {} {:.17e}", id, dist).unwrap(); }
         writeln!(f).unwrap();
