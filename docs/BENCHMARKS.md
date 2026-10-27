@@ -110,3 +110,42 @@ End to end on the same 20,000 × 128 corpus, recall unchanged to three decimals:
 
 Index construction is *not* accelerated — it is dominated by the Python
 neighbour-selection heuristic, and moving it means moving the graph itself.
+
+## Stage 0: SIFT baseline
+
+Real data, real competitors. SIFT-128 (Euclidean) from
+[ann-benchmarks](http://ann-benchmarks.com/sift-128-euclidean.hdf5), first
+20,000 vectors, first 1,000 queries, k=10, recall against exact search on that
+subsample. All engines: M=16, efConstruction=200, one thread, one query at a
+time, each in its own process. Raw data:
+[`benchmarks/baseline-sift-n20000.json`](../benchmarks/baseline-sift-n20000.json),
+also appended to `logs/bench.jsonl`.
+
+Matched recall (nearest ef setting of each engine):
+
+| Recall@10 | ANNEX q/s | hnswlib q/s | FAISS q/s | hnswlib / ANNEX |
+|---|---|---|---|---|
+| ~0.98 | 1,182 (ef 32, 0.987) | 28,021 (ef 32, 0.978) | 18,478 (ef 32, 0.980) | 24x |
+| ~0.997 | 747 (ef 64, 0.999) | 16,584 (ef 64, 0.997) | 15,371 (ef 64, 0.997) | 22x |
+| ~0.9999 | 360 (ef 128) | 9,112 (ef 128, 0.9997) | 8,425 (ef 128, 0.9996) | 25x |
+
+| | ANNEX | hnswlib | FAISS |
+|---|---|---|---|
+| Build, 20k vectors | 130 s | 3.5 s | 3.9 s |
+| Index RSS growth | 27.5 MB | 17.2 MB | 35.7 MB |
+| p99 latency at ~0.997 recall | 2.1 ms | 0.11 ms | 0.14 ms |
+
+### What this says
+- ANNEX is correct: it reaches the same recall ceiling as the C++ engines.
+- It is 16-25x slower per query and ~35x slower to build. That is the cost of a
+  pure-Python graph walk and is the honest baseline every later stage is measured against.
+- Memory is in the same range, so memory is not where the gap is.
+- At the same `ef`, ANNEX shows *higher* recall than the C++ engines. This is
+  unexplained and not claimed as an advantage: `ef` may not mean the same thing
+  in each implementation. Compare curves, not single `ef` values.
+
+### Limits
+20k of the 1M vectors (ANNEX cannot yet build 1M in reasonable time); one
+dataset; one machine, four cores, one thread used. GloVe is not yet run.
+
+Reproduce: `pip install -e ".[bench]"`, download the HDF5, `make bench-baseline SIFT=path`.
