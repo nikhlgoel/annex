@@ -1,0 +1,44 @@
+<!-- chapter: 1 | What ANNEX is -->
+<section class="page opener">
+<h1>What ANNEX is, and why it exists</h1>
+<p class="lead">A search engine that finds things by meaning, built from scratch so every part can be understood.</p>
+</section>
+
+<section class="page" data-title="The problem in plain words">
+<h2>The problem in plain words</h2>
+<p>AI models turn text, images or audio into a list of numbers called an <b>embedding</b>. Two things that mean similar things get similar numbers. "Cheap flights to Paris" and "low-cost airfare France" land close together; "banana bread" lands far away.</p>
+<p>To search by meaning you embed the question, then find the stored embeddings closest to it. With 10 million stored, comparing against every one is far too slow.</p>
+<h3>The trick</h3>
+<p>Build a <b>map</b> ahead of time. Each stored vector keeps links to a few near neighbours. A query enters the map anywhere and walks downhill towards closer and closer points, never visiting most of the data. This is <b>approximate nearest neighbour</b> (ANN) search. "Approximate" means it can miss the true best match, so the key number is <b>recall</b>: of the real top 10, how many did it return?</p>
+<div class="note">Recall and speed trade against each other. Every result in this book is a point on that trade-off.</div>
+</section>
+
+<section class="page" data-title="What ANNEX provides">
+<h2>What ANNEX provides</h2>
+<table>
+<tr><th>Capability</th><th>What it means</th></tr>
+<tr><td>Vector search</td><td>HNSW graph index, or exact scan when that is cheaper</td></tr>
+<tr><td>Compression</td><td>Product quantisation: vectors stored as short byte codes</td></tr>
+<tr><td>Keyword search</td><td>BM25 inverted index, merged with vector results by rank fusion</td></tr>
+<tr><td>Filters</td><td>"year &gt;= 2014 and topic = ann" applied during search</td></tr>
+<tr><td>Query planner</td><td>Estimates cost, picks a strategy, and shows its reasoning like SQL <code>EXPLAIN</code></td></tr>
+<tr><td>Durability</td><td>Write-ahead log and LSM segments; survives crashes</td></tr>
+<tr><td>Transactions</td><td>MVCC snapshots: readers never block writers</td></tr>
+<tr><td>Replication</td><td>Raft consensus across nodes</td></tr>
+<tr><td>Serving</td><td>HTTP API (FastAPI), CLI, and a Python library</td></tr>
+<tr><td>Native speed</td><td>Optional Rust kernel for hot loops</td></tr>
+</table>
+</section>
+
+<section class="page" data-title="Why from scratch">
+<h2>Why build it from scratch</h2>
+<p>The practical way to build a vector database is to wrap FAISS and SQLite. That is the right call for a product with a deadline. This project has a different aim: the artefact is the <b>understanding</b>. A wrapper around FAISS shows you can read its README.</p>
+<p>So the graph index, quantiser, log, segments, MVCC, inverted index, rank fusion, planner and consensus protocol are all implemented directly. NumPy supplies arrays and BLAS, not algorithms.</p>
+<h3>Honest position</h3>
+<ul>
+<li>Tested at tens of thousands of vectors, not billions.</li>
+<li>Single-threaded Python plus a small Rust kernel; established engines are faster.</li>
+<li>Its edge is to be <b>explainable, embedded and verifiable</b>, not the highest QPS.</li>
+</ul>
+<p>The decision is recorded in <code>docs/adr/0001</code>; the native-code scope in <code>0007</code>.</p>
+</section>

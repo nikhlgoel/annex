@@ -1,0 +1,57 @@
+<!-- chapter: 2 | Architecture -->
+<section class="page opener">
+<h1>The shape of the system</h1>
+<p class="lead">Five layers, each knowing only the one beneath it.</p>
+</section>
+
+<section class="page" data-title="The layers">
+<h2>The layers</h2>
+<svg viewBox="0 0 400 330" font-family="IBM Plex Sans, sans-serif" font-size="11">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.4">
+<rect x="20" y="10" width="360" height="40" rx="6"/>
+<rect x="20" y="75" width="360" height="70" rx="6"/>
+<rect x="20" y="170" width="360" height="40" rx="6"/>
+<rect x="20" y="235" width="360" height="40" rx="6"/>
+<rect x="20" y="295" width="360" height="30" rx="6"/>
+</g>
+<g fill="#1c2422" text-anchor="middle">
+<text x="200" y="35" font-weight="600">Database / Transaction  (Python API, HTTP, CLI)</text>
+<text x="200" y="93" font-weight="600">Collection: planner, filter, fusion</text>
+<g font-size="10" fill="#0a6a67"><rect x="40" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="85" y="123">exact scan</text>
+<rect x="155" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="200" y="123">HNSW graph</text>
+<rect x="270" y="105" width="90" height="28" rx="4" fill="#0a6a6712" stroke="#0a6a67"/><text x="315" y="123">BM25 index</text></g>
+<text x="200" y="195" font-weight="600">MVCC: versions (born, dead) and snapshots</text>
+<text x="200" y="260" font-weight="600">LSMStore: WAL, memtable, segments</text>
+<text x="200" y="314" font-weight="600">Raft cluster (replicates commands)</text>
+</g>
+<g stroke="#0a6a67" stroke-width="1.4" marker-end="url(#a)"><path d="M200 50V73"/><path d="M200 145V168"/><path d="M200 210V233"/></g>
+</svg>
+<p>The cluster layer sits beside the stack: it replicates <i>commands</i>, and each node applies them to its own collection.</p>
+</section>
+
+<section class="page" data-title="A query's journey">
+<h2>A query's journey</h2>
+<ol>
+<li><b>Compile the filter.</b> The filter language becomes a function plus statistics about how many documents it keeps (its <i>selectivity</i>).</li>
+<li><b>Plan.</b> The planner prices an exact scan against a graph walk and picks <code>exact_scan</code>, <code>ann_graph</code>, <code>hybrid</code> or <code>lexical_only</code>.</li>
+<li><b>Run the dense stage.</b> Distances are computed with NumPy; small gathers and top-k selection go to the Rust kernel when it is installed.</li>
+<li><b>Run the text stage,</b> if a query string was given.</li>
+<li><b>Fuse.</b> Reciprocal rank fusion merges both ranked lists by rank, not by raw score.</li>
+<li><b>Return</b> hits plus the plan that produced them.</li>
+</ol>
+<div class="note">Why a planner? A very selective filter leaves few candidates, so scanning them beats walking a graph that keeps hitting excluded nodes. The planner makes that call per query.</div>
+</section>
+
+<section class="page" data-title="A write's journey">
+<h2>A write's journey</h2>
+<ol>
+<li>Append a CRC-checked frame to the <b>write-ahead log</b> (WAL).</li>
+<li>Update the in-memory <b>memtable</b>; return to the caller.</li>
+<li>When the memtable grows past a limit, <b>flush</b> it to an immutable segment file and rotate the WAL.</li>
+</ol>
+<h3>After a crash</h3>
+<p>Read the manifest, load segments oldest first, replay the WAL tail. Higher sequence numbers win. A frame failing its CRC ends replay and the file is cut there: a half-written frame was never acknowledged, so dropping it is correct.</p>
+<h3>Updates never overwrite</h3>
+<p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
+</section>
