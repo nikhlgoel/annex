@@ -74,6 +74,10 @@ class VectorSpace(ABC):
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         """Full-precision distances, used by exact scans and the rerank stage."""
 
+    @abstractmethod
+    def wipe(self, key: int) -> None:
+        """Overwrite everything stored for ``key`` (erasure)."""
+
     def memory_bytes(self) -> int:
         return 0
 
@@ -100,6 +104,10 @@ class ExactSpace(VectorSpace):
 
     def get(self, key: int) -> np.ndarray:
         return self._data[key]
+
+    def wipe(self, key: int) -> None:
+        if key < self._data.shape[0]:
+            self._data[key] = 0.0
 
     def distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         """Distances to a scattered set of rows.
@@ -170,6 +178,13 @@ class PQSpace(VectorSpace):
             raw = np.zeros((new_cap, self.dim), dtype=np.float32)
             raw[: self._raw.shape[0]] = self._raw
             self._raw = raw
+
+    def wipe(self, key: int) -> None:
+        if key < self._codes.shape[0]:
+            self._codes[key] = 0
+            if self._raw is not None:
+                self._raw[key] = 0.0
+        self._pending.pop(key, None)
 
     def set(self, key: int, vector: np.ndarray) -> None:
         self._ensure(key)

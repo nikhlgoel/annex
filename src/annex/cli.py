@@ -142,6 +142,32 @@ def vacuum(name: str, data: str = DATA_OPT) -> None:
 
 
 @app.command()
+def erase(
+    name: str,
+    ids: list[str] = typer.Argument(..., help="document ids to erase"),
+    data: str = DATA_OPT,
+) -> None:
+    """Erase documents and every copy the engine holds of them; prints the receipt."""
+    coll = _db(data).open_collection(name)
+    receipt = coll.erase_many(ids)
+    console.print_json(json.dumps(receipt.as_dict()))
+    coll.close()
+
+
+@app.command()
+def restore(
+    name: str,
+    backup: str = typer.Option(..., help="data directory of the restored backup"),
+    live: str = typer.Option(..., help="data directory whose erasure journal must be replayed"),
+) -> None:
+    """Open a restored backup, first performing every erasure the live copy made since."""
+    journal = _db(live).open_collection(name).erasure_journal()
+    coll = _db(backup).open_collection(name, erasures=journal)
+    console.print(f"replayed {len(journal)} erasures; {len(coll)} documents served")
+    coll.close()
+
+
+@app.command()
 def bench(
     n: int = typer.Option(20_000, "--n"),
     dim: int = typer.Option(128, "--dim"),
@@ -160,13 +186,17 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8080,
     data: str = DATA_OPT,
+    allow_unauthenticated: bool = typer.Option(
+        False, help="serve non-loopback clients without ANNEX_API_KEY (not recommended)"
+    ),
 ) -> None:
-    """Serve the HTTP API."""
+    """Serve the HTTP API. Without ANNEX_API_KEY only loopback clients are answered."""
     import uvicorn
 
     from .server.app import create_app
 
-    uvicorn.run(create_app(Database(data)), host=host, port=port)
+    app_ = create_app(Database(data), allow_unauthenticated=allow_unauthenticated)
+    uvicorn.run(app_, host=host, port=port)
 
 
 def main() -> None:  # pragma: no cover - entry point

@@ -91,8 +91,11 @@ class HttpTransport(Transport):
         client=None,
         timeout: float = 0.5,
         path: str = "/v1/raft/message",
+        api_key: str | None = None,
     ) -> None:
         self.peers = dict(peers)
+        # peers authenticate like any client: an open Raft endpoint would let anyone forge log entries
+        self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.timeout = timeout
         self.path = path
         self.dropped = 0
@@ -110,7 +113,7 @@ class HttpTransport(Transport):
                 continue
             try:
                 response = self.client.post(
-                    f"{base.rstrip('/')}{self.path}", json=encode_message(msg)
+                    f"{base.rstrip('/')}{self.path}", json=encode_message(msg), headers=self.headers
                 )
                 if response.status_code >= 400:
                     self.dropped += 1

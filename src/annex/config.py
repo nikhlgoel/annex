@@ -91,6 +91,10 @@ class StorageConfig:
     wal_segment_bytes: int = 64 << 20
     compaction_trigger: int = 4  # number of L0 segments before merge
     checkpoint_every: int = 50_000  # mutations between manifest checkpoints
+    #: overwrite files with zeros before freeing them (WAL rotation, compaction, erasure), so blocks
+    #: released earlier cannot hold copies of data erased later. In-place on ext4/xfs; not on
+    #: copy-on-write filesystems, SSD flash translation layers or snapshots (use encryption there)
+    shred_freed: bool = True
 
     def __post_init__(self) -> None:
         if self.memtable_max_records < 1:

@@ -165,6 +165,36 @@ class HNSWIndex(VectorIndex):
             raise IndexError_(f"unknown key {key}")
         self._deleted.add(key)
 
+    def purge(self, key: int) -> None:
+        """Remove ``key`` from the graph, reconnect what pointed at it, and wipe its vector.
+
+        Links are not symmetric, so every adjacency list is checked (O(n M), acceptable for
+        erasure). Each node that lost the link is re-linked from its remaining neighbours plus the
+        erased node's neighbours, with the same diversity heuristic as insertion.
+        """
+        top = self._levels.get(key)
+        if top is None:
+            raise IndexError_(f"unknown key {key}")
+        for lv in range(min(top, len(self._links) - 1) + 1):
+            layer = self._links[lv]
+            via = [n for n in layer.pop(key, []) if n != key]
+            limit = self.cfg.m_max0 if lv == 0 else self.cfg.m
+            for node, links in layer.items():
+                if key not in links:
+                    continue
+                pool = {c for c in (*links, *via) if c != key and c != node and c in layer}
+                layer[node] = self._select_neighbors(
+                    node, [(self._dist_pair(node, c), c) for c in pool], limit
+                )
+        del self._levels[key]
+        self._deleted.discard(key)
+        if self._entry == key:
+            self._entry, self._max_level = None, -1
+            for cand, lvl in self._levels.items():
+                if self._entry is None or lvl > self._max_level:
+                    self._entry, self._max_level = cand, lvl
+        self.space.wipe(key)
+
     # ------------------------------------------------------------------
     # search
     # ------------------------------------------------------------------

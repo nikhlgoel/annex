@@ -7,7 +7,7 @@ objects.  Everything on the hot path (vectors, distance matrices) is a raw
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -63,14 +63,43 @@ class Hit:
     metadata: Metadata = field(default_factory=dict)
     text: str | None = None
     vector: np.ndarray | None = None
+    #: sequence number of the write that produced this version; pass it back as ``if_version``
+    version: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "score": float(self.score),
             "metadata": self.metadata,
             "text": self.text,
         }
+        if self.version is not None:
+            out["version"] = self.version
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class ErasureReceipt:
+    """What an erasure removed, how it was checked, and what the engine cannot reach (R19)."""
+
+    seq: int  # log position of the erasure
+    documents: int  # requested ids that had any trace in the engine
+    versions: int  # stored versions removed: current, held for snapshots, retired from the index
+    stage: str  # "purged": memory, log and every file rewritten and scanned; "applied": scan failed
+    verified: bool  # the post-purge scan found none of the erased bytes in any file of the store
+    files_rewritten: int
+    files_shredded: int
+    redacted_snapshots: int  # open snapshots that could see an erased version and no longer do
+    derived: dict[str, str] = field(
+        default_factory=dict
+    )  # models built from the data, and their state
+    residual: tuple[str, ...] = ()  # copies this engine cannot reach, stated rather than implied
+    residual_files: tuple[
+        str, ...
+    ] = ()  # files the scan still found erased bytes in (empty when verified)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)

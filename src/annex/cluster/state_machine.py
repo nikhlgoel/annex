@@ -7,6 +7,7 @@ up byte-identical.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import numpy as np
@@ -27,6 +28,14 @@ class CollectionStateMachine:
     def __init__(self, collection: Collection) -> None:
         self.collection = collection
         self.applied = 0
+        #: digests of every id erased through the log, shipped with snapshots so a replica that
+        #: catches up by snapshot also erases what it held from before (ids are never shipped)
+        self.erased: set[str] = set()
+
+    def _digest(self, doc_id: str) -> str:
+        return hashlib.sha256(
+            f"annex-erasure-v1|{self.collection.name}|{doc_id}".encode()
+        ).hexdigest()
 
     def __call__(self, command: dict) -> None:
         self.apply(command)
@@ -47,14 +56,24 @@ class CollectionStateMachine:
                     "text": hit.text,
                 }
             )
-        return {"documents": docs, "applied": self.applied}
+        return {"documents": docs, "applied": self.applied, "erased": sorted(self.erased)}
 
     def restore(self, snapshot: dict | None) -> None:
-        """Replace local state with a snapshot shipped by the leader."""
+        """Replace local state with a snapshot shipped by the leader.
+
+        Everything held locally that the snapshot does not hold, and every local version of an id
+        the cluster erased, is erased (not deleted): a replica catching up must not keep bytes
+        the rest of the cluster removed.
+        """
         if not snapshot:
             return
-        for doc_id in list(self.collection._current):  # noqa: SLF001
-            self.collection.delete(doc_id)
+        coll = self.collection
+        self.erased |= set(snapshot.get("erased", []))
+        keep = {doc["id"] for doc in snapshot.get("documents", [])}
+        held = coll._traced_ids()  # noqa: SLF001 - same package
+        gone = [d for d in held if d not in keep or self._digest(d) in self.erased]
+        if gone:
+            coll.erase_many(gone)
         for doc in snapshot.get("documents", []):
             self.collection.upsert(
                 doc["id"],
@@ -76,6 +95,9 @@ class CollectionStateMachine:
             )
         elif op == "delete":
             self.collection.delete(command["id"])
+        elif op == "erase":
+            self.collection.erase_many(command["ids"])
+            self.erased |= {self._digest(d) for d in command["ids"]}
         elif op == "noop":
             pass
         else:  # pragma: no cover - defensive
