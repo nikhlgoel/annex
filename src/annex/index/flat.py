@@ -41,6 +41,7 @@ class FlatIndex(VectorIndex):
         *,
         ef: int | None = None,
         allow: Predicate | None = None,
+        filter_mode: str = "traverse",
     ) -> list[tuple[int, float]]:
         if k <= 0 or not self._live:
             return []

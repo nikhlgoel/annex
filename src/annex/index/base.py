@@ -41,8 +41,14 @@ class VectorIndex(ABC):
         *,
         ef: int | None = None,
         allow: Predicate | None = None,
+        filter_mode: str = "traverse",
     ) -> list[tuple[int, float]]:
-        """Return up to ``k`` ``(key, distance)`` pairs, best (smallest) first."""
+        """Return up to ``k`` ``(key, distance)`` pairs, best (smallest) first.
+
+        ``filter_mode`` only matters to graph indexes: ``"traverse"`` walks every
+        node and filters the results, ``"acorn"`` computes distances only for nodes
+        that pass ``allow``.  Exhaustive indexes ignore it.
+        """
 
     @property
     @abstractmethod
