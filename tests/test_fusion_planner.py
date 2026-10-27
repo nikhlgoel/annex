@@ -91,3 +91,37 @@ def test_plan_serialises_with_a_reason():
     payload = plan().as_dict()
     assert payload["strategy"] == "ann_graph"
     assert "reason" in payload
+
+
+# -- measured selectivity and the three-way choice ---------------------------
+
+
+def test_measured_selectivity_overrides_the_prior():
+    filt = compile_filter({"a": 1, "b": 2, "c": 3})  # prior says 0.001
+    assert plan(filt=filt, selectivity=0.4).explain["selectivity"] == 0.4
+
+
+def test_mid_selectivity_uses_the_acorn_walk_when_a_scan_must_test_everything():
+    filt = compile_filter({"n": {"$lt": 5}})
+    planned = plan(filt=filt, live=20_000, selectivity=0.05)
+    assert planned.strategy is Strategy.ANN_GRAPH
+    assert planned.explain["filter_mode"] == "acorn"
+
+
+def test_acorn_is_not_offered_below_its_minimum_selectivity():
+    filt = compile_filter({"n": {"$lt": 5}})
+    planned = plan(filt=filt, live=100_000, selectivity=0.005)
+    assert planned.explain["acorn_cost"] is None
+    assert planned.explain.get("filter_mode", "traverse") == "traverse"
+
+
+def test_a_narrow_payload_candidate_set_makes_the_scan_win():
+    filt = compile_filter({"team": "t1"})
+    planned = plan(filt=filt, live=100_000, selectivity=0.01, candidates=1_000, versions=100_000)
+    assert planned.strategy is Strategy.EXACT_SCAN
+    assert planned.explain["payload_candidates"] == 1_000
+
+
+def test_unfiltered_plan_has_no_filter_costs():
+    explain = plan().explain
+    assert "acorn_cost" not in explain and "filter_mode" not in explain

@@ -55,7 +55,14 @@ class PlannedQuery:
 
 @dataclass(slots=True)
 class QueryPlanner:
-    """Chooses an execution strategy from collection statistics."""
+    """Chooses an execution strategy from collection statistics.
+
+    Costs are in "distance-computation equivalents" (one Python-level graph step,
+    about 0.9 microseconds on the development machine).  The constants were fitted
+    to ``benchmarks/filtered-sift-n20000.json`` and the end-to-end measurements in
+    ``docs/plans/0003-filtered-search.md``; they are starting points, not laws, and
+    every one is a public attribute so a deployment can re-fit it.
+    """
 
     #: below this many live vectors an exact scan always wins
     small_collection_threshold: int = 2_000
@@ -63,6 +70,17 @@ class QueryPlanner:
     graph_factor: float = 1.4
     #: a scan is this many times cheaper per candidate (vectorised, cache friendly)
     scan_speedup: float = 12.0
+    #: one Python predicate evaluation, in distance equivalents
+    predicate_cost: float = 1.1
+    #: a full-graph walk when the filter rejects almost everything
+    traverse_discount: float = 0.65
+    #: ``acorn`` tests ~(a + b*log10(0.5/s)) * base nodes against the filter
+    acorn_base: float = 2.7
+    acorn_slope: float = 3.9
+    #: below this selectivity the two-hop walk strands and ``acorn`` is not offered
+    acorn_min_selectivity: float = 0.02
+    #: an exact answer is worth this much extra work over an approximate one
+    exact_preference: float = 1.5
 
     def plan(
         self,
@@ -76,7 +94,13 @@ class QueryPlanner:
         default_ef: int,
         index_kind: str,
         oversample: float = 1.0,
+        selectivity: float | None = None,
+        candidates: int | None = None,
+        versions: int | None = None,
     ) -> PlannedQuery:
+        """``selectivity`` overrides the compiler's fixed prior with a measurement;
+        ``candidates`` is how many keys the payload index narrowed the scan to;
+        ``versions`` is how many versions a full scan must test (defaults to ``live``)."""
         if not has_vector and has_text:
             return PlannedQuery(
                 Strategy.LEXICAL_ONLY,
@@ -87,22 +111,34 @@ class QueryPlanner:
                 {"reason": "no query vector supplied", "live": live},
             )
 
-        selectivity = filt.estimated_selectivity()
+        trivial = filt.is_trivial
+        if selectivity is None:
+            selectivity = filt.estimated_selectivity()
         survivors = max(1.0, live * selectivity)
         ef_eff = max(ef or default_ef, k)
         fetch_k = max(k, int(math.ceil(k * oversample)))
 
-        scan_cost = survivors / self.scan_speedup
-        graph_cost = self.graph_factor * ef_eff * math.log2(max(live, 2))
-        # a filter the graph cannot exploit inflates its cost by 1/selectivity,
-        # because most visited nodes are rejected before entering the result heap
-        if not filt.is_trivial:
-            graph_cost /= max(selectivity, 0.02)
+        tested = candidates if candidates is not None else (versions or live)
+        scan_cost = tested * self.predicate_cost + survivors / self.scan_speedup
+        base = self.graph_factor * ef_eff * math.log2(max(live, 2))
+        traverse_cost = base
+        acorn_cost = math.inf
+        if not trivial:
+            # rejected nodes are still walked: cost grows as 1/s until the whole graph is visited
+            traverse_cost = min(
+                self.traverse_discount * base / max(selectivity, 1e-6), float(max(live, 1))
+            )
+            if selectivity >= self.acorn_min_selectivity:
+                acorn_cost = base * (
+                    self.acorn_base + self.acorn_slope * math.log10(max(0.5 / selectivity, 1.0))
+                )
+        filter_mode = "acorn" if acorn_cost < traverse_cost else "traverse"
+        graph_cost = min(traverse_cost, acorn_cost)
 
         exact = (
             index_kind == "flat"
             or live <= self.small_collection_threshold
-            or scan_cost <= graph_cost
+            or scan_cost <= graph_cost * (1.0 if trivial else self.exact_preference)
         )
         explain: dict[str, Any] = {
             "live": live,
@@ -112,13 +148,20 @@ class QueryPlanner:
             "graph_cost": round(graph_cost, 1),
             "index": index_kind,
         }
+        if candidates is not None:
+            explain["payload_candidates"] = candidates
+        if not trivial:
+            explain["traverse_cost"] = round(traverse_cost, 1)
+            explain["acorn_cost"] = None if math.isinf(acorn_cost) else round(acorn_cost, 1)
+            if not exact:
+                explain["filter_mode"] = filter_mode
         if has_text:
             return PlannedQuery(
                 Strategy.HYBRID,
                 k,
                 ef_eff,
                 fetch_k,
-                not filt.is_trivial,
+                not trivial,
                 {
                     **explain,
                     "reason": "vector + text query -> RRF hybrid",
@@ -131,21 +174,26 @@ class QueryPlanner:
                 if index_kind == "flat"
                 else "collection below small-collection threshold"
                 if live <= self.small_collection_threshold
-                else "selective filter makes a pre-filtered scan cheaper"
+                else "a pre-filtered scan is cheaper"
             )
             return PlannedQuery(
                 Strategy.EXACT_SCAN,
                 k,
                 0,
                 fetch_k,
-                not filt.is_trivial,
+                not trivial,
                 {**explain, "reason": reason},
             )
+        reason = (
+            "graph traversal cheaper than a scan"
+            if trivial
+            else f"filtered graph walk ({filter_mode}) cheaper than a scan"
+        )
         return PlannedQuery(
             Strategy.ANN_GRAPH,
             k,
             ef_eff,
             fetch_k,
-            not filt.is_trivial,
-            {**explain, "reason": "graph traversal cheaper than a scan"},
+            not trivial,
+            {**explain, "reason": reason},
         )
