@@ -116,3 +116,72 @@ def test_flat_index_is_exact(data):
     assert got == want
     flat.remove(got[0])
     assert got[0] not in [k for k, _ in flat.search(data[9], 5)]
+
+
+# -- filter_mode="acorn" -------------------------------------------------------
+
+
+def _filtered_recall(index, data, queries, allowed, mode):
+    total = 0
+    for q in queries:
+        kw = {} if mode is None else {"filter_mode": mode}
+        got = {k for k, _ in index.search(q, 10, ef=96, allow=allowed.__contains__, **kw)}
+        ids = np.array(sorted(allowed))
+        order = np.argsort(((data[ids] - q) ** 2).sum(1))[:10]
+        total += len(got & set(ids[order].tolist())) / 10
+    return total / len(queries)
+
+
+def test_acorn_results_are_allowed_sorted_and_bounded(data):
+    index = build(data)
+    allowed = set(range(0, len(data), 9))
+    index.remove(0)
+    hits = index.search(data[5], 10, ef=96, allow=allowed.__contains__, filter_mode="acorn")
+    keys = [k for k, _ in hits]
+    assert 0 < len(keys) <= 10
+    assert set(keys) <= allowed and 0 not in keys
+    dists = [d for _, d in hits]
+    assert dists == sorted(dists)
+
+
+def test_acorn_without_a_filter_matches_default(data):
+    index = build(data)
+    q = data[42]
+    assert index.search(q, 10, ef=64, filter_mode="acorn") == index.search(q, 10, ef=64)
+
+
+def test_acorn_recall_close_to_traversal_at_ten_percent(data):
+    index = build(data)
+    rng = np.random.default_rng(5)
+    allowed = set(rng.choice(len(data), len(data) // 10, replace=False).tolist())
+    queries = l2_normalize(rng.normal(size=(30, 24)).astype("float32"))
+    base = _filtered_recall(index, data, queries, allowed, None)
+    acorn = _filtered_recall(index, data, queries, allowed, "acorn")
+    assert acorn >= 0.85
+    assert acorn >= base - 0.05
+
+
+def test_acorn_computes_fewer_distances_than_traversal(data):
+    index = build(data)
+    rng = np.random.default_rng(6)
+    allowed = set(rng.choice(len(data), len(data) // 10, replace=False).tolist())
+    q = l2_normalize(rng.normal(size=24).astype("float32"))
+
+    def cost(mode):
+        before = index.stats()["distance_calls"]
+        kw = {} if mode is None else {"filter_mode": mode}
+        index.search(q, 10, ef=96, allow=allowed.__contains__, **kw)
+        return index.stats()["distance_calls"] - before
+
+    assert cost("acorn") < cost(None)
+
+
+def test_acorn_with_nothing_allowed_returns_empty(data):
+    index = build(data)
+    assert index.search(data[0], 10, ef=64, allow=lambda k: False, filter_mode="acorn") == []
+
+
+def test_unknown_filter_mode_is_rejected(data):
+    index = build(data)
+    with pytest.raises(ValueError, match="filter_mode"):
+        index.search(data[0], 10, filter_mode="bogus")

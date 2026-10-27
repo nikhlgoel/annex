@@ -32,6 +32,8 @@ from ..types import Metric
 from .base import Predicate, VectorIndex
 from .space import PQSpace, VectorSpace
 
+FILTER_MODES = ("traverse", "acorn")
+
 
 class HNSWIndex(VectorIndex):
     """Graph-based ANN index over an arbitrary :class:`VectorSpace`."""
@@ -242,6 +244,85 @@ class HNSWIndex(VectorIndex):
                     worst = -results[0][0]
         return [(-d, k) for d, k in results]
 
+    def _search_layer_filtered(
+        self,
+        ctx,
+        entry_points: list[tuple[float, int]],
+        ef: int,
+        allow: Predicate | None,
+    ) -> list[tuple[float, int]]:
+        """Layer-0 beam search that only ever evaluates nodes passing the filter.
+
+        Based on ACORN-1 (Patel et al., 2024).  A node's passing neighbours are
+        used directly.  If fewer than ``M`` of them pass, the walk also looks at the
+        neighbours of the neighbours that *failed* (two hops), so a selective filter
+        does not strand the search.  Distances are computed for passing nodes only,
+        which is where the saving over :meth:`_search_layer` comes from.
+
+        The entry point may fail the filter; it is used for navigation only.
+        May return fewer than ``ef`` results (or none) when the allowed set is
+        sparse around the entry point; the caller decides how to recover.
+        """
+        layer = self._links[0]
+        verdict: dict[int, bool] = {}
+
+        def ok(n: int) -> bool:
+            v = verdict.get(n)
+            if v is None:
+                v = verdict[n] = self._acceptable(n, allow, True)
+            return v
+
+        visited: set[int] = {k for _, k in entry_points}
+        expanded: set[int] = set()
+        candidates: list[tuple[float, int]] = list(entry_points)
+        heapq.heapify(candidates)
+        results: list[tuple[float, int]] = []
+        for d, k in entry_points:
+            if ok(k):
+                heapq.heappush(results, (-d, k))
+        while len(results) > ef:
+            heapq.heappop(results)
+
+        want = self.cfg.m
+        budget = self.cfg.m_max0
+        while candidates:
+            dist, node = heapq.heappop(candidates)
+            if len(results) >= ef and dist > -results[0][0]:
+                break
+            passing: list[int] = []
+            failing: list[int] = []
+            for n in layer.get(node, ()):
+                if n in visited:
+                    continue
+                visited.add(n)
+                (passing if ok(n) else failing).append(n)
+            if len(passing) < want:
+                for f in failing:
+                    if f in expanded:
+                        continue
+                    expanded.add(f)
+                    for n2 in layer.get(f, ()):
+                        if n2 not in visited and ok(n2):
+                            visited.add(n2)
+                            passing.append(n2)
+                    if len(passing) >= budget:
+                        break
+            if not passing:
+                continue
+            keys = np.fromiter(passing, dtype=np.int64, count=len(passing))
+            dists = self.space.distances_ctx(ctx, keys)
+            self._distance_calls += len(keys)
+            worst = -results[0][0] if results else math.inf
+            for kk, dd in zip(keys.tolist(), dists.tolist(), strict=True):
+                if len(results) >= ef and dd >= worst:
+                    continue
+                heapq.heappush(candidates, (dd, kk))
+                heapq.heappush(results, (-dd, kk))
+                if len(results) > ef:
+                    heapq.heappop(results)
+                worst = -results[0][0]
+        return [(-d, k) for d, k in results]
+
     def _acceptable(self, key: int, allow: Predicate | None, skip_deleted: bool) -> bool:
         if skip_deleted and key in self._deleted:
             return False
@@ -286,7 +367,10 @@ class HNSWIndex(VectorIndex):
         *,
         ef: int | None = None,
         allow: Predicate | None = None,
+        filter_mode: str = "traverse",
     ) -> list[tuple[int, float]]:
+        if filter_mode not in FILTER_MODES:
+            raise ValueError(f"filter_mode must be one of {FILTER_MODES}, got {filter_mode!r}")
         if k <= 0:
             return []
         if self._entry is None:
@@ -301,9 +385,12 @@ class HNSWIndex(VectorIndex):
             ep, ep_dist = self._greedy_descend(ctx, ep, ep_dist, lv)
 
         fetch = k * self.rerank_factor if isinstance(self.space, PQSpace) else k
-        found = self._search_layer(
-            ctx, [(ep_dist, ep)], max(ef, fetch), 0, allow=allow, skip_deleted=True
-        )
+        if filter_mode == "acorn" and allow is not None:
+            found = self._search_layer_filtered(ctx, [(ep_dist, ep)], max(ef, fetch), allow)
+        else:
+            found = self._search_layer(
+                ctx, [(ep_dist, ep)], max(ef, fetch), 0, allow=allow, skip_deleted=True
+            )
         found.sort()
         found = found[: max(fetch, k)]
 
