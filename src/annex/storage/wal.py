@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..errors import CorruptionError
-from .codec import Frame, decode_frame, encode_frame
+from .codec import MAGIC, Frame, decode_frame, encode_frame
 from .shred import zero_fill
 
 
@@ -55,9 +55,17 @@ class WriteAheadLog:
         while offset < len(data):
             try:
                 frame, offset = decode_frame(data, offset)
-            except CorruptionError:
+            except CorruptionError as exc:
                 if not truncate_corrupt:
                     raise
+                later = _next_intact_frame(data, offset + 1)
+                if later is not None:
+                    # not a torn tail: intact, acknowledged frames follow the damage. Truncating
+                    # here would delete them for good, so refuse and leave the file untouched.
+                    raise CorruptionError(
+                        f"{self.path}: frame at byte {offset} is damaged ({exc}) but an intact "
+                        f"frame follows at byte {later}; the log was left as it is"
+                    ) from exc
                 self._truncate(offset)
                 return
             yield frame
@@ -99,3 +107,15 @@ class WriteAheadLog:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _next_intact_frame(data: bytes, start: int) -> int | None:
+    """Offset of the first frame after ``start`` that decodes with a valid CRC, if any."""
+    pos = data.find(MAGIC, start)
+    while pos >= 0:
+        try:
+            decode_frame(data, pos)
+            return pos
+        except CorruptionError:
+            pos = data.find(MAGIC, pos + 1)
+    return None

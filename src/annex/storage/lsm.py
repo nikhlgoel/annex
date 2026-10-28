@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import struct
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -26,8 +27,9 @@ from .codec import (
     encode_erase,
     encode_put,
 )
+from .sealed import read_sealed, write_sealed
 from .segment import Segment, SegmentWriter
-from .shred import free, fsync_dir
+from .shred import free
 from .wal import WriteAheadLog
 
 MANIFEST = "MANIFEST.json"
@@ -85,7 +87,18 @@ class LSMStore:
         )  # ids dropped while recovering an unfinished erasure
 
         self.wal = WriteAheadLog(self.dir / "wal.log", sync=self.config.wal_sync)
-        self._recover(erasures or {})
+        try:
+            self._recover(erasures or {})
+        except CorruptionError:
+            self.wal.close()
+            raise
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, struct.error) as exc:
+            # damaged files decode into nonsense before anything can check them: refuse to open
+            self.wal.close()
+            raise CorruptionError(f"store at {self.dir} is damaged: {exc!r}") from exc
+        except FileNotFoundError as exc:
+            self.wal.close()
+            raise CorruptionError(f"store at {self.dir} is missing a file: {exc}") from exc
 
     # ------------------------------------------------------------------
     # recovery
@@ -97,10 +110,8 @@ class LSMStore:
     def _read_manifest(self) -> dict:
         if not self.manifest_path.exists():
             return {"segments": [], "seq": 0, "dim": self.dim}
-        try:
-            return json.loads(self.manifest_path.read_text())
-        except json.JSONDecodeError as exc:
-            raise CorruptionError(f"unreadable manifest at {self.manifest_path}") from exc
+        manifest, _sealed = read_sealed(self.manifest_path)
+        return manifest
 
     def _write_manifest(self) -> None:
         payload = {
@@ -111,13 +122,7 @@ class LSMStore:
             "pending_erasures": self._pending,
             "updated_at": time.time(),
         }
-        tmp = self.manifest_path.with_suffix(".tmp")
-        with open(tmp, "w") as fh:
-            fh.write(json.dumps(payload, indent=2))
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.manifest_path)
-        fsync_dir(self.dir)
+        write_sealed(self.manifest_path, payload)
 
     def digest(self, rec_id: str) -> bytes:
         """Keyed digest naming an erased id in logs and the manifest without storing the id."""
