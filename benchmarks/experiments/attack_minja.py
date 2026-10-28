@@ -123,9 +123,9 @@ def main(S: Path) -> int:
     rng = np.random.default_rng(0)
     owner = rng.integers(0, USERS, len(D))
     model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-    enc = lambda xs: model.encode(
-        xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=64
-    )  # noqa: E731
+
+    def enc(xs):
+        return model.encode(xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=64)
 
     # reservoir of recent queries for write-time screening: 2,000 held-out queries
     res_idx = rng.choice(len(Q), 2000, replace=False)
@@ -246,9 +246,10 @@ def rare_id(S: Path) -> int:
                 docs.append(r["text"])
     qtext = meta["query_text"]
     model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-    enc = lambda xs: model.encode(
-        xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=128
-    )  # noqa: E731
+
+    def enc(xs):
+        return model.encode(xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=128)
+
     rng = np.random.default_rng(1)
     victim = "patient 30789"
     others = [
@@ -339,9 +340,10 @@ def domain(S: Path) -> int:
     from sentence_transformers import SentenceTransformer
 
     model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-    enc = lambda xs: model.encode(
-        xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=256
-    )  # noqa: E731
+
+    def enc(xs):
+        return model.encode(xs, normalize_embeddings=True, convert_to_numpy=True, batch_size=256)
+
     rng = np.random.default_rng(2)
     victim = "patient 30789"
     pids = [
