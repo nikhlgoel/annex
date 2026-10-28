@@ -485,7 +485,7 @@ def ranged(db, vectors):
     meta[10] = {"n": True}  # bool compares as a number in the predicate
     meta[11] = {"n": "text"}
     meta[12] = {"other": 1}  # missing field
-    meta[13] = {"n": float("nan")}
+    meta[13] = {"n": None}  # NaN would be refused at write: strict JSON only
     meta[14] = {"n": 2.5}
     for i, v in enumerate(vectors[:300]):
         coll.upsert(f"d{i}", v, meta[i])

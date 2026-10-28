@@ -52,15 +52,32 @@ Out of scope:
 These are design gaps, not undisclosed vulnerabilities. Do not deploy Annex on
 an untrusted network until they are closed:
 
-1. **`ANNEX_API_KEY` is unset by default.** The server logs a warning at
-   startup, and every route except `/health` is unauthenticated in that state.
-2. **The Raft transport has no authentication or transport security.** Any host
-   that can reach `/v1/raft/message` can send envelopes. Run cluster traffic on
-   a private network or behind mTLS until this is addressed.
+1. **Without `ANNEX_API_KEY` the server runs in protected mode**, serving only
+   requests that provably come from the same machine: a loopback peer, a loopback
+   `Host` header (no DNS rebinding), a loopback `Origin` if one is sent (no
+   cross-site browser requests) and no proxy headers (`Forwarded`,
+   `X-Forwarded-*`, `X-Real-IP`, `Via`). A reverse proxy that strips those headers
+   would still make remote clients look local: **set a key whenever a proxy, a
+   container port mapping or another host is involved.** In Docker the published
+   port arrives from the bridge address, so the container refuses every request
+   until `ANNEX_API_KEY` is set (fail closed).
+2. **The API key is the only credential.** Raft traffic is authenticated with the
+   same bearer key (round 6), but there is no transport encryption and no
+   per-principal identity: run cluster and client traffic over TLS (a terminating
+   proxy) on a private network.
 3. **`wal_sync` defaults to `False`.** Writes are durable against a process
    crash but not against power loss. Set `StorageConfig(wal_sync=True)` for a
    system of record.
 4. **No encryption at rest.** Vectors and metadata are stored in the clear.
+
+## Limits enforced on every request
+
+Bodies over `ANNEX_MAX_BODY_BYTES` (32 MiB by default) are refused with 413,
+whether declared or streamed. Records are refused before any write when metadata
+is nested deeper than 32 levels, exceeds 1 MiB as JSON, or holds NaN/Infinity
+(strict JSON only), when text exceeds 1 Mi characters, or when an id exceeds 4,096
+characters or contains `.`/`..` path segments. Validation errors never echo the
+offending input. `/health` reveals only status and version.
 
 ## Dependency hygiene
 

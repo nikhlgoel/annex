@@ -4,15 +4,18 @@ Endpoints are versioned under ``/v1``.  Everything the engine can do locally is
 reachable over HTTP, including ``EXPLAIN``-style query plans, snapshots stats
 and maintenance operations.
 
-Authentication is an optional bearer token (``ANNEX_API_KEY``); when the
-variable is unset the server runs open, which is the right default for a local
-embedded deployment and the wrong one for anything else - the startup log says
-so explicitly.
+Authentication is a bearer token (``ANNEX_API_KEY``). Without one the server runs
+in *protected mode* and serves only requests that provably come from this machine:
+a loopback peer address, a loopback ``Host`` (no DNS rebinding), a loopback
+``Origin`` if any (no cross-site browser requests) and no proxy headers (a local
+reverse proxy would otherwise relay the whole network). Request bodies are capped
+(``ANNEX_MAX_BODY_BYTES``, 32 MiB by default) in every mode.
 """
 
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 import os
 import time
@@ -20,7 +23,9 @@ import uuid
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
 from ..cluster.service import RaftService
@@ -48,7 +53,79 @@ _STATUS = {
 }
 
 
-_LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
+MAX_BODY_BYTES = 32 << 20
+_LOCAL_NAMES = {"localhost"}
+#: headers a reverse proxy adds; a request carrying one was relayed, so its peer address says nothing
+_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via")
+
+
+def _is_loopback(host: str) -> bool:
+    """True for a loopback IP literal (127.0.0.0/8, ::1) or the name localhost."""
+    host = host.strip().lower().rstrip(".")
+    if host in _LOCAL_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _hostname(authority: str) -> str:
+    """The host part of a Host header or URL authority: 'a:1' -> 'a', '[::1]:2' -> '::1'."""
+    authority = authority.strip()
+    if authority.startswith("["):
+        return authority[1 : authority.find("]")] if "]" in authority else authority
+    return authority.rsplit(":", 1)[0] if authority.count(":") == 1 else authority
+
+
+def _local_refusal(request: Request) -> str | None:
+    """Why a request cannot be trusted as coming from this machine, or None."""
+    peer = request.client.host if request.client else ""
+    if not _is_loopback(peer):
+        return "peer is not on the loopback interface"
+    present = [h for h in _PROXY_HEADERS if h in request.headers]
+    if present:
+        return f"request was relayed by a proxy ({', '.join(present)})"
+    if not _is_loopback(_hostname(request.headers.get("host", ""))):
+        return "Host header is not a loopback name (possible DNS rebinding)"
+    origin = request.headers.get("origin")
+    if origin is not None:
+        authority = origin.split("://", 1)[-1].split("/", 1)[0]
+        if not _is_loopback(_hostname(authority)):
+            return "Origin is a foreign site (cross-site browser request)"
+    return None
+
+
+class BodyLimit:
+    """Refuse request bodies over ``limit`` bytes (413), declared or streamed."""
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers", [])).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
+            response = JSONResponse(
+                status_code=413,
+                content={"error": "PayloadTooLarge", "detail": f"body exceeds {self.limit} bytes"},
+            )
+            await response(scope, receive, send)
+            return
+        seen = 0
+
+        async def limited() -> dict:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.limit:
+                    raise HTTPException(status_code=413, detail=f"body exceeds {self.limit} bytes")
+            return message
+
+        await self.app(scope, limited, send)
 
 
 def create_app(
@@ -57,6 +134,7 @@ def create_app(
     api_key: str | None = None,
     raft: RaftService | None = None,
     allow_unauthenticated: bool = False,
+    max_body_bytes: int | None = None,
 ) -> FastAPI:
     """Build an ASGI app serving ``db``.
 
@@ -73,6 +151,8 @@ def create_app(
         description="Embedded, transactional, vector-native search engine.",
     )
     app.state.db = db
+    limit = max_body_bytes or int(os.getenv("ANNEX_MAX_BODY_BYTES", str(MAX_BODY_BYTES)))
+    app.add_middleware(BodyLimit, limit=limit)
     app.state.api_key = api_key or os.getenv("ANNEX_API_KEY")
     protected = not app.state.api_key and not allow_unauthenticated
     if not app.state.api_key:
@@ -88,11 +168,11 @@ def create_app(
     def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
         expected = app.state.api_key
         if not expected:
-            host = request.client.host if request.client else ""
-            if protected and host not in _LOOPBACK:
+            reason = _local_refusal(request) if protected else None
+            if reason:
                 raise HTTPException(
                     status_code=403,
-                    detail="no API key is configured, so only loopback clients are served; "
+                    detail=f"no API key is configured, so only local clients are served ({reason}); "
                     "set ANNEX_API_KEY (or allow_unauthenticated)",
                 )
             return
@@ -112,6 +192,16 @@ def create_app(
         response.headers["x-response-time-ms"] = f"{(time.perf_counter() - started) * 1000:.2f}"
         return response
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, exc: RequestValidationError):
+        # the default handler echoes each invalid input back; a NaN input then cannot be
+        # encoded and the error response itself fails, so report where and why, not what
+        errors = [
+            {"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "")), "type": e.get("type", "")}
+            for e in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"error": "ValidationError", "detail": errors})
+
     @app.exception_handler(AnnexError)
     async def engine_error(_request: Request, exc: AnnexError):
         status = next((s for t, s in _STATUS.items() if isinstance(exc, t)), 500)
@@ -129,7 +219,8 @@ def create_app(
     # -- routes --------------------------------------------------------
     @app.get("/health", tags=["ops"])
     def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "collections": db.list_collections()}
+        # public: says nothing about the data (collection names are behind auth)
+        return {"status": "ok", "version": __version__}
 
     @app.get("/v1/stats", tags=["ops"], dependencies=auth)
     def stats() -> dict[str, Any]:

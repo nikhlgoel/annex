@@ -7,6 +7,8 @@ from annex import Database
 from annex.errors import ConfigError, ConflictError, CorruptionError, QueryError, SchemaError
 from annex.storage import LSMStore
 
+LOCAL = {"base_url": "http://localhost", "client": ("127.0.0.1", 50000)}  # a real local client
+
 DIM = 4
 
 
@@ -229,7 +231,7 @@ def http(tmp_path):
     (tmp_path / "outer" / "data").mkdir(parents=True)
     (tmp_path / "outer" / "keep.txt").write_text("x")
     with TestClient(
-        create_app(Database(tmp_path / "outer" / "data")), raise_server_exceptions=False
+        create_app(Database(tmp_path / "outer" / "data")), raise_server_exceptions=False, **LOCAL
     ) as c:
         yield c, tmp_path
 

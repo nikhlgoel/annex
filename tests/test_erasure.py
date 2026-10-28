@@ -23,6 +23,8 @@ from annex.config import StorageConfig
 from annex.errors import ConflictError
 from annex.types import IndexKind, Metric
 
+LOCAL = {"base_url": "http://localhost", "client": ("127.0.0.1", 50000)}  # a real local client
+
 DIM = 16
 VICTIM = "victim-00000001@example.org"
 TEXT = "victim note: discharge summary 7f3a9c, do not keep"
@@ -352,7 +354,7 @@ def test_http_erase_returns_the_receipt(tmp_path):
 
     from annex.server.app import create_app
 
-    with TestClient(create_app(Database(tmp_path / "srv"))) as client:
+    with TestClient(create_app(Database(tmp_path / "srv")), **LOCAL) as client:
         client.post("/v1/collections", json={"name": "c", "dim": 4})
         client.post(
             "/v1/collections/c/documents",
