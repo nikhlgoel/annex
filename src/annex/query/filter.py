@@ -24,6 +24,7 @@ from typing import Any
 
 from ..errors import QueryError
 from ..types import Metadata
+from .safe_regex import SafeRegex
 
 Predicate = Callable[[Metadata], bool]
 
@@ -66,7 +67,7 @@ def _cmp(op: str, left: Any, right: Any) -> bool:
         if op == "$contains":
             return right in left
         if op == "$regex":
-            return re.search(right, str(left)) is not None
+            return right.search(str(left))
         if op == "$between":
             lo, hi = right
             return lo <= left <= hi
@@ -162,6 +163,8 @@ def _check_op(field: str, op: str, rhs: Any) -> None:
             re.compile(rhs)
         except re.error as exc:
             raise QueryError(f"invalid $regex on {field!r}: {exc}") from exc
+        except RecursionError as exc:
+            raise QueryError(f"invalid $regex on {field!r}: nested too deep") from exc
 
 
 def _is_number(v: Any) -> bool:
@@ -238,6 +241,8 @@ def compile_filter(spec: dict | None) -> Filter:
                                 equalities[key] = (rhs,)
                             elif op == "$in" and isinstance(rhs, (list, tuple, set)):
                                 equalities[key] = tuple(rhs)
+                    # $regex runs on a linear-time matcher: re backtracks exponentially
+                    ops = [(op, SafeRegex(rhs) if op == "$regex" else rhs) for op, rhs in ops]
                     parts.append(_ops_on(key, ops))
                 else:
                     eq_fields.add(key)
