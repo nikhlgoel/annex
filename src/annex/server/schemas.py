@@ -56,7 +56,7 @@ class UpsertResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     vector: list[float] | None = None
-    text: str | None = None
+    text: str | None = Field(None, max_length=1 << 16)
     k: int = Field(10, ge=1, le=1000)
     filter: dict[str, Any] | None = None
     ef: int | None = Field(None, ge=1, le=4096)
