@@ -76,6 +76,14 @@ def test_relayed_requests_are_refused(protected, header):
         assert c.get("/v1/collections", headers=header).status_code == 403
 
 
+def test_ipv4_mapped_loopback_peers_are_local(protected):
+    for peer in ("::ffff:127.0.0.1", "::1", "127.0.0.2"):
+        with TestClient(protected, base_url="http://localhost", client=(peer, 1)) as c:
+            assert c.get("/v1/collections").status_code == 200
+    with TestClient(protected, base_url="http://localhost", client=("::ffff:10.0.0.1", 1)) as c:
+        assert c.get("/v1/collections").status_code == 403
+
+
 def test_the_peer_must_be_a_loopback_address(protected):
     for peer in ("testclient", "localhost.attacker.example", "10.0.0.1"):
         with TestClient(protected, base_url="http://localhost", client=(peer, 1)) as c:

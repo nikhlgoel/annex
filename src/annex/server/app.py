@@ -74,9 +74,13 @@ def _is_loopback(host: str) -> bool:
     if host in _LOCAL_NAMES:
         return True
     try:
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
+        ip = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         return False
+    # a dual-stack socket reports a local IPv4 client as ::ffff:127.0.0.1; not every Python
+    # version counts that as loopback, so check the mapped address explicitly
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
 
 
 def _hostname(authority: str) -> str:
