@@ -25,6 +25,7 @@ from ..errors import CorruptionError
 
 _MAGIC = b"ASEG"
 _HDR_LEN = struct.Struct("<4sI")
+_CRC = struct.Struct("<I")
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +83,7 @@ class SegmentWriter:
             json.dumps(e, separators=(",", ":")).encode("utf-8") for e in self._entries
         )
         header = {
-            "version": 1,
+            "version": 2,  # 2: a CRC32 of every preceding byte trails the file
             "dim": self.dim,
             "records": len(self._entries),
             "vectors": int(block.shape[0]),
@@ -92,11 +93,10 @@ class SegmentWriter:
         }
         hdr = json.dumps(header, separators=(",", ":")).encode("utf-8")
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        content = b"".join((_HDR_LEN.pack(_MAGIC, len(hdr)), hdr, block.tobytes(), body))
         with open(tmp, "wb") as fh:
-            fh.write(_HDR_LEN.pack(_MAGIC, len(hdr)))
-            fh.write(hdr)
-            fh.write(block.tobytes())
-            fh.write(body)
+            fh.write(content)
+            fh.write(_CRC.pack(zlib.crc32(content) & 0xFFFFFFFF))
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
@@ -109,21 +109,45 @@ class Segment:
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self.path = Path(path)
         raw = self.path.read_bytes()
+        try:
+            self._parse(raw)
+        except CorruptionError:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, struct.error) as exc:
+            raise CorruptionError(f"{self.path}: damaged segment ({exc!r})") from exc
+
+    def _parse(self, raw: bytes) -> None:
         magic, hlen = _HDR_LEN.unpack_from(raw, 0)
         if magic != _MAGIC:
             raise CorruptionError(f"{self.path}: not an Annex segment")
         off = _HDR_LEN.size
-        self.header = json.loads(raw[off : off + hlen])
+        self.header = json.loads(raw[off : off + hlen].decode("utf-8"))
+        if not isinstance(self.header, dict):
+            raise CorruptionError(f"{self.path}: segment header is not an object")
+        if self.header.get("version", 1) >= 2:
+            (crc,) = _CRC.unpack_from(raw, len(raw) - _CRC.size)
+            raw = raw[: -_CRC.size]
+            if zlib.crc32(raw) & 0xFFFFFFFF != crc:
+                raise CorruptionError(f"{self.path}: segment CRC mismatch")
         off += hlen
-        n, dim = self.header["vectors"], self.header["dim"]
+        n, dim = int(self.header["vectors"]), int(self.header["dim"])
         nbytes = n * dim * 4
+        if n < 0 or dim < 1 or off + nbytes > len(raw):
+            raise CorruptionError(f"{self.path}: vector block does not fit the file")
         blob = raw[off : off + nbytes]
         if zlib.crc32(blob) & 0xFFFFFFFF != self.header["vector_crc"]:
             raise CorruptionError(f"{self.path}: vector block CRC mismatch")
         self.vectors = np.frombuffer(blob, dtype=np.float32).reshape(n, dim).copy()
         off += nbytes
         tail = raw[off:]
-        self.entries = [SegmentEntry(**json.loads(line)) for line in tail.split(b"\n") if line]
+        self.entries = [
+            SegmentEntry(**json.loads(line.decode("utf-8"))) for line in tail.split(b"\n") if line
+        ]
+        if len(self.entries) != int(self.header["records"]):
+            raise CorruptionError(f"{self.path}: record count does not match the header")
+        for e in self.entries:
+            if not (-1 <= e.row < n):
+                raise CorruptionError(f"{self.path}: record {e.id!r} points outside the vectors")
 
     @property
     def max_seq(self) -> int:

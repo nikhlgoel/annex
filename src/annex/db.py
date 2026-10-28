@@ -55,6 +55,7 @@ from .query.fusion import reciprocal_rank_fusion
 from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .storage import LSMStore
+from .storage.sealed import read_sealed, write_sealed
 from .text import BM25Index, Tokenizer
 from .types import (
     DocId,
@@ -272,7 +273,7 @@ class Collection:
         return doc_id in self._current
 
     def _write_config(self) -> None:
-        (self.dir / CONFIG_FILE).write_text(json.dumps(self.config.to_dict(), indent=2))
+        write_sealed(self.dir / CONFIG_FILE, self.config.to_dict())
 
     def _rebuild_from_store(self) -> None:
         """Reconstruct MVCC tables and in-memory indexes after a restart."""
@@ -995,8 +996,14 @@ class Database:
         cfg_path = self._dir_for(name) / CONFIG_FILE
         if not cfg_path.exists():
             raise NotFoundError(f"no such collection: {name!r}")
-        config = CollectionConfig.from_dict(json.loads(cfg_path.read_text()))
+        raw, sealed = read_sealed(cfg_path)
+        try:
+            config = CollectionConfig.from_dict(raw)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise CorruptionError(f"collection {name!r} has a damaged config: {exc!r}") from exc
         coll = Collection(self._dir_for(name), config, erasures=erasures)
+        if not sealed:
+            coll._write_config()  # noqa: SLF001 - a legacy config gains its checksum
         self._collections[name] = coll
         return coll
 
