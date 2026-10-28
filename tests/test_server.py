@@ -187,7 +187,8 @@ def test_raft_endpoint_rejects_misaddressed_envelopes(tmp_path):
 def test_raft_endpoint_rejects_garbage(tmp_path):
     app, _ = raft_app(tmp_path)
     with TestClient(app, **LOCAL) as c:
-        assert c.post("/v1/raft/message", json={"src": "a", "dst": "n1"}).status_code == 500
+        # garbage is the sender's error, not the server's
+        assert c.post("/v1/raft/message", json={"src": "a", "dst": "n1"}).status_code == 400
 
 
 def test_raft_status_and_membership_endpoints(tmp_path):

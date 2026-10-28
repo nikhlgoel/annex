@@ -200,3 +200,61 @@ def test_non_strict_json_metadata_and_oversize_text_are_refused(tmp_path):
         [{"id": "none", "vector": v, "metadata": None}]
     )  # None still means "no metadata"
     assert coll.get("none").metadata == {}
+
+
+def _raft_app(tmp_path):
+    from annex.cluster import InProcessTransport, RaftNode, RaftService
+    from annex.cluster.state_machine import CollectionStateMachine
+
+    db = Database(tmp_path / "raft")
+    machine = CollectionStateMachine(db.create_collection("c", dim=4))
+    node = RaftNode(
+        "n1",
+        ["n1", "n2"],
+        seed=5,
+        apply_fn=machine,
+        snapshot_fn=machine.snapshot,
+        restore_fn=machine.restore,
+    )
+    return create_app(db, api_key="k", raft=RaftService(node, InProcessTransport())), node
+
+
+def _vote(**payload):
+    body = {"term": 1, "candidate_id": "n2", "last_log_index": 0, "last_log_term": 0, **payload}
+    return {"src": "n2", "dst": "n1", "kind": "RequestVote", "payload": body}
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        _vote(term="100"),
+        _vote(term=10**30),
+        _vote(term=-1),
+        _vote(term=True),
+        _vote(candidate_id=7),
+        {"dst": "n1", "kind": "RequestVote", "payload": _vote()["payload"]},
+        {**_vote(), "payload": [1, 2]},
+        {**_vote(), "kind": ["RequestVote"]},
+        {
+            "src": "n2",
+            "dst": "n1",
+            "kind": "AppendEntries",
+            "payload": {
+                "term": 1,
+                "leader_id": "n2",
+                "prev_log_index": 0,
+                "prev_log_term": 0,
+                "entries": [{"index": 1}],
+                "leader_commit": 0,
+            },
+        },
+    ],
+)
+def test_malformed_raft_envelopes_are_refused_without_harm(tmp_path, envelope):
+    app, node = _raft_app(tmp_path)
+    auth = {"Authorization": "Bearer k"}
+    with TestClient(app, base_url="http://localhost", client=LOOPBACK) as c:
+        assert c.post("/v1/raft/message", json=envelope, headers=auth).status_code == 400
+        assert node.current_term == 0
+        ok = c.post("/v1/raft/message", json=_vote(term=3), headers=auth)
+        assert ok.status_code == 200 and node.current_term == 3
