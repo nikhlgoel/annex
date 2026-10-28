@@ -18,6 +18,7 @@ from ..config import StorageConfig
 from ..errors import CorruptionError
 from ..types import Metadata, Seq
 from .codec import (
+    DIGEST_BYTES,
     Frame,
     FrameType,
     decode_delete,
@@ -140,10 +141,7 @@ class LSMStore:
         own = self.journal()
         missing = {d: s for d, s in erasures.items() if own.get(d, -1) < s}
         if missing:  # erasures this copy has not performed (a restored backup): perform them now
-            with open(self.dir / JOURNAL, "a") as fh:
-                fh.writelines(f"{d} {s}\n" for d, s in missing.items())
-                fh.flush()
-                os.fsync(fh.fileno())
+            self._journal_append(missing)
             for d, s in missing.items():
                 self._pending[d] = max(self._pending.get(d, 0), s)
             self._write_manifest()
@@ -176,8 +174,22 @@ class LSMStore:
                 continue
             pending = []  # a transaction without its commit marker never happened
             self._replay_frame(frame)
+        # an erasure whose ERASE frame is durable but whose journal line is not (a crash between
+        # the two) must still reach the journal, or a backup restored later would not replay it
+        own = self.journal()
+        unjournaled = {d: s for d, s in self._pending.items() if own.get(d, -1) < s}
+        if unjournaled:
+            self._journal_append(unjournaled)
         if self._pending:  # an erasure was logged but its purge did not finish: finish it now
-            self._purge(self._recovered_erased)
+            # an ERASE frame follows the writes it erases, so records replayed before it was seen
+            # are still here: every live record is checked against every pending erasure
+            doomed = {
+                r
+                for t in (self._table, self._memtable)
+                for r, rec in t.items()
+                if self._erased_before(r, rec.seq)
+            }
+            self._purge(self._recovered_erased | doomed)
             self._recovered_erased = set()
         elif not salt_known:
             self._write_manifest()  # the salt must be durable before any erasure names an id with it
@@ -391,12 +403,9 @@ class LSMStore:
         self._seq = max(self._seq, seq)
         self.wal.append(Frame(FrameType.ERASE, seq, encode_erase(digests)))
         self.wal.flush()
-        with open(
-            self.dir / JOURNAL, "a"
-        ) as fh:  # survives the purge: backups restored later replay it
-            fh.writelines(f"{d.hex()} {seq}\n" for d in digests)
-            fh.flush()
-            os.fsync(fh.fileno())
+        self._journal_append(
+            {d.hex(): seq for d in digests}
+        )  # survives the purge: backups replay it
         for d in digests:
             self._pending[d.hex()] = seq
         self._write_manifest()
@@ -452,16 +461,44 @@ class LSMStore:
         }
 
     def journal(self) -> dict[str, Seq]:
-        """Every erasure this store has performed: keyed digest -> sequence of the erasure."""
+        """Every erasure this store has performed: keyed digest -> sequence of the erasure.
+
+        A final line without its newline is an append torn by a crash and is ignored (recovery
+        journals that erasure again from the WAL or the manifest); any other bad line is corruption.
+        """
         path = self.dir / JOURNAL
         if not path.exists():
             return {}
+        raw = path.read_bytes()
+        lines = raw.split(b"\n")
+        lines.pop()  # after the last newline: empty, or a torn append
         out: dict[str, Seq] = {}
-        for line in path.read_text().splitlines():
-            if line.strip():
-                d, s = line.split()
-                out[d] = max(out.get(d, 0), int(s))
+        for n, line in enumerate(lines):
+            parts = line.split()
+            if not parts:
+                continue
+            try:
+                d, s = parts[0].decode("ascii"), int(parts[1])
+                if len(parts) != 2 or len(d) != 2 * DIGEST_BYTES or s < 0:
+                    raise ValueError(line)
+                bytes.fromhex(d)
+            except (ValueError, IndexError, UnicodeDecodeError) as exc:
+                raise CorruptionError(f"{path}: line {n + 1} is damaged") from exc
+            out[d] = max(out.get(d, 0), s)
         return out
+
+    def _journal_append(self, entries: dict[str, Seq]) -> None:
+        """Append erasures durably, first cutting a torn final line so lines never run together."""
+        path = self.dir / JOURNAL
+        if path.exists():
+            raw = path.read_bytes()
+            if raw and not raw.endswith(b"\n"):
+                with open(path, "r+b") as fh:
+                    fh.truncate(raw.rfind(b"\n") + 1)  # 0 when the only line is torn
+        with open(path, "ab") as fh:
+            fh.write("".join(f"{d} {s}\n" for d, s in entries.items()).encode("ascii"))
+            fh.flush()
+            os.fsync(fh.fileno())
 
     def ids_erased_by(self, journal: dict[str, Seq]) -> list[str]:
         """Ids held here that an erasure journal (this store's or a newer copy's) has erased.
