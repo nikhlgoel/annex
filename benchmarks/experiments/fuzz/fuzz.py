@@ -116,10 +116,12 @@ def draw_ask(X, Q, rng: np.random.Generator) -> tuple[dict, list[str]]:
     if kind == "radius":
         r2 = repr(float(np.quantile(((x64 - q64) ** 2).sum(1), quant)))
         return {"PS_RADIUS": r2}, [f"--radius={r2}"]
+    bounds = str(rng.choice(["l2", "native"]))  # distance-derived or native score bounds
     if kind == "ip_k":
-        return {"PS_METRIC": "ip", "PS_K": k}, ["--metric", "ip", "--k", k]
+        return {"PS_METRIC": "ip", "PS_K": k, "PS_IP_BOUNDS": bounds}, ["--metric", "ip", "--k", k]
     m = repr(float(np.quantile(x64 @ q64, 1.0 - quant)))
-    return {"PS_METRIC": "ip", "PS_MIN_IP": m}, ["--metric", "ip", f"--min-ip={m}"]
+    ask = {"PS_METRIC": "ip", "PS_MIN_IP": m, "PS_IP_BOUNDS": bounds}
+    return ask, ["--metric", "ip", f"--min-ip={m}"]
 
 
 def run(cmd, timeout=900):

@@ -19,7 +19,7 @@ static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::Ato
 struct Data {
     /// derived floating-point guard: absolute widening for data-side rotation error, and multiplicative
     /// factor covering summation rounding and the rotation's orthogonality defect
-    w_data: f64, gamma: f64, colnorm: f64, orth: f64,
+    w_data: f64, gamma: f64, colnorm: f64, orth: f64, max_dev: f64,
     n: usize, npad: usize, d: usize, g: usize, levels: usize, maxb: usize,
     pass1: Vec<u8>, codes: Vec<u8>, vectors: Vec<f32>, rot: Vec<f64>, mean: Vec<f64>,
     edges: Vec<f64>, bits: Vec<u8>, groups: Vec<i32>,
@@ -27,6 +27,9 @@ struct Data {
     /// (by quantile), and gx, the number of dimension groups; g = gx + 1 when pass1 carries each
     /// vector's norm bucket as one more 4-bit group
     norms: Vec<f64>, nmax: f64, nhi: Vec<f64>, gx: usize,
+    /// per-dimension range [lo, hi] of the rotated data (range.f64): closes the open outer cells
+    /// so inner-product bounds are finite; empty for data prepared before it existed
+    lo: Vec<f64>, hi: Vec<f64>,
 }
 
 fn read<T: Copy>(path: &str) -> Vec<T> {
@@ -52,7 +55,7 @@ impl Data {
         let meta = fs::read_to_string(format!("{dir}/meta.json")).unwrap();
         let (gamma, max_dev, colnorm, orth) = (ffield(&meta, "gamma"), ffield(&meta, "max_dev"), ffield(&meta, "colnorm_max"), ffield(&meta, "orth_defect"));
         Data {
-            w_data: gamma * max_dev * colnorm, gamma, colnorm, orth,
+            w_data: gamma * max_dev * colnorm, gamma, colnorm, orth, max_dev,
             n: field(&meta, "n"), npad: field(&meta, "npad"), d: field(&meta, "d"), g: field(&meta, "groups"),
             levels: field(&meta, "levels"), maxb: field(&meta, "maxb"),
             pass1: read(&format!("{dir}/pass1.u8")), codes: read(&format!("{dir}/codes.u8")),
@@ -60,7 +63,18 @@ impl Data {
             mean: read(&format!("{dir}/mean.f64")), edges: read(&format!("{dir}/edges.f64")),
             bits: read(&format!("{dir}/bits.u8")), groups: read(&format!("{dir}/groups.i32")),
             norms: Vec::new(), nmax: 0.0, nhi: Vec::new(), gx: field(&meta, "groups"),
+            lo: Vec::new(), hi: Vec::new(),
         }
+    }
+    /// Inner product: the per-dimension data range written by prep.py, when present.
+    fn add_range(&mut self, dir: &str) -> bool {
+        let path = format!("{dir}/range.f64");
+        if !std::path::Path::new(&path).exists() { return false; }
+        let r: Vec<f64> = read(&path);
+        if r.len() != 2 * self.d { return false; }
+        self.lo = (0..self.d).map(|j| r[2 * j]).collect();
+        self.hi = (0..self.d).map(|j| r[2 * j + 1]).collect();
+        true
     }
     /// Inner product: canonical squared norms and their maximum.
     fn add_norms(&mut self) {
@@ -592,6 +606,175 @@ fn search(d: &Data, q: &[f32], mask: &[u64], threads: usize, a: Ask) -> (Vec<(u3
     (exact_seen.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
 }
 
+/// Upper bound on t * qj over a cell [a, b] of a rotated coordinate, closed by the data range and
+/// widened by wd for the data's rotation rounding.
+#[inline] fn ub_cell(qj: f64, a: f64, b: f64, lo: f64, hi: f64, wd: f64) -> f64 {
+    let (a, b) = (a.max(lo) - wd, b.min(hi) + wd);
+    if qj >= 0.0 { qj * b } else { qj * a }
+}
+
+/// What native score bounds need for one query (PROVE 4.9): the query in the rotated, uncentred
+/// space, <mu, q>, and the slack covering every rounding between the bound sums and the canonical
+/// f64 dot product.
+struct Native { qt: Vec<f64>, c0: f64, slack: f64, a_sum: f64, wd: f64 }
+
+fn native(d: &Data, q: &[f32]) -> Native {
+    let dd = d.d;
+    let eps = f64::EPSILON;
+    let mut qt = vec![0.0f64; dd];
+    for i in 0..dd { let qi = q[i] as f64; let row = &d.rot[i * dd..(i + 1) * dd]; for j in 0..dd { qt[j] += qi * row[j]; } }
+    let qn = dot(q, q).sqrt() * (1.0 + 1e-12);
+    let c0 = (0..dd).map(|i| d.mean[i] * q[i] as f64).sum::<f64>();
+    let mun = d.mean.iter().map(|m| m * m).sum::<f64>().sqrt() * (1.0 + 1e-12);
+    let g = canon_gamma(dd);
+    let wd = d.w_data * (1.0 + 1e-9);
+    // per-coordinate error of the computed qt, as for the rotated query in the L2 guard
+    let eq = d.gamma * qn * d.colnorm * (1.0 + 1e-9);
+    let span: Vec<f64> = (0..dd).map(|j| d.lo[j].abs().max(d.hi[j].abs()) + wd).collect();
+    let a_sum: f64 = (0..dd).map(|j| span[j] * qt[j].abs()).sum();
+    let slack = (4.0 * g * a_sum                          // the bound sums and their products
+        + span.iter().sum::<f64>() * eq                    // query rotation rounding
+        + d.orth * d.max_dev * qn                          // the rotation's orthogonality defect
+        + g * d.nmax.sqrt() * qn                           // the canonical dot product's rounding
+        + g * mun * qn + 4.0 * eps * c0.abs())             // <mu, q>
+        * (1.0 + 1e-9) + 1e-300;
+    Native { qt, c0, slack, a_sum, wd }
+}
+
+/// Per-dimension score-bound tables for one refinement level, indexed like the distance tables.
+fn native_tables(d: &Data, nat: &Native, level: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
+    let mut tables = Vec::with_capacity(d.d);
+    let mut shifts = Vec::with_capacity(d.d);
+    for j in 0..d.d {
+        let b = d.bits_at(level, j); let sh = d.bits_at(d.levels - 1, j) - b;
+        let t: Vec<f64> = if b == 0 { vec![ub_cell(nat.qt[j], f64::NEG_INFINITY, f64::INFINITY, d.lo[j], d.hi[j], nat.wd)] }
+            else { (0..(1usize << b)).map(|c| ub_cell(nat.qt[j], d.edge(j, c << sh), d.edge(j, (c + 1) << sh), d.lo[j], d.hi[j], nat.wd)).collect() };
+        tables.push(t); shifts.push(if b == 0 { 8 } else { sh });
+    }
+    (tables, shifts)
+}
+
+/// Whether a vector's score bound at a level can still reach `need` (fault deflates it for tests).
+#[inline] fn native_ok(tables: &[Vec<f64>], shifts: &[usize], c: &[u8], nat: &Native, need: f64) -> bool {
+    if !need.is_finite() { return true; }
+    let mut s = 0.0;
+    for j in 0..c.len() { s += tables[j][(c[j] as usize) >> shifts[j]]; }
+    let ub = s + nat.c0 + nat.slack - (fault() - 1.0) * nat.a_sum;
+    ub >= need - 8.0 * f64::EPSILON * (ub.abs() + need.abs())
+}
+
+/// Inner product with native score bounds (PROVE 4.9). In the rotated space
+/// <x, q> = sum_j xt_j qt_j + <mu, q>, with xt = R^T (x - mu) and qt = R^T q; each term is at most
+/// the cell maximum of t * qt_j. The first pass stores *deficits* (a group's best cell bound minus
+/// this cell's), so floors and saturation only lower sums, as for distances. `slack` covers every
+/// rounding between these sums and the canonical f64 dot product.
+fn search_ip(d: &Data, q: &[f32], mask: &[u64], threads: usize, a: Ask) -> (Vec<(u32, f64)>, Stats) {
+    let t0 = Instant::now();
+    let dd = d.d;
+    let eps = f64::EPSILON;
+    let nat = native(d, q);
+    let (qt, c0, slack, wd) = (&nat.qt, nat.c0, nat.slack, nat.wd);
+    let fault_f = fault();
+    let eligible = |i: usize| (mask[i / 64] >> (i % 64)) & 1 == 1;
+    let mut samp: Vec<(f64, u32)> = Vec::new();
+    let stride = (d.n / 2048).max(1);
+    let mut i = 0;
+    while a.k != usize::MAX && i < d.n { if eligible(i) { samp.push((key(&d.vectors[i * dd..(i + 1) * dd], q, true), i as u32)); } i += stride; }
+    samp.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    let kth = |v: &[(f64, u32)]| if v.len() >= a.k { v[a.k - 1].0 } else { f64::INFINITY };
+    let tau0 = kth(&samp).min(a.r2); // in key space: -score
+    // first pass: per-group cell bounds at level 0, their best value and the deficits
+    let in_group: Vec<bool> = { let mut v = vec![false; dd]; for gi in 0..d.gx { for slot in 0..4 { let j = d.groups[gi * 4 + slot]; if j >= 0 { v[j as usize] = true; } } } v };
+    let free_ub: f64 = (0..dd).filter(|&j| !in_group[j]).map(|j| ub_cell(qt[j], f64::NEG_INFINITY, f64::INFINITY, d.lo[j], d.hi[j], wd)).sum();
+    let mut gub = vec![[0.0f64; 16]; d.gx];
+    let mut gbest = vec![0.0f64; d.gx];
+    for gi in 0..d.gx {
+        for code in 0..16usize {
+            let (mut s, mut shift) = (0.0, 0);
+            for slot in 0..4 {
+                let j = d.groups[gi * 4 + slot]; if j < 0 { break; }
+                let j = j as usize; let b1 = d.bits_at(0, j);
+                let t = (code >> shift) & ((1 << b1) - 1); shift += b1;
+                let sh = d.bits_at(d.levels - 1, j) - b1;
+                s += ub_cell(qt[j], d.edge(j, t << sh), d.edge(j, (t + 1) << sh), d.lo[j], d.hi[j], wd);
+            }
+            gub[gi][code] = s;
+        }
+        gbest[gi] = gub[gi].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    }
+    let best: f64 = gbest.iter().sum::<f64>() + free_ub + c0 + slack;
+    let mag: f64 = gbest.iter().map(|v| v.abs()).sum::<f64>() + free_ub.abs() + c0.abs() + slack;
+    // deficit budget for a score threshold s: a vector can reach s only if its deficits sum to at
+    // most best - s (plus this formula's own rounding)
+    let budget = |key_tau: f64| -> f64 { if key_tau.is_finite() { best + key_tau + 8.0 * eps * (mag + key_tau.abs()) } else { f64::INFINITY } };
+    let b0 = budget(tau0);
+    let dmax: f64 = (0..d.gx).map(|gi| gbest[gi] - gub[gi].iter().cloned().fold(f64::INFINITY, f64::min)).sum();
+    let scale = if b0.is_finite() && b0 > 0.0 { b0 / 30000.0 } else { (dmax / 60000.0).max(1e-300) };
+    let mut tabs: Vec<[u16; 32]> = (0..d.gx).map(|gi| {
+        let mut e = [0u16; 32];
+        for code in 0..16 {
+            let v = ((gbest[gi] - gub[gi][code]) * (1.0 - 4.0 * eps) * fault_f / scale).floor();
+            e[code] = if v >= 65535.0 { 65535 } else if v <= 0.0 { 0 } else { v as u16 };
+        }
+        e
+    }).collect();
+    while tabs.len() < d.g { tabs.push([0u16; 32]); } // a norm group, if loaded, adds nothing here
+    let thr_of = |bud: f64| -> u16 { if !bud.is_finite() { 65535 } else if bud < 0.0 { 0 } else { let t = (bud / scale * (1.0 + 4.0 * eps)).floor(); if t >= 65534.0 { 65534 } else { t as u16 } } };
+    let t1 = Instant::now();
+    let (mut cand, blocks) = run_pass(d, &tabs, mask, threads, thr_of(b0));
+    let m = if a.k == usize::MAX { 0 } else { a.k.saturating_mul(2).max(640).min(cand.len()) };
+    if m > 0 && m < cand.len() { cand.select_nth_unstable(m - 1); }
+    let mut exact_seen: Vec<(f64, u32)> = samp.clone();
+    let mut n_exact = 0;
+    for &(_, id) in &cand[..m] { exact_seen.push((key(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q, true), id)); n_exact += 1; }
+    exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    exact_seen.dedup_by_key(|e| e.1);
+    let tau = kth(&exact_seen).min(a.r2);
+    let thr = thr_of(budget(tau));
+    let mut surv: Vec<u32> = cand.iter().filter(|&&(v, _)| v <= thr).map(|&(_, id)| id).collect();
+    let pass1_survivors = surv.len();
+    let t2 = Instant::now();
+    let mut refined = vec![0usize; d.levels];
+    let need = -tau; // a vector stays while its score bound reaches this
+    for level in 1..d.levels {
+        let (tables, shifts) = native_tables(d, &nat, level);
+        refined[level] = surv.len();
+        surv.retain(|&id| native_ok(&tables, &shifts, &d.codes[id as usize * dd..(id as usize + 1) * dd], &nat, need));
+    }
+    for &id in &surv {
+        exact_seen.push((key(&d.vectors[id as usize * dd..(id as usize + 1) * dd], q, true), id));
+        n_exact += 1;
+    }
+    exact_seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    exact_seen.dedup_by_key(|e| e.1);
+    if std::env::var("PS_CHECK_BOUNDS").is_ok() {
+        use std::sync::atomic::Ordering::Relaxed;
+        for &(k, id) in &exact_seen {
+            let (id, score) = (id as usize, -k);
+            let (b, t) = (id / 32, id % 32);
+            let mut q1: u32 = 0;
+            for gi in 0..d.gx {
+                let byte = d.pass1[b * d.g * 16 + gi * 16 + (t % 16)];
+                q1 += tabs[gi][(if t < 16 { byte & 15 } else { byte >> 4 }) as usize] as u32;
+            }
+            BOUND_CHECKS.fetch_add(1, Relaxed);
+            if best - (q1.min(65535) as f64) * scale * (1.0 - 4.0 * eps) < score { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+            let c = &d.codes[id * dd..(id + 1) * dd];
+            for level in 1..d.levels {
+                let mut s = 0.0;
+                for j in 0..dd { let (lo, hi) = d.interval(level, j, c[j] as usize); s += ub_cell(qt[j], lo, hi, d.lo[j], d.hi[j], wd); }
+                BOUND_CHECKS.fetch_add(1, Relaxed);
+                if s + c0 + slack - (fault_f - 1.0) * nat.a_sum < score { BOUND_VIOLATIONS.fetch_add(1, Relaxed); }
+            }
+        }
+    }
+    exact_seen.retain(|e| e.0 <= a.r2);
+    exact_seen.truncate(a.k);
+    let t3 = Instant::now();
+    let st = Stats { pass1_survivors, blocks, refined, exact: n_exact, t_us: [(t1 - t0).as_secs_f64() * 1e6, (t2 - t1).as_secs_f64() * 1e6, (t3 - t2).as_secs_f64() * 1e6, (t3 - t0).as_secs_f64() * 1e6], tau_hat: tau0 };
+    (exact_seen.into_iter().map(|(dist, id)| (id, dist)).collect(), st)
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dir, mask_path, out_path) = (&a[1], &a[2], &a[3]);
@@ -599,7 +782,16 @@ fn main() {
     let a = ask();
     let mut d = Data::load(dir);
     // PS_NORM_GROUP=off measures the first pass without it (the ablation in RESULTS)
-    if a.ip { d.add_norms(); if std::env::var("PS_NORM_GROUP").as_deref() != Ok("off") { d.add_norm_group(); } }
+    // inner product bounds (PS_IP_BOUNDS): "native" = score bounds (PROVE 4.9), "l2" = bounds
+    // derived from distances (4.6-4.7). Native bounds need the data range (range.f64).
+    let ip_bounds = if !a.ip { "l2".to_string() } else {
+        let want = std::env::var("PS_IP_BOUNDS").unwrap_or_else(|_| "l2".into());
+        assert!(["native", "l2"].contains(&want.as_str()), "PS_IP_BOUNDS={want}");
+        if want == "native" && d.add_range(dir) { want } else { "l2".into() }
+    };
+    let ip_bounds = ip_bounds.as_str();
+    if a.ip { d.add_norms(); }
+    if a.ip && ip_bounds != "native" && std::env::var("PS_NORM_GROUP").as_deref() != Ok("off") { d.add_norm_group(); }
     let queries: Vec<f32> = read(&format!("{dir}/queries.f32"));
     let nq = queries.len() / d.d;
     let mask: Vec<u64> = if mask_path == "all" {
@@ -614,7 +806,7 @@ fn main() {
     let mut stage = [0.0f64; 4];
     for qi in 0..nq {
         let q = &queries[qi * d.d..(qi + 1) * d.d];
-        let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads, a) } else { search(&d, q, &mask, threads, a) };
+        let (res, st) = if std::env::var("PS_MODE").as_deref() == Ok("plain") { plain(&d, q, &mask, threads, a) } else if ip_bounds == "native" { search_ip(&d, q, &mask, threads, a) } else { search(&d, q, &mask, threads, a) };
         write!(f, "{}", res.len()).unwrap();
         let hex = std::env::var("PS_HEX").is_ok();
         for &(id, k) in &res { let dist = if a.ip { -k } else { k }; if hex { write!(f, " {} {:016x}", id, dist.to_bits()).unwrap(); } else { write!(f, " {} {:.17e}", id, dist).unwrap(); } }
@@ -632,8 +824,8 @@ fn main() {
     let mut bytes = sum_blocks as f64 / nqf * (d.g * 16) as f64;
     for l in 1..d.levels { bytes += sum_ref[l] as f64 / nqf * (lb[l] - lb[l - 1]) as f64 / 8.0; }
     bytes += sum_exact as f64 / nqf * (4 * d.d) as f64;
-    println!("{{\"kernel\":\"{}\",\"metric\":\"{}\",\"k\":{},\"radius\":{},\"results\":{:.1},\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
-        kernel_name(), if a.ip { "ip" } else { "l2" }, if a.k == usize::MAX { 0 } else { a.k }, if a.r2.is_finite() { format!("{:e}", a.r2) } else { "null".into() }, sum_res as f64 / nq as f64, d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
+    println!("{{\"kernel\":\"{}\",\"metric\":\"{}\",\"ip_bounds\":\"{}\",\"k\":{},\"radius\":{},\"results\":{:.1},\"n\":{},\"d\":{},\"threads\":{},\"queries\":{},\"p50_ms\":{:.3},\"p99_ms\":{:.3},\"mean_ms\":{:.3},\"setup_ms\":{:.3},\"pass1_tighten_ms\":{:.3},\"refine_exact_ms\":{:.3},\"pass1_survivors\":{:.1},\"refined\":{:?},\"exact\":{:.1},\"bytes_per_query\":{:.0},\"float32_scan_bytes\":{}}}",
+        kernel_name(), if a.ip { "ip" } else { "l2" }, ip_bounds, if a.k == usize::MAX { 0 } else { a.k }, if a.r2.is_finite() { format!("{:e}", a.r2) } else { "null".into() }, sum_res as f64 / nq as f64, d.n, d.d, threads, nq, lat[nq / 2] / 1e3, lat[((nq as f64) * 0.99) as usize].max(lat[nq - 1].min(lat[((nq as f64) * 0.99) as usize])) / 1e3,
         stage[3] / nqf / 1e3, stage[0] / nqf / 1e3, stage[1] / nqf / 1e3, stage[2] / nqf / 1e3,
         sum_surv as f64 / nqf, sum_ref.iter().map(|&x| x as f64 / nqf).collect::<Vec<_>>(), sum_exact as f64 / nqf, bytes, d.n * d.d * 4);
 }

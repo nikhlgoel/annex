@@ -149,6 +149,13 @@ Inputs are float32 vectors x and a query q. Let u = 2^-53 and g_m = m·u / (1 �
    vector's first-pass sum then stays within T(N̂_max). The kernels do not change.
 8. **Radius.** A range query fixes τ = r² from the start (no sample, no tightening); with k as well,
    τ = min(r², k-th best seen). Answers keep only Ď ≤ r², sorted by (Ď, id).
+9. **Native score bounds.** With x̃ = R̂ᵀ(x − μ) and q̃ = R̂ᵀq, ⟨x, q⟩ = Σ_j x̃_j q̃_j + ⟨μ, q⟩ up to
+   δ·‖x − μ‖‖q‖. Each term is at most the cell's maximum of t·q̃_j, the cell closed by the data range
+   (outer quantile cells are open) and widened by w_data. The first pass stores deficits (a group's
+   best cell bound minus this cell's), so floors and saturation only lower sums. One additive slack
+   covers the bound sums, the query's rotation rounding, δ, the canonical dot product and ⟨μ, q⟩.
+   These bounds accumulate cell width in every dimension, unlike distance bounds, which charge only
+   dimensions where q lies outside the cell: they lose on equal lengths and win when lengths vary.
 
 Assumptions, stated: IEEE-754 binary64 arithmetic in the bound code; no denormal flush in that code;
 ECC memory (a bit flip in stored codes would invalidate bounds, which the production self-check is meant
