@@ -114,3 +114,21 @@ def test_automaton_size_is_bounded():
         SafeRegex("(a{1000}){1000}")
     with pytest.raises(QueryError):
         SafeRegex("a" * 1001)
+
+
+def test_work_per_query_is_bounded():
+    """Linear is not cheap enough: 'a.{2000}c' over random text builds a new large state set at
+    every character. The query is refused within the work budget, not run for minutes."""
+    rng = random.Random(2)
+    text = "".join(rng.choice("ab") for _ in range(1 << 20))
+    start = time.perf_counter()
+    with pytest.raises(QueryError, match="too much work"):
+        SafeRegex("a.{2000}c").search(text)
+    assert time.perf_counter() - start < 15
+
+
+def test_a_cheap_pattern_scans_much_text():
+    """Cached steps cost nothing against the budget: a long scan of a simple pattern runs."""
+    safe = SafeRegex("needle[0-9]+")
+    assert not any(safe.search("hay " * 250) for _ in range(20_000))  # 20 MB of text
+    assert safe.search("hay needle42 hay")
