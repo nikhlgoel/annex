@@ -650,6 +650,11 @@ upgraded in the Dockerfile) found nothing else.
 | Raft envelopes type-unchecked: 500s, a 10^30 term adopted | medium | strict field types; 400 |
 | NaN fusion weights accepted; the 422 handler then failed encoding its own error | low | finite weights; errors never echo input |
 | `/health` listed collection names without auth | low | status and version only |
+| **Erasure not crash-safe at its first durable step**: a crash between the ERASE frame and the manifest served the erased record again after recovery (the frame follows the writes it erases, which recovery had already replayed) | critical | recovery checks every live record against every pending erasure |
+| A recovered erasure never reached the erasure journal, so a backup restored later would serve it | high | pending erasures missing from the journal are journaled at recovery |
+| A torn journal line (crash mid-append) made the store refuse to open | medium | a torn final line is ignored and cut before the next append |
+| The linear-time `$regex` is not cheap: `a.{2000}c` builds a new large DFA state per character (minutes per 1 MiB field) | medium | per-query budget of 5M automaton steps (~2 s), then 400 |
+| Query text unbounded: ~1.5 s of CPU per MB | medium | 65,536 characters |
 
 Store fuzzing (`security/store_fuzz.py`, `store-fuzz-results.json`), 1,500 trials each: damaged data
 served silently 22 → **0**; crashes 794 → **0**; WAL damage destroying later writes 141 → **0**. The one
@@ -658,3 +663,11 @@ crash and is truncated. The fuzzer itself had a bug (cosine collections store no
 every intact read counted as "changed") that was found by checking an unmodified copy, and fixed
 before the numbers above were taken. A checksum stored inside the JSON could be disabled by damaging
 its own key; it now sits outside the document.
+
+Crash sweep (`tests/test_erasure_crash.py`, `tests/test_crash_sweep.py`): a child process runs an
+operation and dies at its N-th fsync, for every N, with `wal_sync` off and on. Erasure (14 fsyncs)
+failed at crash points 1-3 before the fix: the erased record was served again or its bytes stayed
+on disk. Flush (5), compaction (14), transactions (3), batch upserts (3), deletes and vacuum (no
+fsync with `wal_sync` off) kept their contracts at every point. The earlier 50-SIGKILL stress test
+never landed in the erasure's window, a few milliseconds wide: random kills are not a substitute for
+enumerating the durable steps.
