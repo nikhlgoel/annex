@@ -115,8 +115,11 @@ def main():
         edges[j, : c + 1] = e
     # encode all vectors (rotated) in chunks
     codes = np.empty((n, d), dtype=np.uint8)
+    # range of each rotated coordinate: closes the open outer cells for inner-product bounds
+    rlo, rhi = np.full(d, np.inf), np.full(d, -np.inf)
     for s in range(0, n, 200_000):
         Y = (X[s : s + 200_000].astype(np.float64) - mu) @ R
+        rlo, rhi = np.minimum(rlo, Y.min(0)), np.maximum(rhi, Y.max(0))
         for j in range(d):
             c = 1 << bmax[j]
             codes[s : s + 200_000, j] = np.clip(
@@ -157,6 +160,7 @@ def main():
     Q.astype(np.float32).tofile(out / "queries.f32")
     R.astype(np.float64).tofile(out / "rotation.f64")
     mu.astype(np.float64).tofile(out / "mean.f64")
+    np.stack([rlo, rhi], 1).astype(np.float64).tofile(out / "range.f64")
     np.nan_to_num(edges, nan=0.0, posinf=np.inf, neginf=-np.inf).astype(np.float64).tofile(
         out / "edges.f64"
     )
