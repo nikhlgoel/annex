@@ -150,7 +150,7 @@ def verify(ddir: Path, mask: str, res: Path, extra: dict) -> dict:
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-def main(out_json: Path, dirs: list[Path], metric: str) -> int:
+def main(out_json: Path, dirs: list[Path], metric: str, ip_bounds: str | None = None) -> int:
     report, failures = {}, 0
     for ddir in dirs:
         r = kth_medians(ddir, metric)
@@ -158,6 +158,8 @@ def main(out_json: Path, dirs: list[Path], metric: str) -> int:
         rows, fault_caught, fault_wrong, sensitive = [], 0, 0, True
         for mask in masks:
             for name, extra in asks(r, metric):
+                if ip_bounds:
+                    extra = {**extra, "PS_IP_BOUNDS": ip_bounds}
                 tmp = ddir / "kr"
                 tmp.mkdir(exist_ok=True)
                 res = {kern: tmp / f"{name}_{kern}.txt" for kern in KERNELS}
@@ -236,7 +238,8 @@ def main(out_json: Path, dirs: list[Path], metric: str) -> int:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--metric", choices=("l2", "ip"), default="l2")
+    ap.add_argument("--ip-bounds", choices=("l2", "native"), default=None)
     ap.add_argument("out", type=Path)
     ap.add_argument("dirs", type=Path, nargs="+")
     a = ap.parse_args()
-    raise SystemExit(main(a.out, a.dirs, a.metric))
+    raise SystemExit(main(a.out, a.dirs, a.metric, a.ip_bounds))
