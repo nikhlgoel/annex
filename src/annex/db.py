@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import math
 import random
 import shutil
 import threading
@@ -71,10 +72,35 @@ from .util.timing import Stopwatch
 
 CONFIG_FILE = "collection.json"
 MAX_ID_CHARS = 4096
+#: limits that keep every stored record readable back over JSON: deeper nesting breaks encoders
+#: (a 500-deep document made every read that returned it fail), and one record must not be able to
+#: exhaust memory for the readers that return it
+MAX_METADATA_DEPTH = 32
+MAX_METADATA_BYTES = 1 << 20
+MAX_TEXT_CHARS = 1 << 20
 
 
-def _check_record(doc_id: DocId, metadata: Metadata) -> None:
-    """Reject ids HTTP clients cannot address and metadata the log cannot encode, before any write."""
+def _depth(value: Any) -> int:
+    """Nesting depth of a JSON-like value, computed without recursion."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        node, level = stack.pop()
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, (list, tuple)):
+            deepest = max(deepest, level)
+            if level > MAX_METADATA_DEPTH:
+                return level
+            stack.extend((child, level + 1) for child in node)
+    return deepest
+
+
+def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) -> None:
+    """Reject records clients could not address or read back, before any write.
+
+    Ids must survive URLs; metadata must be strict JSON (no NaN or Infinity, which strict
+    parsers reject), at most MAX_METADATA_DEPTH deep and MAX_METADATA_BYTES long; text is capped.
+    """
     if not isinstance(doc_id, str) or not doc_id:
         raise SchemaError("document id must be a non-empty string")
     if len(doc_id) > MAX_ID_CHARS or "\x00" in doc_id:
@@ -85,10 +111,20 @@ def _check_record(doc_id: DocId, metadata: Metadata) -> None:
         raise SchemaError(
             f"document id {doc_id!r} has a '.' or '..' path segment, which HTTP clients rewrite"
         )
+    if not isinstance(metadata, dict):
+        raise SchemaError(f"metadata of {doc_id!r} must be a JSON object")
+    if _depth(metadata) > MAX_METADATA_DEPTH:
+        raise SchemaError(f"metadata of {doc_id!r} is nested deeper than {MAX_METADATA_DEPTH}")
     try:
-        json.dumps(metadata)
+        encoded = json.dumps(metadata, allow_nan=False)
     except (TypeError, ValueError) as exc:
-        raise SchemaError(f"metadata of {doc_id!r} is not JSON-serialisable: {exc}") from exc
+        raise SchemaError(f"metadata of {doc_id!r} is not strict JSON: {exc}") from exc
+    if len(encoded) > MAX_METADATA_BYTES:
+        raise SchemaError(f"metadata of {doc_id!r} exceeds {MAX_METADATA_BYTES} bytes as JSON")
+    if text is not None and (not isinstance(text, str) or len(text) > MAX_TEXT_CHARS):
+        raise SchemaError(
+            f"text of {doc_id!r} must be a string of at most {MAX_TEXT_CHARS} characters"
+        )
 
 
 class Transaction:
@@ -310,7 +346,7 @@ class Collection:
         if self._broken:
             raise CorruptionError(self._broken)
         if not ready:
-            _check_record(doc_id, metadata)
+            _check_record(doc_id, metadata, text)
             vector = self._prepare(vector)
         vec = vector
         seq = self._store.next_seq()
@@ -366,10 +402,10 @@ class Collection:
                 rec = Record(
                     id=rec["id"],
                     vector=np.asarray(rec["vector"], dtype=self.config.dtype),
-                    metadata=rec.get("metadata", {}),
+                    metadata=rec.get("metadata") or {},
                     text=rec.get("text"),
                 )
-            _check_record(rec.id, rec.metadata)
+            _check_record(rec.id, rec.metadata, rec.text)
             staged.append((rec.id, self._prepare(rec.vector), rec.metadata, rec.text))
         with self._lock:
             for doc_id, expected in conditions:
@@ -425,7 +461,7 @@ class Collection:
         for op, args in txn._ops:  # noqa: SLF001 - validate everything before the first write
             if op == "upsert":
                 doc_id, vector, metadata, text = args
-                _check_record(doc_id, metadata)
+                _check_record(doc_id, metadata, text)
                 staged.append((op, (doc_id, self._prepare(vector), metadata, text)))
             else:
                 staged.append((op, args))
@@ -609,6 +645,12 @@ class Collection:
         """
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
+        try:
+            w = [float(x) for x in weights]
+        except (TypeError, ValueError) as exc:
+            raise QueryError(f"weights must be numbers, got {weights!r}") from exc
+        if len(w) != 2 or not all(math.isfinite(x) and x >= 0 for x in w):
+            raise QueryError(f"weights must be two finite, non-negative numbers, got {weights!r}")
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)

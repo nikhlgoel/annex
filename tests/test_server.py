@@ -7,11 +7,13 @@ from fastapi.testclient import TestClient  # noqa: E402
 from annex import Database  # noqa: E402
 from annex.server.app import create_app  # noqa: E402
 
+LOCAL = {"base_url": "http://localhost", "client": ("127.0.0.1", 50000)}  # a real local client
+
 
 @pytest.fixture
 def client(tmp_path):
     app = create_app(Database(tmp_path / "srv"))
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         yield c
 
 
@@ -126,7 +128,7 @@ def test_request_id_and_timing_headers(client):
 
 def test_bearer_auth_is_enforced_when_configured(tmp_path):
     app = create_app(Database(tmp_path / "auth"), api_key="secret")
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         assert c.get("/health").status_code == 200  # health is public
         assert c.get("/v1/collections").status_code == 401
         assert (
@@ -154,7 +156,7 @@ def raft_app(tmp_path, node_id="n1", peers=("n1", "n2", "n3")):
         restore_fn=machine.restore,
     )
     service = RaftService(node, InProcessTransport())
-    return create_app(db, raft=service), service
+    return create_app(db, raft=service, allow_unauthenticated=True), service
 
 
 def test_raft_endpoint_absent_without_a_service(client):
@@ -165,7 +167,7 @@ def test_raft_endpoint_handles_a_vote_request(tmp_path):
     from annex.cluster import Message, RequestVote, encode_message
 
     app, service = raft_app(tmp_path)
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         envelope = encode_message(Message("n2", "n1", RequestVote(2, "n2", 0, 0)))
         body = c.post("/v1/raft/message", json=envelope).json()
         assert body["replies"][0]["kind"] == "RequestVoteReply"
@@ -177,20 +179,20 @@ def test_raft_endpoint_rejects_misaddressed_envelopes(tmp_path):
     from annex.cluster import Message, RequestVote, encode_message
 
     app, _ = raft_app(tmp_path)
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         envelope = encode_message(Message("n2", "n3", RequestVote(2, "n2", 0, 0)))
         assert c.post("/v1/raft/message", json=envelope).status_code == 421
 
 
 def test_raft_endpoint_rejects_garbage(tmp_path):
     app, _ = raft_app(tmp_path)
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         assert c.post("/v1/raft/message", json={"src": "a", "dst": "n1"}).status_code == 500
 
 
 def test_raft_status_and_membership_endpoints(tmp_path):
     app, service = raft_app(tmp_path, peers=("n1",))  # single-node cluster
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         assert c.get("/v1/raft/status").json()["id"] == "n1"
         service.tick(5000)  # a lone node elects itself on the first timeout
         assert service.is_leader

@@ -6,6 +6,8 @@ import pytest
 from annex import Database
 from annex.errors import ConflictError, QueryError
 
+LOCAL = {"base_url": "http://localhost", "client": ("127.0.0.1", 50000)}  # a real local client
+
 DIM = 4
 
 
@@ -98,7 +100,7 @@ from annex.server.app import create_app  # noqa: E402
 def test_without_a_key_only_loopback_clients_are_served(tmp_path, monkeypatch):
     monkeypatch.delenv("ANNEX_API_KEY", raising=False)
     app = create_app(Database(tmp_path / "srv"))
-    with TestClient(app) as local:
+    with TestClient(app, **LOCAL) as local:
         assert local.post("/v1/collections", json={"name": "c", "dim": DIM}).status_code == 201
     with TestClient(app, client=("203.0.113.9", 4000)) as remote:
         r = remote.get("/v1/collections")
@@ -119,14 +121,14 @@ def test_the_raft_endpoint_requires_the_key(tmp_path):
         "kind": "RequestVote",
         "payload": {"term": 99, "candidate_id": "evil", "last_log_index": 0, "last_log_term": 0},
     }
-    with TestClient(app) as c:
+    with TestClient(app, **LOCAL) as c:
         assert c.post("/v1/raft/message", json=envelope).status_code == 401
         ok = c.post("/v1/raft/message", json=envelope, headers={"Authorization": "Bearer s3cret"})
         assert ok.status_code == 200
 
 
 def test_http_compare_and_set_and_strict_filters(tmp_path):
-    with TestClient(create_app(Database(tmp_path / "srv"))) as c:
+    with TestClient(create_app(Database(tmp_path / "srv")), **LOCAL) as c:
         c.post("/v1/collections", json={"name": "c", "dim": DIM})
         c.post(
             "/v1/collections/c/documents",

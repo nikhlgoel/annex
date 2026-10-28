@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, field_validator
+
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
 class CreateCollectionRequest(BaseModel):
@@ -58,7 +60,9 @@ class SearchRequest(BaseModel):
     k: int = Field(10, ge=1, le=1000)
     filter: dict[str, Any] | None = None
     ef: int | None = Field(None, ge=1, le=4096)
-    weights: list[float] = Field(default_factory=lambda: [1.0, 1.0])
+    weights: list[FiniteFloat] = Field(
+        default_factory=lambda: [1.0, 1.0], min_length=2, max_length=2
+    )
     include_vectors: bool = False
     explain: bool = True
     strict: bool = (
