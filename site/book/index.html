@@ -797,6 +797,7 @@ DELETE /v1/collections/c
 <tr><td>Inputs silently coerced</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Filter typos fail silently</td><td>medium</td><td>diagnostics</td></tr>
 <tr><td>DNS rebinding reaches a local server</td><td>critical</td><td>fixed</td></tr>
+<tr><td>A crash brings an erasure back</td><td>critical</td><td>fixed</td></tr>
 <tr><td>Recovery deletes valid writes</td><td>high</td><td>fixed</td></tr>
 <tr><td>Deep metadata disables reads</td><td>high</td><td>fixed</td></tr>
 <tr><td>$regex runs for hours</td><td>high</td><td>fixed</td></tr>
@@ -860,13 +861,14 @@ DELETE /v1/collections/c
 <h2>When the checking was wrong</h2>
 <p>The most useful findings were mistakes in the checks themselves:</p>
 <ul>
-<li>A verifier passed a <b>stale result file</b> after the engine had crashed. Now every run deletes old outputs and checks line counts.</li>
-<li>Two model checkers computed their invariants from the same definitions as the code under test: <b>circular</b>. Only checking an implementation against a separate specification counts.</li>
+<li>A verifier passed a <b>stale result file</b> after the engine had crashed.</li>
+<li>Two model checkers derived their invariants from the code under test: <b>circular</b>.</li>
 <li>The first MINJA simulation <b>looked safe because its setting was wrong</b>.</li>
 <li>A stress test reported lost writes that were really <b>erasures in flight</b> when the process was killed.</li>
 <li>The book's own page checker measured overflow but not <b>visibility</b>: every odd page was blank on phones.</li>
 <li>A 1% bound fault <b>could not fire</b> on real data, whose bounds sit far below the distances.</li>
 <li>An absolute slack of 10<sup>-12</sup> in the verifier let a <b>dropped result pass</b> at radius 0.</li>
+<li>50 random kills found no erasure bug; crashing at <b>every fsync</b> found one that came back.</li>
 </ul>
 <div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
 <div class="foot"><span>13. How claims are checked</span><span>76</span></div></section>
