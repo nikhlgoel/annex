@@ -10,7 +10,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[server,cli]" \
+RUN pip install --no-cache-dir --upgrade pip setuptools \
+    && pip install --no-cache-dir ".[server,cli]" \
     && useradd --create-home --uid 10001 annex \
     && mkdir -p /data && chown -R annex:annex /data /app
 

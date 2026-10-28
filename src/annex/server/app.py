@@ -31,7 +31,15 @@ from .. import __version__
 from ..cluster.service import RaftService
 from ..cluster.wire import decode_message, encode_message
 from ..db import Database
-from ..errors import AnnexError, ConfigError, ConflictError, NotFoundError, QueryError, SchemaError
+from ..errors import (
+    AnnexError,
+    ClusterError,
+    ConfigError,
+    ConflictError,
+    NotFoundError,
+    QueryError,
+    SchemaError,
+)
 from .schemas import (
     CreateCollectionRequest,
     EraseRequest,
@@ -50,6 +58,7 @@ _STATUS = {
     SchemaError: 400,
     QueryError: 400,
     ConflictError: 409,
+    ClusterError: 400,
 }
 
 
