@@ -628,3 +628,33 @@ Findings:
 - **The checks were wrong three times.** A 1% fault could not fire on natural data (bounds sit well below
   the distances); the verifier's absolute 10⁻¹² slack let a dropped result pass at radius 0 (exact
   duplicates) and was lax on tiny-scale data; a negative minimum score was read as a command-line flag.
+
+## R8: security audit of the engine, server and storage (`tests/test_security.py`, `security/`)
+
+Method: attack a real `uvicorn` process and real store files, reproduce every finding, fix it, and keep
+a test that fails on the engine before the fix: 32 such tests this round, plus 26 differential
+and edge-case tests for the new regex matcher. Static analysis (bandit:
+only non-security PRNG use) and a dependency audit (pip-audit: setuptools in the base image, now
+upgraded in the Dockerfile) found nothing else.
+
+| Finding | Severity | Fix |
+|---|---|---|
+| **DNS rebinding**: protected mode (no API key) accepted any `Host`, so any web page could read, write and erase a local server through the visitor's browser (cf. Ollama CVE-2024-28224) | critical | loopback `Host` required; foreign `Origin` refused |
+| Loopback matched as strings; uvicorn rewrites the client from `X-Forwarded-For` for a local peer, so `X-Forwarded-For: testclient` passed; a local reverse proxy relayed everyone | high | peers checked as IP addresses; any proxy header refused |
+| Metadata nested ~100-4,000 deep was stored, then every read returning it failed: **one write disabled a collection** | high | metadata ≤ 32 levels, ≤ 1 MiB, strict JSON (no NaN) |
+| `$regex` used backtracking `re`: `^(a+)+$` over 24-character strings took 2.2 s, doubling per character | high | linear-time matcher (lazy DFA); identical to `re` in every differential check (24,000 in the suite) |
+| **WAL replay deleted acknowledged writes**: a damaged frame mid-log truncated the file there | high | only a torn tail is truncated; mid-log damage refuses to open, file untouched |
+| Segment records, `MANIFEST.json`, `collection.json` had no checksum: damage was served silently | high | whole-file CRC (segment format 2), checksummed control files written atomically |
+| Damaged files raised `struct.error`, `TypeError`, `UnicodeDecodeError`... (794 of 1,500 fuzz trials) | medium | every decode failure is `CorruptionError` |
+| Unbounded request bodies (64 MB accepted) | medium | 32 MiB cap, declared or streamed (413) |
+| Raft envelopes type-unchecked: 500s, a 10^30 term adopted | medium | strict field types; 400 |
+| NaN fusion weights accepted; the 422 handler then failed encoding its own error | low | finite weights; errors never echo input |
+| `/health` listed collection names without auth | low | status and version only |
+
+Store fuzzing (`security/store_fuzz.py`, `store-fuzz-results.json`), 1,500 trials each: damaged data
+served silently 22 → **0**; crashes 794 → **0**; WAL damage destroying later writes 141 → **0**. The one
+remaining loss is by design: a damaged *final* WAL frame is indistinguishable from a write torn by a
+crash and is truncated. The fuzzer itself had a bug (cosine collections store normalised vectors, so
+every intact read counted as "changed") that was found by checking an unmodified copy, and fixed
+before the numbers above were taken. A checksum stored inside the JSON could be disabled by damaging
+its own key; it now sits outside the document.

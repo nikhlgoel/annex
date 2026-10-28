@@ -48,7 +48,44 @@ DELETE /v1/collections/c
 <tr><td>Lost updates and lost deletes</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Inputs silently coerced</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Filter typos fail silently</td><td>medium</td><td>diagnostics</td></tr>
+<tr><td>DNS rebinding reaches a local server</td><td>critical</td><td>fixed</td></tr>
+<tr><td>Recovery deletes valid writes</td><td>high</td><td>fixed</td></tr>
+<tr><td>Deep metadata disables reads</td><td>high</td><td>fixed</td></tr>
+<tr><td>$regex runs for hours</td><td>high</td><td>fixed</td></tr>
 <tr><td>Book: odd pages blank on phones</td><td>medium</td><td>fixed</td></tr>
 </table>
 <p>Each fix has a regression test, and each test was run against the engine before the fix to confirm it fails there: 80 of 85 new tests did; the other 5 pin behaviour that was already right.</p>
+</section>
+
+<section class="page" data-title="A web page that erases your data">
+<h2>A web page that erases your data</h2>
+<p>Without an API key the server answered only clients on the same machine. But a <b>browser</b> is on the same machine, and it obeys web pages:</p>
+<svg viewBox="0 0 400 168" font-family="IBM Plex Sans, sans-serif" font-size="9.5">
+<defs><marker id="m12" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 8 4 0 8z" fill="#0a6a67"/></marker></defs>
+<g fill="#fff" stroke-width="1.2"><rect x="4" y="14" width="118" height="54" rx="6" stroke="#c85f1a"/><rect x="141" y="14" width="118" height="54" rx="6" stroke="#0a6a67"/><rect x="278" y="14" width="118" height="54" rx="6" stroke="#0a6a67"/></g>
+<g fill="#1c2422" text-anchor="middle"><text x="63" y="32" font-weight="600">evil.example</text><text x="63" y="46">its DNS first says</text><text x="63" y="58">1.2.3.4, then 127.0.0.1</text>
+<text x="200" y="32" font-weight="600">your browser</text><text x="200" y="46">same name, so the page</text><text x="200" y="58">may read the answers</text>
+<text x="337" y="32" font-weight="600">ANNEX on :8080</text><text x="337" y="46">peer is 127.0.0.1:</text><text x="337" y="58">"local, so allowed"</text></g>
+<g stroke="#0a6a67" stroke-width="1.2" marker-end="url(#m12)" fill="none"><path d="M122 41H138"/><path d="M259 41H275"/></g>
+<rect x="4" y="84" width="392" height="80" rx="6" fill="#fff" stroke="#d9d2bf"/>
+<g fill="#1c2422"><text x="14" y="102" font-weight="600">What gives it away: the request says Host: evil.example</text>
+<text x="14" y="120">Protected mode now serves a request only if the peer is a loopback address,</text>
+<text x="14" y="134">the Host and any Origin are loopback names, and no proxy header is present.</text>
+<text x="14" y="152" fill="#5d6b67">Bug class of Ollama CVE-2024-28224; reproduced: an erase went through.</text></g>
+</svg>
+<p>The same check closed two cousins: <code>X-Forwarded-For: testclient</code> passed as local, and a reverse proxy on the same host made the whole network local. <b>With a proxy, a container or another host, set a key.</b></p>
+</section>
+
+<section class="page" data-title="Files that lie, writes that vanish">
+<h2>Files that lie, writes that vanish</h2>
+<p>A fuzzer damaged a real store's files 1,500 times and reopened it. The rule: serve exactly what was written, or refuse.</p>
+<table>
+<tr><th>Outcome</th><th>Before</th><th>After</th></tr>
+<tr><td>Damaged data served, no error</td><td>22</td><td><b>0</b></td></tr>
+<tr><td>Crash with the wrong error</td><td>794</td><td><b>0</b></td></tr>
+<tr><td>Valid writes deleted by recovery</td><td>141</td><td><b>0</b></td></tr>
+</table>
+<p>The worst: recovery treated <i>any</i> damaged log record as a crash mid-write and cut the log there, <b>deleting every later write</b>. Now only a damaged last record is cut; damage followed by intact records refuses to open and keeps the file.</p>
+<p>Two more found this round: one write of metadata nested 500 deep made a collection unreadable, and a <code>$regex</code> filter could run for hours (it now runs in linear time).</p>
+<p class="kicker">Sources: security/store-fuzz-results.json · tests/test_security.py</p>
 </section>
