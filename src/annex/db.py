@@ -79,6 +79,8 @@ MAX_ID_CHARS = 4096
 MAX_METADATA_DEPTH = 32
 MAX_METADATA_BYTES = 1 << 20
 MAX_TEXT_CHARS = 1 << 20
+#: a query's text is scored token by token (~1.5 s per MB); real queries are far shorter
+MAX_QUERY_TEXT_CHARS = 1 << 16
 
 
 def _depth(value: Any) -> int:
@@ -652,6 +654,10 @@ class Collection:
             raise QueryError(f"weights must be numbers, got {weights!r}") from exc
         if len(w) != 2 or not all(math.isfinite(x) and x >= 0 for x in w):
             raise QueryError(f"weights must be two finite, non-negative numbers, got {weights!r}")
+        if text is not None and (not isinstance(text, str) or len(text) > MAX_QUERY_TEXT_CHARS):
+            raise QueryError(
+                f"query text must be a string of at most {MAX_QUERY_TEXT_CHARS} characters"
+            )
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)

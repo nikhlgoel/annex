@@ -258,3 +258,14 @@ def test_malformed_raft_envelopes_are_refused_without_harm(tmp_path, envelope):
         assert node.current_term == 0
         ok = c.post("/v1/raft/message", json=_vote(term=3), headers=auth)
         assert ok.status_code == 200 and node.current_term == 3
+
+
+def test_query_text_is_capped(protected, tmp_path):
+    coll = Database(tmp_path / "lib").create_collection("c", dim=2)
+    coll.upsert("a", np.array([1.0, 0.0]), {}, text="hello world")
+    assert coll.search(None, text="hello " * 1000, k=1).hits
+    with pytest.raises(QueryError):
+        coll.search(None, text="hello " * 20000, k=1)
+    with TestClient(protected, base_url="http://localhost", client=LOOPBACK) as c:
+        r = c.post("/v1/collections/c/search", json={"text": "x " * 40000, "k": 1})
+        assert r.status_code == 422
