@@ -13,6 +13,8 @@ use std::fs;
 use std::io::Write;
 use std::time::Instant;
 
+/// Above this spread of vector lengths, native score bounds beat bounds derived from distances.
+const IP_NATIVE_CV: f64 = 0.2;
 static BOUND_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -75,6 +77,13 @@ impl Data {
         self.lo = (0..self.d).map(|j| r[2 * j]).collect();
         self.hi = (0..self.d).map(|j| r[2 * j + 1]).collect();
         true
+    }
+    /// Coefficient of variation of the vectors' lengths (needs add_norms).
+    fn norm_cv(&self) -> f64 {
+        let n = self.norms.len().max(1) as f64;
+        let mean = self.norms.iter().map(|v| v.sqrt()).sum::<f64>() / n;
+        let var = self.norms.iter().map(|v| { let t = v.sqrt() - mean; t * t }).sum::<f64>() / n;
+        if mean > 0.0 { var.sqrt() / mean } else { 0.0 }
     }
     /// Inner product: canonical squared norms and their maximum.
     fn add_norms(&mut self) {
@@ -783,14 +792,17 @@ fn main() {
     let mut d = Data::load(dir);
     // PS_NORM_GROUP=off measures the first pass without it (the ablation in RESULTS)
     // inner product bounds (PS_IP_BOUNDS): "native" = score bounds (PROVE 4.9), "l2" = bounds
-    // derived from distances (4.6-4.7). Native bounds need the data range (range.f64).
+    // derived from distances (4.6-4.7), "auto" (default) = native when vector lengths vary enough
+    // (coefficient of variation of |x| >= IP_NATIVE_CV, calibrated in RESULTS R9). Native bounds
+    // need the data range (range.f64); without it, "l2" is used.
+    if a.ip { d.add_norms(); }
     let ip_bounds = if !a.ip { "l2".to_string() } else {
-        let want = std::env::var("PS_IP_BOUNDS").unwrap_or_else(|_| "l2".into());
-        assert!(["native", "l2"].contains(&want.as_str()), "PS_IP_BOUNDS={want}");
-        if want == "native" && d.add_range(dir) { want } else { "l2".into() }
+        let want = std::env::var("PS_IP_BOUNDS").unwrap_or_else(|_| "auto".into());
+        assert!(["auto", "native", "l2"].contains(&want.as_str()), "PS_IP_BOUNDS={want}");
+        let native = want == "native" || (want == "auto" && d.norm_cv() >= IP_NATIVE_CV);
+        if native && d.add_range(dir) { "native".into() } else { "l2".into() }
     };
     let ip_bounds = ip_bounds.as_str();
-    if a.ip { d.add_norms(); }
     if a.ip && ip_bounds != "native" && std::env::var("PS_NORM_GROUP").as_deref() != Ok("off") { d.add_norm_group(); }
     let queries: Vec<f32> = read(&format!("{dir}/queries.f32"));
     let nq = queries.len() / d.d;
