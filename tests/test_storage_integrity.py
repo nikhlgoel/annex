@@ -116,3 +116,42 @@ def test_stores_written_before_checksums_still_open(tmp_path):
     docs = _open(root)
     assert all(docs[f"d{i}"].metadata == {"i": i, "tag": "x"} for i in range(20))
     assert (root / "collection.json").read_bytes().startswith(b"annex-crc32 ")  # sealed on open
+
+
+def test_a_crash_between_the_erase_frame_and_the_journal_still_journals(tmp_path):
+    """The ERASE frame is durable first; a crash before the journal line must not let a backup
+    restored later serve the erased record."""
+    from annex.storage import LSMStore
+    from annex.storage.codec import Frame, FrameType, encode_erase
+
+    store = LSMStore(tmp_path / "s", 4)
+    store.put("victim", np.ones(4, dtype=np.float32), {}, None, seq=1)
+    store.put("kept", np.ones(4, dtype=np.float32), {}, None, seq=2)
+    digest = store.digest("victim")
+    store.wal.append(Frame(FrameType.ERASE, 3, encode_erase([digest])))
+    store.wal.flush()
+    store.wal.close()  # crash: no journal line, no manifest update, no purge
+    reopened = LSMStore(tmp_path / "s", 4)
+    assert reopened.journal().get(digest.hex()) == 3
+    assert reopened.get("victim") is None and reopened.get("kept") is not None
+
+
+def test_a_torn_journal_line_does_not_brick_the_store(tmp_path):
+    from annex.storage import LSMStore
+
+    store = LSMStore(tmp_path / "s", 4)
+    store.put("a", np.ones(4, dtype=np.float32), {}, None, seq=1)
+    store.put("b", np.ones(4, dtype=np.float32), {}, None, seq=2)
+    store.erase(["a"], 3)
+    store.close()
+    journal = tmp_path / "s" / "erasures.log"
+    good = journal.read_bytes()
+    journal.write_bytes(good + good[:20])  # a crash mid-append
+    reopened = LSMStore(tmp_path / "s", 4)
+    assert len(reopened.journal()) == 1
+    reopened.erase(["b"], 4)
+    lines = journal.read_bytes().split(b"\n")
+    assert lines[-1] == b"" and all(len(x.split()) == 2 for x in lines[:-1]) and len(lines) == 3
+    journal.write_bytes(b"not a journal line\n" + journal.read_bytes())
+    with pytest.raises(CorruptionError):
+        LSMStore(tmp_path / "s", 4)
