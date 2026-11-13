@@ -13,8 +13,9 @@ under Node's built-in WASI, one thread).
     python crossarch.py <scratch dir> [--ask LABEL ...]
 
 Asks (default: the 10 nearest): k1000; range_med10 (every vector within the median 10th nearest
-distance of the default answers); ip_k10 and ip_k100 (largest inner products). Results for asks
-other than the default go to crossarch-asks-results.json.
+distance of the default answers); ip_k10 and ip_k100 (largest inner products, bounds chosen
+automatically); ip_native_k10 and ip_native_k100 (the same with native score bounds forced). Results
+for asks other than the default go to crossarch-asks-results.json.
 """
 
 from __future__ import annotations
@@ -123,6 +124,8 @@ ASKS = {
     "range_med10": lambda ddir: {"PS_RADIUS": repr(median_kth(ddir, 10))},
     "ip_k10": lambda ddir: {"PS_METRIC": "ip"},
     "ip_k100": lambda ddir: {"PS_METRIC": "ip", "PS_K": "100"},
+    "ip_native_k10": lambda ddir: {"PS_METRIC": "ip", "PS_IP_BOUNDS": "native"},
+    "ip_native_k100": lambda ddir: {"PS_METRIC": "ip", "PS_IP_BOUNDS": "native", "PS_K": "100"},
 }
 
 
