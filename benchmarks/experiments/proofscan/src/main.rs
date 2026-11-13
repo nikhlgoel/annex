@@ -14,7 +14,7 @@ use std::io::Write;
 use std::time::Instant;
 
 /// Above this spread of vector lengths, native score bounds beat bounds derived from distances.
-const IP_NATIVE_CV: f64 = 0.2;
+const IP_NATIVE_CV: f64 = 0.3;
 static BOUND_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BOUND_VIOLATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -793,7 +793,7 @@ fn main() {
     // PS_NORM_GROUP=off measures the first pass without it (the ablation in RESULTS)
     // inner product bounds (PS_IP_BOUNDS): "native" = score bounds (PROVE 4.9), "l2" = bounds
     // derived from distances (4.6-4.7), "auto" (default) = native when vector lengths vary enough
-    // (coefficient of variation of |x| >= IP_NATIVE_CV, calibrated in RESULTS R9). Native bounds
+    // (coefficient of variation of |x| >= IP_NATIVE_CV, calibrated by ip_sweep.py, RESULTS R9). Native bounds
     // need the data range (range.f64); without it, "l2" is used.
     if a.ip { d.add_norms(); }
     let ip_bounds = if !a.ip { "l2".to_string() } else {

@@ -1,0 +1,238 @@
+{
+ "bge_s0.1_200000": {
+  "cv": 0.1001,
+  "k": {
+   "10": {
+    "ok": true,
+    "median_ms": {
+     "l2": 12.216,
+     "native": 18.687,
+     "plain": 41.499
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 13346.6,
+      "exact": 680.0
+     },
+     "native": {
+      "pass1_survivors": 20019.3,
+      "exact": 675.3
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   },
+   "100": {
+    "ok": true,
+    "median_ms": {
+     "l2": 21.93,
+     "native": 42.654,
+     "plain": 41.949
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 22975.9,
+      "exact": 1081.9
+     },
+     "native": {
+      "pass1_survivors": 54725.2,
+      "exact": 926.3
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   }
+  }
+ },
+ "bge_s0.2_200000": {
+  "cv": 0.2018,
+  "k": {
+   "10": {
+    "ok": true,
+    "median_ms": {
+     "l2": 13.49,
+     "native": 20.133,
+     "plain": 41.331
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 13342.6,
+      "exact": 941.4
+     },
+     "native": {
+      "pass1_survivors": 20593.0,
+      "exact": 834.1
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   },
+   "100": {
+    "ok": true,
+    "median_ms": {
+     "l2": 26.537,
+     "native": 36.392,
+     "plain": 40.611
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 24178.8,
+      "exact": 1988.5
+     },
+     "native": {
+      "pass1_survivors": 40936.6,
+      "exact": 1471.0
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   }
+  }
+ },
+ "bge_s0.3_200000": {
+  "cv": 0.3065,
+  "k": {
+   "10": {
+    "ok": true,
+    "median_ms": {
+     "l2": 16.548,
+     "native": 16.95,
+     "plain": 40.434
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 14181.9,
+      "exact": 1658.4
+     },
+     "native": {
+      "pass1_survivors": 17370.7,
+      "exact": 1443.4
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   },
+   "100": {
+    "ok": true,
+    "median_ms": {
+     "l2": 31.964,
+     "native": 29.534,
+     "plain": 40.788
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 27973.9,
+      "exact": 3699.5
+     },
+     "native": {
+      "pass1_survivors": 32126.7,
+      "exact": 1921.9
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   }
+  }
+ },
+ "bge_scaled_200000": {
+  "cv": 0.5321,
+  "k": {
+   "10": {
+    "ok": true,
+    "median_ms": {
+     "l2": 26.258,
+     "native": 16.481,
+     "plain": 40.65
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 22089.1,
+      "exact": 3795.3
+     },
+     "native": {
+      "pass1_survivors": 15620.2,
+      "exact": 1467.5
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   },
+   "100": {
+    "ok": true,
+    "median_ms": {
+     "l2": 43.687,
+     "native": 31.635,
+     "plain": 40.581
+    },
+    "work": {
+     "l2": {
+      "pass1_survivors": 37007.0,
+      "exact": 7691.4
+     },
+     "native": {
+      "pass1_survivors": 31918.8,
+      "exact": 2319.8
+     },
+     "plain": {
+      "pass1_survivors": 0.0,
+      "exact": 200000.0
+     }
+    },
+    "verifier": {
+     "checked": 20,
+     "violations": 0,
+     "publisher_gt_mismatches": null
+    }
+   }
+  }
+ }
+}
