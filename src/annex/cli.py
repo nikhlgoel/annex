@@ -15,7 +15,9 @@ Examples
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -212,6 +214,63 @@ def serve(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
     uvicorn.run(app_, host=host, port=port)
+
+
+@app.command("mcp")
+def mcp_cmd(
+    path: Path = typer.Option(None, "--path", help="database directory"),
+    principals: Path = typer.Option(None, "--principals", help="principals JSON file"),
+    key_env: str = typer.Option(
+        "ANNEX_MCP_KEY", "--key-env", help="environment variable holding the principal's API key"
+    ),
+    read_only: bool = typer.Option(False, "--read-only", help="refuse write, delete and promote"),
+    embedder: str = typer.Option(None, "--embedder", help="server-side text embedder: hash"),
+    print_descriptors: bool = typer.Option(
+        False, "--print-descriptors", help="print the tool descriptors and their digest, then exit"
+    ),
+) -> None:
+    """Serve ANNEX as MCP tools over stdio for one authenticated principal."""
+    from .mcp import (
+        DESCRIPTOR_DIGEST,
+        DESCRIPTOR_VERSION,
+        TOOLS,
+        DimEmbedder,
+        McpServer,
+        hash_embedder,
+    )
+
+    if print_descriptors:
+        doc = {"version": DESCRIPTOR_VERSION, "digest": DESCRIPTOR_DIGEST, "tools": TOOLS}
+        typer.echo(json.dumps(doc, indent=2, sort_keys=True))
+        return
+    if path is None or principals is None:
+        typer.echo("error: --path and --principals are required", err=True)
+        raise typer.Exit(2)
+    if embedder not in (None, "hash"):
+        typer.echo("error: --embedder must be 'hash'", err=True)
+        raise typer.Exit(2)
+    try:
+        # the key comes from the environment, never argv, where other users' `ps` would show it
+        principal = Authority.load(principals).authenticate(os.environ.get(key_env))
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if principal is None:
+        typer.echo(f"error: authentication failed (key from ${key_env})", err=True)
+        raise typer.Exit(2)
+    if not path.is_dir():  # Database() would create it, and an agent's memory is not a typo
+        typer.echo(f"error: no database at {path}", err=True)
+        raise typer.Exit(2)
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    server = McpServer(
+        Database(path),
+        principal,
+        read_only=read_only,
+        embedder=DimEmbedder(hash_embedder) if embedder == "hash" else None,
+    )
+    out = sys.stdout.buffer
+    sys.stdout = sys.stderr  # a stray print must not corrupt the protocol stream
+    server.serve(sys.stdin.buffer, out)
 
 
 FILE_OPT = typer.Option(..., "--file", help="principals JSON file")
