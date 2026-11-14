@@ -1,0 +1,66 @@
+# PROVE-M: what agent memory should take from human memory, and what it must not
+
+- **Status**: proposed (round 14). Nothing here is implemented yet; each rule names its test.
+- **Evidence**: [`docs/research/human-memory.md`](../research/human-memory.md), 47 sources opened, with
+  the claims that failed verification or replication listed at its end.
+
+## The one principle
+
+Human memory is good at deciding **what comes to mind**: recent, frequent, important and
+context-matching things surface first, and related episodes arrive together. It is bad at keeping
+**what actually happened**: it forgets, it rewrites, and it loses track of where a memory came from
+(source monitoring errors, the misinformation effect).
+
+A machine does not have to accept that trade. So:
+
+> **Memory mechanisms may change ranking and derived views. They never change the record.**
+> The episodic record stays exact, attributed and erasable (R1-R21). Everything human-like is a
+> layer computed from it: recomputable, attributable, switchable off, and named in every answer.
+
+Systems that summarise on write, merge duplicates or decay records away copy the weakness along
+with the strength. This is the line PROVE-M draws.
+
+## Rules
+
+| Rule | Statement | From | Test that decides it |
+|---|---|---|---|
+| R22 | **Source class.** Every record is `observed`, `told`, `inferred` or `summarised`. The class is set at write by the writer's authority, travels with every hit, can be filtered on, and is never upgraded. Derived classes carry the ids they were derived from | Source monitoring, misinformation effect (strong) | Seeded misinformation suite: rate at which an injected or inferred claim is returned as `told` or `observed` must be 0 |
+| R23 | **Supersede, never overwrite.** A correction is a new version with its own valid time; the old one stays, marked superseded. "What did we hold on date X" is an exact query. Reads have no effect on content. Erasure (R18-R19) still removes every version | Knowledge-update results in LongMemEval and Zep; reconsolidation as "rewrite on read" is contested in humans and is rejected | Knowledge-update set: current answer at top 1; as-of answers exact against a replayed log |
+| R24 | **Time is a query dimension.** Event time is indexed; queries may carry a time range; relative phrases are resolved by the client, not guessed by the engine | LongMemEval: time-aware retrieval improved recall by 6.8-11.3% | Temporal-reasoning set, with and without the range |
+| R25 | **Activation is a prior, never a deletion.** `B = ln(sum over uses of age^-d)` from a use log, where a use is a retrieval the client confirmed it used, counted once per session. `B` enters ranking with an explicit, bounded weight; the answer reports similarity and prior separately; weight 0 gives today's exact ranking. Activation is computed only from the caller's visible scopes | Anderson & Schooler 1991 (need probability follows recency and frequency as power laws); Ebbinghaus replication | Held-out future queries: ranking gain over similarity alone, against a popularity-bias baseline; a cross-tenant test that one tenant's use never moves another's ranking |
+| R26 | **Neighbours arrive together.** A hit can be expanded to the records next to it in its session, forward first, returned as one group; the number of groups is capped. Scope remains a hard filter | Contiguity effect in free recall (strong); chunk-limited capacity | Questions whose answer sits beside the matching turn; tokens per answered question |
+| R27 | **Consolidation is derived and revocable.** An offline job may write `summarised` records with back-pointers, replaying episodes in a deterministic order of utility. Erasing or superseding a source invalidates everything derived from it. Exact search always resolves to verbatim records | Complementary learning systems and replay (strong for the two-speed design, moderate for what replay does) | Multi-session synthesis set with and without the job; erasure suite extended to derived records: 0 survivors |
+
+## Why R25 needs the scope clause
+
+Round 10 found that collection-wide lexical statistics let one tenant read another's document
+frequencies out of its own scores. A use log is the same kind of object. If activation were
+computed over all tenants, a tenant could learn what others retrieve by watching its own ranking
+move. The rule from R20 applies unchanged: statistics a caller can observe are computed only over
+what it may read.
+
+## Deliberately not copied
+
+- Deleting by decay. Forgetting is a ranking and tiering policy; removal is only erasure, on request.
+- Rewriting a record when it is read.
+- Merging near-duplicates. Embeddings of near-identical texts collapse, so the difference is kept in
+  structure (version, time, scope), which is what pattern separation suggests.
+- Fixed capacity constants (seven, four) and brain-capacity figures (no primary source for 2.5 PB).
+- Context matching as a guarantee: the best-known result failed its only replication; context is a
+  ranking signal at most.
+- Importance rated by a model as anything more than a ranking input: it is noisy and can be gamed.
+
+## Measuring
+
+LongMemEval (extraction, multi-session reasoning, temporal reasoning, knowledge updates, abstention)
+plus seeded suites written here. LoCoMo numbers are not used for comparison: an audit reports 6.4% of
+its answer key wrong and a judge that accepts most deliberately wrong answers; both that audit and
+the vendor rebuttals are interested parties.
+
+## Order of work
+
+1. R22 and R24: small, and they build on scopes, provenance and the range index that exist.
+2. R23: versions and snapshots exist in the engine; valid time and supersede links are the addition.
+3. R25, with its cross-tenant test first.
+4. R26.
+5. R27 last: largest gain, largest risk.
