@@ -13,7 +13,8 @@ only the affected postings lists.
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 
 from .tokenizer import Tokenizer
 
@@ -35,6 +36,12 @@ class BM25Index:
         self._doc_len: dict[int, int] = {}
         self._doc_terms: dict[int, tuple[str, ...]] = {}
         self._total_len = 0
+        # per-group statistics: a caller confined to some groups is scored as if the index
+        # held only those groups, so collection-wide df/N must not leak into its scores
+        self._doc_group: dict[int, str | None] = {}
+        self._group_docs: dict[str | None, int] = {}
+        self._group_len: dict[str | None, int] = {}
+        self._group_df: dict[str | None, Counter[str]] = {}
 
     # ------------------------------------------------------------------
     @property
@@ -48,11 +55,18 @@ class BM25Index:
     def __contains__(self, key: object) -> bool:
         return key in self._doc_len
 
-    def add(self, key: int, text: str) -> None:
-        """Index (or re-index) the document stored under internal ``key``."""
+    def add(self, key: int, text: str, group: str | None = None) -> None:
+        """Index (or re-index) the document stored under internal ``key``.
+
+        ``group`` is the document's confinement group (its scope); it only feeds the per-group
+        statistics used by ``search(groups=...)``.
+        """
         if key in self._doc_len:
             self.remove(key)
         tokens = self.tokenizer.tokenize(text)
+        self._doc_group[key] = group
+        self._group_docs[group] = self._group_docs.get(group, 0) + 1
+        self._group_len[group] = self._group_len.get(group, 0) + len(tokens)
         if not tokens:
             self._doc_len[key] = 0
             self._doc_terms[key] = ()
@@ -65,12 +79,26 @@ class BM25Index:
         self._doc_len[key] = len(tokens)
         self._doc_terms[key] = tuple(tf)
         self._total_len += len(tokens)
+        self._group_df.setdefault(group, Counter()).update(tf.keys())
 
     def remove(self, key: int) -> None:
         length = self._doc_len.pop(key, None)
         if length is None:
             return
         self._total_len -= length
+        group = self._doc_group.pop(key, None)
+        self._group_len[group] -= length
+        self._group_docs[group] -= 1
+        dfs = self._group_df.get(group)
+        for term in self._doc_terms.get(key, ()):
+            if dfs is not None:
+                dfs[term] -= 1
+                if dfs[term] <= 0:
+                    del dfs[term]
+        if dfs is not None and not dfs:
+            del self._group_df[group]
+        if self._group_docs[group] <= 0:
+            del self._group_docs[group], self._group_len[group]
         for term in self._doc_terms.pop(key, ()):  # noqa: B007
             postings = self._postings.get(term)
             if postings is not None:
@@ -79,11 +107,31 @@ class BM25Index:
                     del self._postings[term]
 
     # ------------------------------------------------------------------
-    def idf(self, term: str) -> float:
-        df = len(self._postings.get(term, ()))
+    def idf(self, term: str, groups: Callable[[str], bool] | None = None) -> float:
+        """IDF of ``term``; with ``groups`` over only the groups that predicate accepts."""
+        if groups is None:
+            df, n = len(self._postings.get(term, ())), self.num_docs
+        else:
+            n, _ = self._scoped_totals(groups)
+            df = self._scoped_df(term, groups)
         if df == 0:
             return 0.0
-        return math.log(1.0 + (self.num_docs - df + 0.5) / (df + 0.5))
+        return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
+
+    def _scoped_totals(self, groups: Callable[[str], bool]) -> tuple[int, int]:
+        n = length = 0
+        for g, count in self._group_docs.items():
+            if g is not None and groups(g):
+                n += count
+                length += self._group_len[g]
+        return n, length
+
+    def _scoped_df(self, term: str, groups: Callable[[str], bool]) -> int:
+        return sum(
+            dfs[term]
+            for g, dfs in self._group_df.items()
+            if g is not None and term in dfs and groups(g)
+        )
 
     def search(
         self,
@@ -91,19 +139,46 @@ class BM25Index:
         k: int = 10,
         *,
         allow=None,
+        groups: Callable[[str], bool] | None = None,
     ) -> list[tuple[int, float]]:
-        """Return the top-``k`` ``(key, score)`` pairs, highest score first."""
+        """Return the top-``k`` ``(key, score)`` pairs, highest score first.
+
+        ``groups=None`` scores with collection-wide statistics.  A predicate over group names
+        scores with the statistics of the accepted groups only (as if the index held nothing
+        else) and never scores a document outside them, ungrouped ones included.
+        """
         terms = self.tokenizer.tokenize(query)
         if not terms or self.num_docs == 0:
             return []
-        avgdl = self.avg_doc_len or 1.0
+        if groups is None:
+            n = self.num_docs
+            avgdl = self.avg_doc_len or 1.0
+        else:
+            n, total = self._scoped_totals(groups)
+            if n == 0:
+                return []
+            avgdl = (total / n) or 1.0
+        accepted: dict[str | None, bool] = {}
         scores: dict[int, float] = defaultdict(float)
         for term in terms:
             postings = self._postings.get(term)
             if not postings:
                 continue
-            idf = self.idf(term)
+            if groups is None:
+                idf = self.idf(term)
+            else:
+                df = self._scoped_df(term, groups)
+                if df == 0:
+                    continue
+                idf = math.log(1.0 + (n - df + 0.5) / (df + 0.5))
             for key, tf in postings.items():
+                if groups is not None:
+                    g = self._doc_group.get(key)
+                    ok = accepted.get(g)
+                    if ok is None:
+                        ok = accepted[g] = g is not None and bool(groups(g))
+                    if not ok:
+                        continue
                 if allow is not None and not allow(key):
                     continue
                 dl = self._doc_len.get(key, 0)

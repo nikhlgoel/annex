@@ -21,6 +21,7 @@ from .config import CollectionConfig, HNSWConfig, PQConfig, StorageConfig
 from .db import Collection, Database, Transaction
 from .errors import (
     AnnexError,
+    AuthorizationError,
     ConfigError,
     ConflictError,
     CorruptionError,
@@ -36,6 +37,7 @@ __version__ = "0.1.0"
 __all__ = [
     "Collection",
     "CollectionConfig",
+    "AuthorizationError",
     "ConfigError",
     "ConflictError",
     "CorruptionError",

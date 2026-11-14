@@ -59,6 +59,23 @@ class FieldStats:
             out.add(m)
         return out
 
+    @classmethod
+    def merged(cls, parts: Iterable[FieldStats]) -> FieldStats:
+        """The statistics of several disjoint groups of documents, as one."""
+        out = cls()
+        for part in parts:
+            for path, kinds in part._kinds.items():  # noqa: SLF001 - same class
+                out._kinds[path].update(kinds)  # noqa: SLF001
+            out._untracked |= part._untracked  # noqa: SLF001
+            for path, vocab in part._strings.items():  # noqa: SLF001
+                if path not in out._untracked:  # noqa: SLF001
+                    out._strings[path].update(vocab)  # noqa: SLF001
+        for path in list(out._strings):  # noqa: SLF001
+            if path in out._untracked or len(out._strings[path]) > MAX_TRACKED_VALUES:  # noqa: SLF001
+                out._untracked.add(path)  # noqa: SLF001
+                del out._strings[path]  # noqa: SLF001
+        return out
+
     def add(self, meta: Metadata) -> None:
         for path, v in _paths(meta):
             self._kinds[path][_kind(v)] += 1

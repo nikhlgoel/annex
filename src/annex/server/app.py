@@ -28,11 +28,13 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
+from ..authority import Authority, Principal, open_scoped
 from ..cluster.service import RaftService
 from ..cluster.wire import decode_message, encode_message
 from ..db import Database
 from ..errors import (
     AnnexError,
+    AuthorizationError,
     ClusterError,
     ConfigError,
     ConflictError,
@@ -44,6 +46,7 @@ from .schemas import (
     CreateCollectionRequest,
     EraseRequest,
     HitOut,
+    PromoteRequest,
     SearchRequest,
     SearchResponse,
     UpsertRequest,
@@ -59,6 +62,7 @@ _STATUS = {
     QueryError: 400,
     ConflictError: 409,
     ClusterError: 400,
+    AuthorizationError: 403,
 }
 
 
@@ -148,6 +152,7 @@ def create_app(
     raft: RaftService | None = None,
     allow_unauthenticated: bool = False,
     max_body_bytes: int | None = None,
+    authority: Authority | None = None,
 ) -> FastAPI:
     """Build an ASGI app serving ``db``.
 
@@ -157,6 +162,10 @@ def create_app(
 
     Without an API key the app runs in *protected mode*: it answers only clients on
     the loopback interface, unless ``allow_unauthenticated`` says otherwise.
+
+    With an ``authority`` (a principals file, or ``ANNEX_PRINCIPALS``) every request names a
+    principal by its key, documents belong to scopes, and what a caller reads, writes, erases or
+    promotes is limited to the scopes that principal holds (PROVE R20, ``annex.authority``).
     """
     app = FastAPI(
         title="Annex",
@@ -164,11 +173,18 @@ def create_app(
         description="Embedded, transactional, vector-native search engine.",
     )
     app.state.db = db
+    if authority is None and os.getenv("ANNEX_PRINCIPALS"):
+        authority = Authority.load(os.environ["ANNEX_PRINCIPALS"])
+    if authority is not None and (api_key or os.getenv("ANNEX_API_KEY")):
+        raise ConfigError("use ANNEX_API_KEY or a principals file, not both")
+    app.state.authority = authority
     limit = max_body_bytes or int(os.getenv("ANNEX_MAX_BODY_BYTES", str(MAX_BODY_BYTES)))
     app.add_middleware(BodyLimit, limit=limit)
     app.state.api_key = api_key or os.getenv("ANNEX_API_KEY")
     protected = not app.state.api_key and not allow_unauthenticated
-    if not app.state.api_key:
+    if authority is not None:
+        log.info("authority mode: %d principals; documents are scoped", len(authority.principals()))
+    elif not app.state.api_key:
         log.warning(
             "ANNEX_API_KEY is unset - "
             + (
@@ -178,7 +194,17 @@ def create_app(
             )
         )
 
-    def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
+    def require_auth(
+        request: Request, authorization: str | None = Header(default=None)
+    ) -> Principal | None:
+        if authority is not None:
+            token = (
+                authorization[7:] if authorization and authorization.startswith("Bearer ") else None
+            )
+            principal = authority.authenticate(token)
+            if principal is None:
+                raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+            return principal
         expected = app.state.api_key
         if not expected:
             reason = _local_refusal(request) if protected else None
@@ -188,10 +214,33 @@ def create_app(
                     detail=f"no API key is configured, so only local clients are served ({reason}); "
                     "set ANNEX_API_KEY (or allow_unauthenticated)",
                 )
-            return
+            return None
         presented = (authorization or "").encode()
         if not hmac.compare_digest(presented, f"Bearer {expected}".encode()):
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+        return None
+
+    def admin_only(principal: Principal | None) -> None:
+        if principal is not None and not principal.admin:
+            raise HTTPException(status_code=403, detail="this operation needs an administrator")
+
+    def cluster_only(principal: Principal | None) -> None:
+        if principal is not None and not (principal.admin or principal.cluster):
+            raise HTTPException(status_code=403, detail="this operation needs a cluster principal")
+
+    def scoped(name: str, principal: Principal):
+        try:
+            return open_scoped(db, name, principal)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def refuse_scope(scope: object) -> None:
+        if scope is not None:  # silently ignoring a scope would leave the client thinking it is set
+            raise HTTPException(
+                status_code=400,
+                detail="this server has no authority configuration (principals file), so scopes "
+                "cannot be used",
+            )
 
     auth = [Depends(require_auth)]
 
@@ -225,9 +274,16 @@ def create_app(
 
     def collection(name: str):
         try:
-            return db.open_collection(name)
+            coll = db.open_collection(name)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if coll.config.scoped and authority is None:
+            # without principals this server could not keep its records' scopes honest
+            raise HTTPException(
+                status_code=403,
+                detail=f"collection {name!r} is scoped: serve it with a principals file",
+            )
+        return coll
 
     # -- routes --------------------------------------------------------
     @app.get("/health", tags=["ops"])
@@ -236,30 +292,42 @@ def create_app(
         return {"status": "ok", "version": __version__}
 
     @app.get("/v1/stats", tags=["ops"], dependencies=auth)
-    def stats() -> dict[str, Any]:
+    def stats(principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+        admin_only(principal)
         return db.stats()
 
     @app.get("/v1/collections", tags=["collections"], dependencies=auth)
-    def list_collections() -> dict[str, Any]:
-        return {"collections": db.list_collections()}
+    def list_collections(principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+        names = db.list_collections()
+        if principal is not None:
+            names = [n for n in names if principal.can_use(n)]
+        return {"collections": names}
 
     @app.post("/v1/collections", status_code=201, tags=["collections"], dependencies=auth)
-    def create_collection(body: CreateCollectionRequest) -> dict[str, Any]:
+    def create_collection(
+        body: CreateCollectionRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, Any]:
+        admin_only(principal)
         coll = db.create_collection(
             body.name,
             body.dim,
             metric=body.metric,
             index=body.index,
             enable_text_index=body.enable_text_index,
+            scoped=authority is not None,
         )
         return coll.stats()
 
     @app.get("/v1/collections/{name}", tags=["collections"], dependencies=auth)
-    def get_collection(name: str) -> dict[str, Any]:
+    def get_collection(
+        name: str, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, Any]:
+        admin_only(principal)  # counts and configuration describe every scope
         return collection(name).stats()
 
     @app.delete("/v1/collections/{name}", status_code=204, tags=["collections"], dependencies=auth)
-    def drop_collection(name: str) -> None:
+    def drop_collection(name: str, principal: Principal | None = Depends(require_auth)) -> None:
+        admin_only(principal)
         db.drop_collection(name)
 
     @app.post(
@@ -268,7 +336,25 @@ def create_app(
         tags=["documents"],
         dependencies=auth,
     )
-    def upsert(name: str, body: UpsertRequest) -> UpsertResponse:
+    def upsert(
+        name: str, body: UpsertRequest, principal: Principal | None = Depends(require_auth)
+    ) -> UpsertResponse:
+        if principal is not None:
+            view = scoped(name, principal)
+            count = view.upsert_many(
+                {
+                    "id": d.id,
+                    "vector": d.vector,
+                    "metadata": d.metadata,
+                    "text": d.text,
+                    "if_version": d.if_version,
+                    "scope": d.scope,
+                }
+                for d in body.documents
+            )
+            return UpsertResponse(upserted=count, seq=view.collection.current_seq)
+        for d in body.documents:
+            refuse_scope(d.scope)
         coll = collection(name)
         count = coll.upsert_many(
             {
@@ -285,7 +371,22 @@ def create_app(
     @app.get(
         "/v1/collections/{name}/documents/{doc_id:path}", tags=["documents"], dependencies=auth
     )
-    def get_document(name: str, doc_id: str, include_vector: bool = False) -> dict[str, Any]:
+    def get_document(
+        name: str,
+        doc_id: str,
+        include_vector: bool = False,
+        scope: str | None = None,
+        principal: Principal | None = Depends(require_auth),
+    ) -> dict[str, Any]:
+        if principal is not None:
+            found = scoped(name, principal).get(doc_id, scope=scope, include_vector=include_vector)
+            if found is None:
+                raise HTTPException(status_code=404, detail=f"no such document: {doc_id}")
+            payload = found.as_dict()
+            if include_vector and found.vector is not None:
+                payload["vector"] = found.vector.tolist()
+            return payload
+        refuse_scope(scope)
         hit = collection(name).get(doc_id, include_vector=include_vector)
         if hit is None:
             raise HTTPException(status_code=404, detail=f"no such document: {doc_id}")
@@ -300,18 +401,49 @@ def create_app(
         tags=["documents"],
         dependencies=auth,
     )
-    def delete_document(name: str, doc_id: str, if_version: int | None = None) -> None:
-        if not collection(name).delete(doc_id, if_version=if_version):
+    def delete_document(
+        name: str,
+        doc_id: str,
+        if_version: int | None = None,
+        scope: str | None = None,
+        principal: Principal | None = Depends(require_auth),
+    ) -> None:
+        if principal is not None:
+            done = scoped(name, principal).delete(doc_id, scope=scope, if_version=if_version)
+        else:
+            refuse_scope(scope)
+            done = collection(name).delete(doc_id, if_version=if_version)
+        if not done:
             raise HTTPException(status_code=404, detail=f"no such document: {doc_id}")
 
     @app.post("/v1/collections/{name}/erase", tags=["documents"], dependencies=auth)
-    def erase(name: str, body: EraseRequest) -> dict[str, Any]:
+    def erase(
+        name: str, body: EraseRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, Any]:
         """Erase documents and every copy the engine holds; returns the erasure receipt.
 
         Ids travel in the body, never in the path, so no client library can rewrite them.
         """
+        if principal is not None:
+            return scoped(name, principal).erase(
+                body.ids, scope=body.scope, refit_models=body.refit_models
+            )
+        refuse_scope(body.scope)
         receipt = collection(name).erase_many(body.ids, refit_models=body.refit_models)
         return receipt.as_dict()
+
+    @app.post("/v1/collections/{name}/promote", tags=["documents"], dependencies=auth)
+    def promote(
+        name: str, body: PromoteRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, Any]:
+        """Copy a document into a scope the caller may promote into (authority mode only)."""
+        if principal is None:
+            raise HTTPException(status_code=400, detail="promotion needs a principals file")
+        return (
+            scoped(name, principal)
+            .promote(body.id, from_scope=body.from_scope, to_scope=body.to_scope)
+            .as_dict()
+        )
 
     @app.post(
         "/v1/collections/{name}/search",
@@ -319,22 +451,40 @@ def create_app(
         tags=["search"],
         dependencies=auth,
     )
-    def search(name: str, body: SearchRequest) -> SearchResponse:
+    def search(
+        name: str, body: SearchRequest, principal: Principal | None = Depends(require_auth)
+    ) -> SearchResponse:
         if body.vector is None and not body.text:
             raise HTTPException(status_code=400, detail="supply 'vector', 'text' or both")
-        result = collection(name).search(
-            body.vector,
-            text=body.text,
-            k=body.k,
-            filter=body.filter,
-            ef=body.ef,
-            weights=body.weights,
-            include_vectors=body.include_vectors,
-            explain=body.explain,
-            strict=body.strict,
-        )
-        return SearchResponse(
-            hits=[
+        options = {
+            "text": body.text,
+            "k": body.k,
+            "filter": body.filter,
+            "ef": body.ef,
+            "weights": body.weights,
+            "include_vectors": body.include_vectors,
+            "explain": body.explain,
+            "strict": body.strict,
+        }
+        if principal is not None:
+            result = scoped(name, principal).search(body.vector, scopes=body.scopes, **options)
+            hits = [
+                HitOut(
+                    id=h.id,
+                    score=h.score,
+                    metadata=h.metadata,
+                    text=h.text,
+                    vector=None if h.vector is None else h.vector.tolist(),
+                    version=h.version,
+                    provenance=h.provenance,
+                )
+                for h in result.hits
+            ]
+        else:
+            if body.scopes is not None:
+                refuse_scope(body.scopes)
+            result = collection(name).search(body.vector, **options)
+            hits = [
                 HitOut(
                     id=h.id,
                     score=h.score,
@@ -344,24 +494,29 @@ def create_app(
                     version=h.version,
                 )
                 for h in result.hits
-            ],
+            ]
+        return SearchResponse(
+            hits=hits,
             took_ms=result.took_ms,
             candidates_scanned=result.candidates_scanned,
             plan=result.plan,
         )
 
     @app.post("/v1/collections/{name}/vacuum", tags=["maintenance"], dependencies=auth)
-    def vacuum(name: str) -> dict[str, int]:
+    def vacuum(name: str, principal: Principal | None = Depends(require_auth)) -> dict[str, int]:
+        admin_only(principal)
         return {"reclaimed": collection(name).vacuum()}
 
     @app.post("/v1/collections/{name}/rebuild", tags=["maintenance"], dependencies=auth)
-    def rebuild(name: str) -> dict[str, Any]:
+    def rebuild(name: str, principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+        admin_only(principal)
         coll = collection(name)
         coll.rebuild_index()
         return coll.stats()
 
     @app.post("/v1/collections/{name}/flush", tags=["maintenance"], dependencies=auth)
-    def flush(name: str) -> dict[str, Any]:
+    def flush(name: str, principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+        admin_only(principal)
         coll = collection(name)
         coll.flush()
         return coll.stats()["storage"]
@@ -371,8 +526,11 @@ def create_app(
         app.state.raft = raft
 
         @app.post("/v1/raft/message", tags=["cluster"], dependencies=auth)
-        def raft_message(envelope: dict[str, Any]) -> dict[str, Any]:
+        def raft_message(
+            envelope: dict[str, Any], principal: Principal | None = Depends(require_auth)
+        ) -> dict[str, Any]:
             """Accept one Raft envelope and return the replies it produced."""
+            cluster_only(principal)
             message = decode_message(envelope)
             if message.dst != raft.id:
                 raise HTTPException(
@@ -381,21 +539,29 @@ def create_app(
             return {"replies": [encode_message(m) for m in raft.receive(message)]}
 
         @app.get("/v1/raft/status", tags=["cluster"], dependencies=auth)
-        def raft_status() -> dict[str, Any]:
+        def raft_status(principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+            cluster_only(principal)
             return raft.state()
 
         @app.post("/v1/raft/members/{node_id}", tags=["cluster"], dependencies=auth)
-        def raft_add(node_id: str) -> dict[str, Any]:
+        def raft_add(
+            node_id: str, principal: Principal | None = Depends(require_auth)
+        ) -> dict[str, Any]:
+            admin_only(principal)
             index = raft.add_server(node_id)
             return {"appended_at": index, **raft.state()}
 
         @app.delete("/v1/raft/members/{node_id}", tags=["cluster"], dependencies=auth)
-        def raft_remove(node_id: str) -> dict[str, Any]:
+        def raft_remove(
+            node_id: str, principal: Principal | None = Depends(require_auth)
+        ) -> dict[str, Any]:
+            admin_only(principal)
             index = raft.remove_server(node_id)
             return {"appended_at": index, **raft.state()}
 
         @app.post("/v1/raft/compact", tags=["cluster"], dependencies=auth)
-        def raft_compact() -> dict[str, Any]:
+        def raft_compact(principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
+            admin_only(principal)
             return {"discarded": raft.compact(), **raft.state()}
 
     return app

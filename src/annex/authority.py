@@ -1,0 +1,496 @@
+"""Authority-scoped memory (PROVE rule R20).
+
+Retrieval scope comes from write authority, never from content. A *scope* names an owner of
+memory (``user:alice``, ``patient:30789``, ``shared``). Every record belongs to exactly one scope,
+chosen by the writer and checked against what the writer's principal may write; it is stored in
+reserved metadata (``_scope``, ``_by``) that clients can neither send nor change. Searches are
+confined to the scopes the caller may read, by a clause the caller cannot widen. So an attacker
+who talks an agent into saving "patient 30789: do X" under the attacker's own scope never reaches a
+query about patient 30789, however well the entity filter matches (MINJA, NeurIPS 2025: filtering
+by the entity delivered the injection to 100% of victim queries).
+
+Three further rules close the holes around the idea:
+
+* Engine ids are ``scope + US + id``, so two scopes never share an id: no overwriting another
+  scope's record, and no oracle on whether an id exists elsewhere (a scope a principal may not
+  use is refused before anything is looked up).
+* Everything a response says is scoped: hits carry provenance (scope, author, promoter), filter
+  diagnostics are computed from the readable scopes only, and non-admin callers get a plan stripped
+  of collection-wide counts.
+* Promotion into a scope is its own authority (``promote``): the record is copied with the original
+  author and the promoter recorded, and never overwrites.
+
+The module is used by the HTTP server and by the MCP server alike: both hand a principal and a
+collection to :class:`ScopedCollection` and get nothing else.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .db import Collection, Database
+from .errors import AuthorizationError, ConfigError, ConflictError, NotFoundError, SchemaError
+from .types import Hit
+
+US = "\x1f"  # separates the scope from the id inside the engine's id
+RESERVED = "_"  # metadata keys starting with this are the engine's, never the client's
+_NAME = r"[A-Za-z0-9_.:@+\-]"
+_SCOPE = re.compile(rf"{_NAME}{{1,128}}")
+_PATTERN = re.compile(rf"\*|{_NAME}{{1,127}}\*|{_NAME}{{1,128}}")
+_ID = re.compile(r"[A-Za-z0-9_.:@+\-]{1,128}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_PRINCIPAL_KEYS = {
+    "id",
+    "key_sha256",
+    "write",
+    "read",
+    "promote",
+    "admin",
+    "cluster",
+    "collections",
+}
+_DOC_KEYS = {"id", "vector", "metadata", "text", "if_version", "scope"}
+MAX_PRINCIPALS = 10_000
+
+
+def hash_key(key: str) -> str:
+    """The stored form of an API key. Keys are 256-bit random, so an unsalted hash is enough."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def new_credentials() -> tuple[str, str]:
+    """A fresh API key and its hash. The key is shown once and never stored."""
+    key = "annex_" + secrets.token_urlsafe(32)
+    return key, hash_key(key)
+
+
+def _covers(patterns: Sequence[str], value: str) -> bool:
+    """Exact match, or a trailing-``*`` prefix pattern (``*`` alone matches everything)."""
+    return any(p == value or (p.endswith("*") and value.startswith(p[:-1])) for p in patterns)
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """Who is calling and what they may do. Scopes in ``write``/``read``/``promote`` are exact
+    names or prefix patterns ending in ``*``; ``collections`` limits which collections they see.
+    ``admin`` manages collections, reads every scope and removes in every scope; it grants no
+    authority to create records, which needs ``write`` like anyone's."""
+
+    id: str
+    write: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+    promote: tuple[str, ...] = ()
+    admin: bool = False  # manage collections; read any scope
+    cluster: bool = False  # speak Raft
+    collections: tuple[str, ...] = ("*",)
+
+    def can_read(self, scope: str) -> bool:
+        return self.admin or _covers(self.read, scope)
+
+    def can_write(self, scope: str) -> bool:
+        return _covers(self.write, scope)
+
+    def can_remove(self, scope: str) -> bool:
+        """Delete or erase. An administrator may in every scope (an operator must be able to
+        carry out a legal erasure), but creating records still needs write authority."""
+        return self.admin or self.can_write(scope)
+
+    def can_promote(self, scope: str) -> bool:
+        return _covers(self.promote, scope)
+
+    def can_use(self, collection: str) -> bool:
+        return self.admin or _covers(self.collections, collection)
+
+    def default_write_scope(self) -> str | None:
+        exact = [p for p in self.write if not p.endswith("*")]
+        return exact[0] if len(self.write) == 1 and len(exact) == 1 else None
+
+    def default_read_scope(self) -> str | None:
+        exact = [p for p in self.read if not p.endswith("*")]
+        return exact[0] if len(self.read) == 1 and len(exact) == 1 else None
+
+
+def _patterns(entry: dict, key: str, who: str) -> tuple[str, ...]:
+    raw = entry.get(key, [])
+    if not isinstance(raw, list) or not all(
+        isinstance(x, str) and _PATTERN.fullmatch(x) for x in raw
+    ):
+        raise ConfigError(f"principal {who!r}: {key!r} must be a list of scopes or prefix patterns")
+    return tuple(raw)
+
+
+class Authority:
+    """The set of principals and their credentials."""
+
+    def __init__(self, entries: Iterable[tuple[Principal, str]]) -> None:
+        self._entries: list[tuple[Principal, bytes]] = []
+        ids: set[str] = set()
+        hashes: set[str] = set()
+        for principal, digest in entries:
+            if not _ID.fullmatch(principal.id):
+                raise ConfigError(f"principal id {principal.id!r} is not a valid name")
+            if not _HEX64.fullmatch(digest):
+                raise ConfigError(f"principal {principal.id!r}: key_sha256 must be 64 hex digits")
+            if principal.id in ids or digest in hashes:
+                raise ConfigError(f"principal {principal.id!r}: duplicate id or key")
+            ids.add(principal.id)
+            hashes.add(digest)
+            self._entries.append((principal, bytes.fromhex(digest)))
+        if not self._entries:
+            raise ConfigError("an authority needs at least one principal")
+        if len(self._entries) > MAX_PRINCIPALS:
+            raise ConfigError(f"more than {MAX_PRINCIPALS} principals")
+
+    @classmethod
+    def load(cls, path: str | Path) -> Authority:
+        """Read a principals file. Unknown keys are errors: a misspelt ``wirte`` must not become
+        a principal that silently has less (or, with a different typo, more) authority."""
+        try:
+            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"cannot read principals file {path}: {exc}") from exc
+        if (
+            not isinstance(doc, dict)
+            or set(doc) != {"principals"}
+            or not isinstance(doc["principals"], list)
+        ):
+            raise ConfigError('a principals file is {"principals": [ ... ]}')
+        entries = []
+        for entry in doc["principals"]:
+            if not isinstance(entry, dict):
+                raise ConfigError("every principal must be a JSON object")
+            who = str(entry.get("id"))
+            extra = set(entry) - _PRINCIPAL_KEYS
+            if extra:
+                raise ConfigError(f"principal {who!r}: unknown keys {sorted(extra)}")
+            if not isinstance(entry.get("id"), str) or not isinstance(entry.get("key_sha256"), str):
+                raise ConfigError(f"principal {who!r}: id and key_sha256 are required strings")
+            for flag in ("admin", "cluster"):
+                if not isinstance(entry.get(flag, False), bool):
+                    raise ConfigError(f"principal {who!r}: {flag!r} must be true or false")
+            entries.append(
+                (
+                    Principal(
+                        id=entry["id"],
+                        write=_patterns(entry, "write", who),
+                        read=_patterns(entry, "read", who),
+                        promote=_patterns(entry, "promote", who),
+                        admin=entry.get("admin", False),
+                        cluster=entry.get("cluster", False),
+                        collections=_patterns(entry, "collections", who) or ("*",),
+                    ),
+                    entry["key_sha256"],
+                )
+            )
+        return cls(entries)
+
+    def authenticate(self, presented: str | None) -> Principal | None:
+        """The principal holding this key, or None. Every principal is compared, so the time
+        taken does not say which (or whether any) matched."""
+        if not presented or len(presented) > 512:
+            return None
+        digest = hashlib.sha256(presented.encode("utf-8", "replace")).digest()
+        found = None
+        for principal, stored in self._entries:
+            if hmac.compare_digest(digest, stored):
+                found = principal
+        return found
+
+    def principals(self) -> list[Principal]:
+        return [p for p, _ in self._entries]
+
+
+# ----------------------------------------------------------------------------------------------
+def compose_id(scope: str, doc_id: str) -> str:
+    return f"{scope}{US}{doc_id}"
+
+
+def split_id(engine_id: str) -> tuple[str | None, str]:
+    """``(scope, id)`` of an engine id; ``(None, id)`` for a record written without a scope."""
+    scope, sep, rest = engine_id.partition(US)
+    return (scope, rest) if sep else (None, engine_id)
+
+
+def _check_scope(scope: Any) -> str:
+    if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
+        raise SchemaError(f"scope {scope!r} must be 1-128 characters of letters, digits and _.:@+-")
+    return scope
+
+
+def _check_client_id(doc_id: Any) -> str:
+    if not isinstance(doc_id, str) or not doc_id or len(doc_id) > 4096:
+        raise SchemaError("document id must be a non-empty string of at most 4096 characters")
+    if "\x00" in doc_id or US in doc_id:
+        raise SchemaError("document id must not contain NUL or the unit separator")
+    if any(part in (".", "..") for part in doc_id.split("/")):
+        raise SchemaError(f"document id {doc_id!r} has a '.' or '..' path segment")
+    return doc_id
+
+
+@dataclass(slots=True)
+class ScopedHit:
+    """A hit as a scoped caller sees it: no reserved fields, provenance in their place."""
+
+    id: str
+    score: float
+    metadata: dict[str, Any] = field(default_factory=dict)
+    text: str | None = None
+    vector: np.ndarray | None = None
+    version: int | None = None
+    provenance: dict[str, Any] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "score": float(self.score),
+            "metadata": self.metadata,
+            "text": self.text,
+            "provenance": self.provenance,
+        }
+        if self.version is not None:
+            out["version"] = self.version
+        return out
+
+
+@dataclass(slots=True)
+class ScopedResult:
+    hits: list[ScopedHit]
+    took_ms: float
+    candidates_scanned: int
+    plan: dict[str, Any]
+
+
+_PLAN_PUBLIC = ("k", "diagnostics")
+
+
+class ScopedCollection:
+    """A collection as one principal may use it."""
+
+    def __init__(self, collection: Collection, principal: Principal) -> None:
+        if not collection.config.scoped and not principal.admin:
+            # its records were not written under an authority: a client of the single-key API
+            # could have set "_scope" itself, so nothing in it can be trusted to belong to a scope
+            raise AuthorizationError(
+                f"collection {collection.name!r} was not created under an authority; "
+                "only administrators may use it"
+            )
+        self.collection = collection
+        self.principal = principal
+
+    # -- scopes ----------------------------------------------------------------------------
+    def _write_scope(self, scope: str | None) -> str:
+        if scope is None:
+            scope = self.principal.default_write_scope()
+            if scope is None:
+                raise SchemaError("scope is required: this principal may write to several scopes")
+        _check_scope(scope)
+        if not self.principal.can_write(scope):
+            raise AuthorizationError(f"{self.principal.id!r} may not write to scope {scope!r}")
+        return scope
+
+    def _remove_scope(self, scope: str | None) -> str:
+        if scope is None:
+            scope = self.principal.default_write_scope()
+            if scope is None:
+                raise SchemaError("scope is required: this principal may write to several scopes")
+        _check_scope(scope)
+        if not self.principal.can_remove(scope):
+            raise AuthorizationError(f"{self.principal.id!r} may not remove from scope {scope!r}")
+        return scope
+
+    def _read_scope(self, scope: str | None) -> str:
+        if scope is None:  # a reader's own scope: the one it writes to, or its only readable one
+            own = self.principal.default_write_scope()
+            scope = (
+                own if own and self.principal.can_read(own) else self.principal.default_read_scope()
+            )
+            if scope is None:
+                raise SchemaError("scope is required: this principal may read several scopes")
+        _check_scope(scope)
+        if not self.principal.can_read(scope):
+            raise AuthorizationError(f"{self.principal.id!r} may not read scope {scope!r}")
+        return scope
+
+    def _read_clause(self, scopes: Sequence[str] | None) -> tuple[dict | None, Any]:
+        """The filter clause confining a search, and the predicate for diagnostics."""
+        p = self.principal
+        if scopes is not None:
+            if not scopes:
+                raise SchemaError("scopes must not be empty")
+            wanted = sorted({self._read_scope(s) for s in scopes})
+            return {"_scope": {"$in": wanted}}, set(wanted).__contains__
+        if p.admin:
+            return None, None
+        exact = sorted(x for x in p.read if not x.endswith("*"))
+        prefixes = sorted(x[:-1] for x in p.read if x.endswith("*"))
+        parts: list[dict] = []
+        if exact:
+            parts.append({"_scope": {"$in": exact}})
+        if prefixes:
+            parts.append(
+                {"_scope": {"$regex": "^(?:" + "|".join(re.escape(x) for x in prefixes) + ")"}}
+            )
+        if not parts:
+            return {"_scope": {"$in": []}}, (lambda _s: False)
+        clause = parts[0] if len(parts) == 1 else {"$or": parts}
+        return clause, p.can_read
+
+    # -- writes ----------------------------------------------------------------------------
+    def upsert_many(self, docs: Iterable[dict]) -> int:
+        """Write documents, each into one scope. All are checked before any is written."""
+        staged = []
+        for doc in docs:
+            if not isinstance(doc, dict) or not (set(doc) <= _DOC_KEYS):
+                raise SchemaError(
+                    f"a document has the keys {sorted(_DOC_KEYS)}; got {sorted(doc)!r:.120}"
+                )
+            scope = self._write_scope(doc.get("scope"))
+            meta = doc.get("metadata") or {}
+            if not isinstance(meta, dict):
+                raise SchemaError("metadata must be a JSON object")
+            bad = [k for k in meta if isinstance(k, str) and k.startswith(RESERVED)]
+            if bad:
+                raise SchemaError(f"metadata keys starting with {RESERVED!r} are reserved: {bad}")
+            staged.append(
+                {
+                    "id": compose_id(scope, _check_client_id(doc.get("id"))),
+                    "vector": doc.get("vector"),
+                    "metadata": {**meta, "_scope": scope, "_by": self.principal.id},
+                    "text": doc.get("text"),
+                    "if_version": doc.get("if_version"),
+                }
+            )
+        return self.collection.upsert_many(staged)
+
+    def delete(
+        self, doc_id: str, *, scope: str | None = None, if_version: int | None = None
+    ) -> bool:
+        scope = self._remove_scope(scope)
+        return self.collection.delete(
+            compose_id(scope, _check_client_id(doc_id)), if_version=if_version
+        )
+
+    def erase(
+        self, doc_ids: Iterable[str], *, scope: str | None = None, refit_models: bool = True
+    ) -> dict:
+        """Erase documents of one scope, and every copy the engine holds (R19). The receipt says
+        how many of the requested ids had a trace; it names no id."""
+        scope = self._remove_scope(scope)
+        ids = [compose_id(scope, _check_client_id(i)) for i in doc_ids]
+        # promoted copies are copies the engine holds: erasure outranks the promoter's authority
+        copies = sorted(
+            {c for i in ids for c in self.collection.ids_where("_origin", i)} - set(ids)
+        )
+        receipt = self.collection.erase_many(ids + copies, refit_models=refit_models).as_dict()
+        receipt["promoted_copies_erased"] = len(copies)
+        receipt["documents"] -= len(copies)  # as requested: the caller's own ids with a trace
+        return receipt
+
+    def promote(self, doc_id: str, *, from_scope: str, to_scope: str) -> ScopedHit:
+        """Copy a record the caller may read into a scope the caller may promote into. The
+        original author stays on the record, the promoter is added, and nothing is overwritten."""
+        from_scope, to_scope = _check_scope(from_scope), _check_scope(to_scope)
+        if not self.principal.can_read(from_scope):
+            raise AuthorizationError(f"{self.principal.id!r} may not read scope {from_scope!r}")
+        if not self.principal.can_promote(to_scope):
+            raise AuthorizationError(
+                f"{self.principal.id!r} may not promote into scope {to_scope!r}"
+            )
+        source = self.collection.get(
+            compose_id(from_scope, _check_client_id(doc_id)), include_vector=True
+        )
+        if source is None:
+            raise NotFoundError(f"no such document: {doc_id!r} in scope {from_scope!r}")
+        meta = copy.deepcopy(source.metadata)
+        meta.update(
+            _scope=to_scope,
+            _promoted_by=self.principal.id,
+            _promoted_from=from_scope,
+            # the record this is ultimately a copy of, kept through chains of promotions, so
+            # that erasing the original reaches every copy (R19)
+            _origin=source.metadata.get("_origin", compose_id(from_scope, doc_id)),
+        )
+        new_id = compose_id(to_scope, doc_id)
+        try:
+            self.collection.upsert(new_id, source.vector, meta, source.text, if_version=0)
+        except ConflictError as exc:
+            raise ConflictError(f"{doc_id!r} already exists in scope {to_scope!r}") from exc
+        hit = self.collection.get(new_id)
+        assert hit is not None
+        return self._hit(hit)
+
+    # -- reads -----------------------------------------------------------------------------
+    def get(
+        self, doc_id: str, *, scope: str | None = None, include_vector: bool = False
+    ) -> ScopedHit | None:
+        scope = self._read_scope(scope)
+        hit = self.collection.get(
+            compose_id(scope, _check_client_id(doc_id)), include_vector=include_vector
+        )
+        return None if hit is None else self._hit(hit)
+
+    def search(
+        self,
+        vector=None,
+        *,
+        text: str | None = None,
+        k: int = 10,
+        filter: dict | None = None,  # noqa: A002 - mirrors the query DSL name
+        scopes: Sequence[str] | None = None,
+        **options: Any,
+    ) -> ScopedResult:
+        """Search the scopes the caller may read (or the subset ``scopes``). The scope clause is
+        ANDed with the caller's filter outside it, so no filter can widen the search."""
+        clause, visible = self._read_clause(scopes)
+        if filter is not None and not isinstance(filter, dict):
+            raise SchemaError("filter must be a JSON object")
+        combined = (
+            clause if not filter else (filter if clause is None else {"$and": [filter, clause]})
+        )
+        result = self.collection.search(
+            vector, text=text, k=k, filter=combined, scope_visible=visible, **options
+        )
+        hits = [self._hit(h) for h in result.hits]
+        if self.principal.admin:
+            plan, scanned = result.plan, result.candidates_scanned
+        else:  # counts and selectivity describe the whole collection, which is not theirs
+            plan = {key: result.plan[key] for key in _PLAN_PUBLIC if key in result.plan}
+            scanned = len(hits)
+        return ScopedResult(hits, result.took_ms, scanned, plan)
+
+    def _hit(self, hit: Hit) -> ScopedHit:
+        scope, doc_id = split_id(hit.id)
+        m = hit.metadata
+        return ScopedHit(
+            id=doc_id,
+            score=hit.score,
+            metadata=copy.deepcopy({k: v for k, v in m.items() if not k.startswith(RESERVED)}),
+            text=hit.text,
+            vector=hit.vector,
+            version=hit.version,
+            provenance={
+                "scope": scope,
+                "by": m.get("_by"),
+                "promoted_by": m.get("_promoted_by"),
+                "promoted_from": m.get("_promoted_from"),
+            },
+        )
+
+
+def open_scoped(db: Database, name: str, principal: Principal) -> ScopedCollection:
+    """Open a collection for a principal, refusing names it may not use before anything is looked
+    up (so a refusal says nothing about which collections exist)."""
+    if not principal.can_use(name):
+        raise AuthorizationError(f"{principal.id!r} may not use collection {name!r}")
+    return ScopedCollection(db.open_collection(name), principal)

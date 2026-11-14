@@ -29,7 +29,7 @@ import math
 import random
 import shutil
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +96,12 @@ def _depth(value: Any) -> int:
                 return level
             stack.extend((child, level + 1) for child in node)
     return deepest
+
+
+def _scope_group(metadata: Metadata) -> str | None:
+    """The confinement group of a document for lexical statistics: its string ``_scope``."""
+    scope = metadata.get("_scope")
+    return scope if isinstance(scope, str) else None
 
 
 def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) -> None:
@@ -237,6 +243,9 @@ class Collection:
         self._versions: dict[int, Version] = {}
         self._payload = PayloadIndex()
         self._fields = FieldStats()  # value kinds per metadata field, for filter diagnostics
+        #: the same, per ``_scope`` value, so a caller confined to some scopes is diagnosed from
+        #: those scopes alone (a suggestion or a quoted value must not come from another tenant)
+        self._fields_by_scope: dict[str, FieldStats] = {}
         self._sample: list[int] = []  # reservoir of keys for selectivity estimation
         self._sample_seen = 0
         self._sample_rng = random.Random(0)
@@ -294,10 +303,10 @@ class Collection:
             vec = self._prepare(rec.vector)
             self._index.add(key, vec)
             if self._bm25 is not None and rec.text:
-                self._bm25.add(key, rec.text)
+                self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
             self._payload.add(key, rec.metadata)
-            self._fields.add(rec.metadata)
+            self._stats_add(rec.metadata)
             self._note_sample(key)
             self._current[rec.id] = key
 
@@ -365,10 +374,10 @@ class Collection:
         self._maybe_train(vec)
         self._index.add(key, vec)
         if self._bm25 is not None and text:
-            self._bm25.add(key, text)
+            self._bm25.add(key, text, group=_scope_group(metadata))
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
         self._payload.add(key, metadata)
-        self._fields.add(metadata)
+        self._stats_add(metadata)
         self._note_sample(key)
         self._current[doc_id] = key
         return seq
@@ -626,6 +635,7 @@ class Collection:
         include_vectors: bool = False,
         explain: bool = True,
         strict: bool = False,
+        scope_visible: Callable[[str], bool] | None = None,
     ) -> SearchResult:
         """Dense, lexical or hybrid retrieval with metadata filtering.
 
@@ -645,6 +655,11 @@ class Collection:
         strict:
             Raise :class:`QueryError` when the filter cannot mean what it says (unknown field,
             type mismatch, case-only mismatch) instead of answering with diagnostics attached.
+        scope_visible:
+            Predicate over scope names for a confined caller (``None``: no restriction).  Filter
+            diagnostics only describe those scopes, and lexical statistics (collection size,
+            average length, document frequency) come only from them, so a score never depends
+            on documents of scopes the caller cannot read.
         """
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
@@ -661,7 +676,7 @@ class Collection:
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)
-            diagnostics = self._fields.diagnose(filter) if filter else []
+            diagnostics = self._diagnose(filter, scope_visible) if filter else []
             if strict and diagnostics:
                 raise QueryError("; ".join(diagnostics))
             allow = self._visibility(snap, filt)
@@ -708,7 +723,7 @@ class Collection:
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
-                lexical = self._bm25.search(text, plan.fetch_k, allow=allow)
+                lexical = self._bm25.search(text, plan.fetch_k, allow=allow, groups=scope_visible)
 
             ranked = self._merge(plan, dense, lexical, k, rrf_k, weights)
             hits = [self._to_hit(key, score, include_vectors) for key, score in ranked]
@@ -726,6 +741,44 @@ class Collection:
             candidates_scanned=scanned,
             plan=info,
         )
+
+    def ids_where(self, field: str, value: Any) -> list[DocId]:
+        """Ids of current documents whose metadata ``field`` equals ``value``."""
+        with self._lock:
+            filt = compile_filter({field: value})
+            cands = self._candidates(filt)
+            keys = self._current.values() if cands is None else cands
+            current = set(self._current.values())
+            return sorted(
+                self._versions[k].doc_id
+                for k in keys
+                if k in current and filt(self._versions[k].metadata)
+            )
+
+    def _stats_add(self, meta: Metadata) -> None:
+        self._fields.add(meta)
+        scope = meta.get("_scope")
+        if isinstance(scope, str):
+            self._fields_by_scope.setdefault(scope, FieldStats()).add(meta)
+
+    def _stats_remove(self, meta: Metadata) -> None:
+        self._fields.remove(meta)
+        scope = meta.get("_scope")
+        if isinstance(scope, str) and scope in self._fields_by_scope:
+            stats = self._fields_by_scope[scope]
+            stats.remove(meta)
+            if not stats.fields:
+                del self._fields_by_scope[scope]
+
+    def _diagnose(self, spec: dict, visible: Callable[[str], bool] | None) -> list[str]:
+        """Filter diagnostics over all documents, or only over the ``_scope`` values ``visible``
+        accepts (the answer must not reveal what other scopes hold)."""
+        if visible is None:
+            return self._fields.diagnose(spec)
+        merged = FieldStats.merged(
+            s for scope, s in self._fields_by_scope.items() if visible(scope)
+        )
+        return merged.diagnose(spec)
 
     def _merge(
         self,
@@ -770,7 +823,7 @@ class Collection:
                 if self._bm25 is not None:
                     self._bm25.remove(key)
                 self._payload.remove(key, self._versions[key].metadata)
-                self._fields.remove(self._versions[key].metadata)
+                self._stats_remove(self._versions[key].metadata)
                 self._retired.setdefault(self._versions[key].doc_id, []).append(key)
                 del self._versions[key]
             return len(dead)
@@ -821,7 +874,7 @@ class Collection:
                 ver = self._versions.pop(key, None)
                 if ver is not None:
                     self._payload.remove(key, ver.metadata)
-                    self._fields.remove(ver.metadata)
+                    self._stats_remove(ver.metadata)
             for d in ids:
                 self._current.pop(d, None)
                 self._deleted_at[d] = seq
@@ -904,14 +957,17 @@ class Collection:
                     new_key, ver.doc_id, ver.born, INF, ver.metadata, ver.text
                 )
                 if bm25 is not None and ver.text:
-                    bm25.add(new_key, ver.text)
+                    bm25.add(new_key, ver.text, group=_scope_group(ver.metadata))
             self._index = new_index
             self._payload.clear()  # keys were renumbered; rebuilt lazily on next use
             self._retired = {}  # the new graph holds only current versions
             self._sample, self._sample_seen = [], 0
             self._versions = versions
             self._bm25 = bm25
-            self._fields = FieldStats.build(v.metadata for v in versions.values())
+            self._fields = FieldStats()
+            self._fields_by_scope = {}
+            for v in versions.values():
+                self._stats_add(v.metadata)
             self._current = {v.doc_id: k for k, v in versions.items()}
             self._next_key = len(versions)
             for key in versions:

@@ -11,6 +11,10 @@ class AnnexError(Exception):
     """Base class for every Annex failure."""
 
 
+class AuthorizationError(AnnexError):
+    """The caller's principal has no authority for the scope, collection or operation."""
+
+
 class ConfigError(AnnexError):
     """Invalid engine / collection configuration."""
 
