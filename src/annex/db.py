@@ -23,6 +23,7 @@ rebuilds the in-memory indexes deterministically.
 from __future__ import annotations
 
 import contextlib
+import copy
 import itertools
 import json
 import math
@@ -105,7 +106,7 @@ def _scope_group(metadata: Metadata) -> str | None:
     return scope if isinstance(scope, str) else None
 
 
-def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) -> None:
+def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) -> Metadata:
     """Reject records clients could not address or read back, before any write.
 
     Ids must survive URLs; metadata must be strict JSON (no NaN or Infinity, which strict
@@ -135,6 +136,9 @@ def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) ->
         raise SchemaError(
             f"text of {doc_id!r} must be a string of at most {MAX_TEXT_CHARS} characters"
         )
+    # the engine keeps its own copy, equal to what recovery would read back: a caller that
+    # mutates its dict after the write must not change stored state or stale the payload index
+    return json.loads(encoded)
 
 
 class Transaction:
@@ -229,6 +233,32 @@ def record_owner(meta: Metadata) -> str | None:
     return None
 
 
+class _LiveView:
+    """Which keys a snapshot sees, for one state of the visibility arrays (read-only).
+
+    ``gen`` and ``snap`` say what it was computed from, so it can be reused for as long as the
+    arrays have not changed.  ``bits`` indexes the mask as Python bools (cheaper per call than a
+    NumPy scalar); ``keys`` is the ascending array of visible keys, built on first use.
+    """
+
+    __slots__ = ("gen", "snap", "mask", "bits", "_keys")
+
+    def __init__(self, gen: int, snap: Seq, mask: np.ndarray) -> None:
+        mask.flags.writeable = False
+        self.gen, self.snap, self.mask = gen, snap, mask
+        self.bits = memoryview(mask)
+        self._keys: np.ndarray | None = None
+
+    @property
+    def keys(self) -> np.ndarray:
+        keys = self._keys
+        if keys is None:
+            keys = np.flatnonzero(self.mask)
+            keys.flags.writeable = False
+            self._keys = keys
+        return keys
+
+
 class Collection:
     """A set of vectors sharing one dimensionality, metric and index."""
 
@@ -251,6 +281,7 @@ class Collection:
         self._bm25 = BM25Index(Tokenizer()) if config.enable_text_index else None
 
         self._versions: dict[int, Version] = {}
+        self._vis_init()
         self._payload = PayloadIndex()
         self._fields = FieldStats()  # value kinds per metadata field, for filter diagnostics
         #: the same, per ``_scope`` value, so a caller confined to some scopes is diagnosed from
@@ -318,6 +349,7 @@ class Collection:
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
+            self._vis_set(key, rec.seq, INF)
             self._payload.add(key, rec.metadata)
             self._stats_add(rec.metadata)
             self._owner_add(rec.metadata)
@@ -372,7 +404,7 @@ class Collection:
         if self._broken:
             raise CorruptionError(self._broken)
         if not ready:
-            _check_record(doc_id, metadata, text)
+            metadata = _check_record(doc_id, metadata, text)
             vector = self._prepare(vector)
         vec = vector
         seq = self._store.next_seq()
@@ -382,6 +414,7 @@ class Collection:
         old_key = self._current.get(doc_id)
         if old_key is not None:
             self._versions[old_key].dead = seq
+            self._vis_set(old_key, self._versions[old_key].born, seq)
             self._owner_sub(self._versions[old_key].metadata)
 
         key = self._next_key
@@ -391,6 +424,7 @@ class Collection:
         if self._bm25 is not None and text:
             self._bm25.add(key, text, group=_scope_group(metadata))
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
+        self._vis_set(key, seq, INF)
         self._payload.add(key, metadata)
         self._stats_add(metadata)
         self._owner_add(metadata)
@@ -433,8 +467,8 @@ class Collection:
                     metadata=rec.get("metadata") or {},
                     text=rec.get("text"),
                 )
-            _check_record(rec.id, rec.metadata, rec.text)
-            staged.append((rec.id, self._prepare(rec.vector), rec.metadata, rec.text))
+            owned = _check_record(rec.id, rec.metadata, rec.text)
+            staged.append((rec.id, self._prepare(rec.vector), owned, rec.text))
         with self._lock:
             for doc_id, expected in conditions:
                 self._check_version(doc_id, expected)
@@ -476,6 +510,7 @@ class Collection:
             seq = self._store.next_seq()
             self._store.delete(doc_id, seq=seq)
             self._versions[key].dead = seq
+            self._vis_set(key, self._versions[key].born, seq)
             self._owner_sub(self._versions[key].metadata)
             self._deleted_at[doc_id] = seq
             self._visible_seq = self._store.seq
@@ -490,8 +525,8 @@ class Collection:
         for op, args in txn._ops:  # noqa: SLF001 - validate everything before the first write
             if op == "upsert":
                 doc_id, vector, metadata, text = args
-                _check_record(doc_id, metadata, text)
-                staged.append((op, (doc_id, self._prepare(vector), metadata, text)))
+                owned = _check_record(doc_id, metadata, text)
+                staged.append((op, (doc_id, self._prepare(vector), owned, text)))
             else:
                 staged.append((op, args))
         with self._lock:
@@ -521,6 +556,7 @@ class Collection:
                         seq = self._store.next_seq()
                         self._store.delete(doc_id, seq=seq, txn=True)
                         self._versions[key].dead = seq
+                        self._vis_set(key, self._versions[key].born, seq)
                         self._owner_sub(self._versions[key].metadata)
                         self._deleted_at[doc_id] = seq
                     applied += 1
@@ -539,13 +575,121 @@ class Collection:
             if include_vector:
                 rec = self._store.get(doc_id)
                 vec = None if rec is None else rec.vector
-            return Hit(doc_id, 1.0, ver.metadata, ver.text, vec, ver.born)
+            return Hit(doc_id, 1.0, copy.deepcopy(ver.metadata), ver.text, vec, ver.born)
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
         return Snapshot(self._snapshots, self.current_seq, self)
 
-    def _visibility(self, snap: Seq, filt: Filter):
+    # ------------------------------------------------------------------
+    # visibility arrays
+    # ------------------------------------------------------------------
+    # ``born`` / ``dead`` mirror ``Version.born`` / ``Version.dead`` of ``_versions``, indexed by
+    # key, so "which versions does snapshot s see" is two vectorised comparisons instead of one
+    # Python call per version.  A slot that holds no version (never used, vacuumed, erased) reads
+    # born=INF, dead=0: no snapshot can see it.  Every place that creates a Version, sets its
+    # ``dead`` or removes it calls one of the ``_vis_*`` helpers; ``_check_visibility_arrays``
+    # verifies the two stay in step.
+    #
+    # Readers take no lock, so the arrays are published as one tuple ``(born, dead, n, gen)`` that
+    # is replaced on every change: a reader that grabbed a tuple works on arrays that agree with
+    # each other, and ``gen`` names exactly the state a cached answer was computed from.  A
+    # writer only ever changes entries a reader at an older snapshot cannot see as different
+    # (new keys are born after it, a key dies after it), so in-place writes need no copy.
+    _VIS_MIN_CAPACITY = 1024
+
+    def _vis_init(self, versions: dict[int, Version] | None = None) -> None:
+        versions = versions or {}
+        n = max(versions, default=-1) + 1
+        cap = max(self._VIS_MIN_CAPACITY, n * 2)
+        self._born = np.full(cap, INF, dtype=np.int64)
+        self._dead = np.zeros(cap, dtype=np.int64)
+        for key, ver in versions.items():
+            self._born[key] = ver.born
+            self._dead[key] = ver.dead
+        self._vis_n = n
+        self._vis_gen = getattr(self, "_vis_gen", 0)
+        self._live_cache: _LiveView | None = None
+        self._vis_publish()
+
+    def _vis_publish(self) -> None:
+        self._vis_gen += 1
+        self._vis = (self._born, self._dead, self._vis_n, self._vis_gen)
+
+    def _vis_set(self, key: int, born: Seq, dead: Seq) -> None:
+        if key >= self._born.shape[0]:  # grow by doubling: amortised O(1) per new version
+            cap = max(self._born.shape[0] * 2, key + 1)
+            born_arr = np.full(cap, INF, dtype=np.int64)
+            dead_arr = np.zeros(cap, dtype=np.int64)
+            born_arr[: self._vis_n] = self._born[: self._vis_n]
+            dead_arr[: self._vis_n] = self._dead[: self._vis_n]
+            self._born, self._dead = born_arr, dead_arr
+        self._born[key] = born
+        self._dead[key] = dead
+        if key >= self._vis_n:
+            self._vis_n = key + 1
+        self._vis_publish()
+
+    def _vis_drop(self, key: int) -> None:
+        if 0 <= key < self._vis_n:
+            self._born[key] = INF
+            self._dead[key] = 0
+            self._vis_publish()
+
+    def _check_visibility_arrays(self) -> None:
+        """Debug aid for tests: recompute the arrays from ``_versions`` and compare."""
+        born, dead, n, _gen = self._vis
+        assert n > max(self._versions, default=-1), "n below the highest key"
+        want_born = np.full(n, INF, dtype=np.int64)
+        want_dead = np.zeros(n, dtype=np.int64)
+        for key, ver in self._versions.items():
+            want_born[key] = ver.born
+            want_dead[key] = ver.dead
+        assert np.array_equal(born[:n], want_born), "born array out of step with _versions"
+        assert np.array_equal(dead[:n], want_dead), "dead array out of step with _versions"
+        assert not (born[n:] != INF).any() and not dead[n:].any(), "slot past n is not empty"
+        keys = list(self._versions)
+        assert keys == sorted(keys), "_versions is no longer in ascending key order"
+
+    def _live_view(self, snap: Seq) -> _LiveView:
+        """Visibility at ``snap``, cached until the next write (any write changes the arrays)."""
+        born, dead, n, gen = self._vis
+        view = self._live_cache
+        if view is not None and view.gen == gen and view.snap == snap:
+            return view
+        view = _LiveView(gen, snap, (born[:n] <= snap) & (snap < dead[:n]))
+        self._live_cache = view  # one store: a concurrent reader sees the old or the new view
+        return view
+
+    def _visibility(self, snap: Seq, filt: Filter, exact: set[int] | None = None):
+        """The per-key test the graph walk and the lexical scan call.
+
+        ``exact`` is the payload candidate set when it equals the match set (see ``_narrow``):
+        the predicate is then a set lookup.
+        """
+        if exact is not None:
+            bits = self._live_view(snap).bits
+
+            def allow_exact(key: int) -> bool:
+                if key not in exact:
+                    return False
+                try:
+                    return bits[key]
+                except IndexError:  # born after ``snap``, as above
+                    return False
+
+            return allow_exact
+        if filt.always_true:
+            bits = self._live_view(snap).bits
+
+            def allow_visible(key: int) -> bool:
+                try:
+                    return bits[key]
+                except IndexError:  # a version being written right now: born after ``snap``
+                    return False
+
+            return allow_visible
+
         versions = self._versions
 
         def allow(key: int) -> bool:
@@ -589,7 +733,8 @@ class Collection:
             hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
             return len(cands) * (hits / len(probe)) / total
         if len(self._current) <= self.SAMPLE_SIZE:
-            probe = list(self._current.values())
+            with self._lock:  # a writer resizing the dict mid-iteration would raise
+                probe = list(self._current.values())
         else:
             probe = [k for k in self._sample if k in self._versions and self._versions[k].is_live]
         if not probe:
@@ -603,16 +748,42 @@ class Collection:
         ``None`` means no equality clause was usable, so every version is a
         candidate.  The result is a superset of the matches; ``allow`` still decides.
         """
+        return self._narrow(filt)[0]
+
+    def _narrow(self, filt: Filter) -> tuple[set[int] | None, bool]:
+        """``_candidates`` plus whether the candidate set *is* the match set (``exact``).
+
+        When it is, the predicate has nothing left to decide and ``_live_keys`` skips it.  That
+        holds only if all of these do (anything else keeps the predicate):
+
+        * the predicate is nothing but the AND of equality and numeric range clauses on distinct
+          fields, with plain operands (``Filter.pure_index``; this excludes ``$or``, ``$not``,
+          regexes, ``$contains``, ``$ne``, list/dict operands and NaN, whose identity-based dict
+          lookup disagrees with ``==``);
+        * the payload index answered every one of those clauses: a refused field or an
+          unhashable operand is silently skipped by the loops below, and so is a range that
+          matches more than ``RANGE_NARROW_FRACTION`` of the versions or more than the set we
+          already hold, which all leave a superset.
+
+        Why index and predicate then agree: missing fields are not indexed and ``$eq`` / ranges
+        are false on them; an explicit ``null`` is indexed and equal to ``None``; ``1``, ``1.0``
+        and ``True`` are equal with equal hashes, so one bucket, as ``==`` says; arrays and
+        objects are unhashable (never indexed) and never equal a scalar; the range list holds
+        only numbers (bool included, NaN cannot be stored: metadata is strict JSON) and is
+        searched with the same ``<`` the predicate uses, so a string or list value fails both.
+        """
         best: set[int] | None = None
+        answered = 0
         for field, values in filt.equalities.items():
             if not self._payload.ensure(field, self._versions):
                 continue
             found = self._payload.lookup(field, values)
             if found is None:
                 continue
+            answered += 1
             best = found if best is None else best & found
             if not best:
-                return best
+                return best, True  # nothing can match, whatever else the predicate says
         limit = len(self._versions) * self.RANGE_NARROW_FRACTION
         for field, bounds in filt.ranges.items():
             self._payload.ensure_range(field, self._versions)
@@ -622,19 +793,68 @@ class Collection:
             if count > limit or (best is not None and len(best) <= count):
                 continue
             found = self._payload.range_keys(field, bounds)
+            answered += 1
             best = found if best is None else best & found
             if not best:
-                break
-        return best
+                return best, True
+        exact = (
+            best is not None
+            and filt.pure_index
+            and answered == len(filt.equalities) + len(filt.ranges)
+        )
+        return best, exact
 
-    def _live_keys(self, snap: Seq, allow, candidates: set[int] | None = None) -> np.ndarray:
-        source = self._versions if candidates is None else sorted(candidates)
-        return np.fromiter((k for k in source if allow(k)), dtype=np.int64)
+    def _live_keys(
+        self,
+        snap: Seq,
+        allow,
+        candidates: set[int] | None = None,
+        *,
+        filt: Filter | None = None,
+        exact: bool = False,
+    ) -> np.ndarray:
+        """Keys visible at ``snap`` that pass the filter, ascending (read-only array).
+
+        ``_versions`` is in ascending key order (keys are handed out increasing, recovery and
+        rebuild renumber in increasing order, removals keep the order), so ascending key order
+        is exactly the order a walk over ``_versions`` produces: top-k ties resolve the same.
+        Without ``filt`` this is the generic walk calling ``allow`` per version.
+        """
+        if filt is None:
+            source = self._versions if candidates is None else sorted(candidates)
+            return np.fromiter((k for k in source if allow(k)), dtype=np.int64)
+        always = filt.always_true
+        if candidates is None and always:
+            return self._live_view(snap).keys
+        born, dead, n, _gen = self._vis
+        if candidates is None:
+            keys = np.flatnonzero((born[:n] <= snap) & (snap < dead[:n]))
+        else:
+            keys = np.fromiter(candidates, dtype=np.int64)
+            keys.sort()
+            keys = keys[keys < n]
+            keys = keys[(born[keys] <= snap) & (snap < dead[keys])]
+        if not always and not exact:
+            predicate, versions = filt.predicate, self._versions
+            passed = []
+            for k in keys.tolist():
+                ver = versions.get(k)
+                if ver is not None and predicate(ver.metadata):
+                    passed.append(k)
+            keys = np.array(passed, dtype=np.int64)
+        keys.flags.writeable = False
+        return keys
 
     def _exact_search(self, query: np.ndarray, k: int, keys: np.ndarray) -> list[tuple[int, float]]:
         if keys.size == 0:
             return []
-        dists = self._index.space.exact_distances(query, keys)
+        space = self._index.space
+        # ``keys`` is ascending and distinct (``_live_keys``), so ending at ``size - 1`` means it
+        # is 0..size-1: every row is live, and a view replaces the fancy-index copy
+        if int(keys[-1]) == keys.size - 1:
+            dists = space.exact_distances_head(query, keys.size)
+        else:
+            dists = space.exact_distances(query, keys)
         order, values = kernel_select(dists, k)
         return [(int(keys[i]), float(v)) for i, v in zip(order, values, strict=True)]
 
@@ -697,9 +917,9 @@ class Collection:
             diagnostics = self._diagnose(filter, scope_visible) if filter else []
             if strict and diagnostics:
                 raise QueryError("; ".join(diagnostics))
-            allow = self._visibility(snap, filt)
             has_vec = vector is not None
-            cands = None if filt.is_trivial else self._candidates(filt)
+            cands, exact = (None, False) if filt.is_trivial else self._narrow(filt)
+            allow = self._visibility(snap, filt, cands if exact else None)
             plan = self.planner.plan(
                 k=k,
                 live=len(self._current),
@@ -722,7 +942,7 @@ class Collection:
                     plan.strategy is Strategy.HYBRID
                     and plan.explain.get("vector_stage") == "exact_scan"
                 ):
-                    keys = self._live_keys(snap, allow, cands)
+                    keys = self._live_keys(snap, allow, cands, filt=filt, exact=exact)
                     scanned = int(keys.size)
                     dense = self._exact_search(q, plan.fetch_k, keys)
                 else:
@@ -734,7 +954,7 @@ class Collection:
                     if mode == "acorn" and len(dense) < plan.fetch_k:
                         # the two-hop walk can strand on a sparse allowed set; a short
                         # answer is not trusted, so fall back to the exact result
-                        keys = self._live_keys(snap, allow, cands)
+                        keys = self._live_keys(snap, allow, cands, filt=filt, exact=exact)
                         scanned = int(keys.size)
                         dense = self._exact_search(q, plan.fetch_k, keys)
                         plan.explain["fallback"] = "acorn returned too few hits; ran exact scan"
@@ -846,7 +1066,7 @@ class Collection:
     def _to_hit(self, key: int, score: float, include_vector: bool) -> Hit:
         ver = self._versions[key]
         vec = np.array(self._index.space.get(key)) if include_vector else None
-        return Hit(ver.doc_id, score, ver.metadata, ver.text, vec, ver.born)
+        return Hit(ver.doc_id, score, copy.deepcopy(ver.metadata), ver.text, vec, ver.born)
 
     # ------------------------------------------------------------------
     # maintenance
@@ -869,6 +1089,7 @@ class Collection:
                 self._stats_remove(self._versions[key].metadata)
                 self._retired.setdefault(self._versions[key].doc_id, []).append(key)
                 del self._versions[key]
+                self._vis_drop(key)
             return len(dead)
 
     # ------------------------------------------------------------------
@@ -919,6 +1140,7 @@ class Collection:
                 if self._bm25 is not None:
                     self._bm25.remove(key)
                 ver = self._versions.pop(key, None)
+                self._vis_drop(key)
                 if ver is not None:
                     self._payload.remove(key, ver.metadata)
                     self._stats_remove(ver.metadata)
@@ -1010,6 +1232,7 @@ class Collection:
             self._retired = {}  # the new graph holds only current versions
             self._sample, self._sample_seen = [], 0
             self._versions = versions
+            self._vis_init(versions)
             self._bm25 = bm25
             self._fields = FieldStats()
             self._fields_by_scope = {}

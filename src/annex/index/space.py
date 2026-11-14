@@ -13,7 +13,9 @@ import numpy as np
 
 from ..config import PQConfig
 from ..errors import IndexError_
+from ..kernel import HAS_NATIVE, NATIVE_GATHER_MAX
 from ..kernel import gather as kernel_gather
+from ..kernel import scan as kernel_scan
 from ..types import Metric
 from ..util.math import distance_matrix, distance_pair
 from .pq import ProductQuantizer
@@ -74,6 +76,10 @@ class VectorSpace(ABC):
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         """Full-precision distances, used by exact scans and the rerank stage."""
 
+    def exact_distances_head(self, query: np.ndarray, count: int) -> np.ndarray:
+        """``exact_distances`` for keys ``0..count-1``."""
+        return self.exact_distances(query, np.arange(count, dtype=np.int64))
+
     @abstractmethod
     def wipe(self, key: int) -> None:
         """Overwrite everything stored for ``key`` (erasure)."""
@@ -123,6 +129,13 @@ class ExactSpace(VectorSpace):
 
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         return self.distances(query, keys)
+
+    def exact_distances_head(self, query: np.ndarray, count: int) -> np.ndarray:
+        """Rows ``0..count-1`` as a view: no copy of the matrix, the same arithmetic on the same
+        values as ``data[arange(count)]`` (the native gather takes small sets, as in ``gather``)."""
+        if HAS_NATIVE and count <= NATIVE_GATHER_MAX:
+            return self.exact_distances(query, np.arange(count, dtype=np.int64))
+        return kernel_scan(self._data[:count], query, self.metric)
 
     def query_context(self, query: np.ndarray):
         return np.ascontiguousarray(query, dtype=np.float32)
