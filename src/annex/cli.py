@@ -15,6 +15,7 @@ Examples
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,13 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
+from .authority import Authority, new_credentials
 from .db import Database
+from .errors import ConfigError
 
 app = typer.Typer(add_completion=False, help="Annex vector search engine")
+principal_app = typer.Typer(add_completion=False, help="Manage principals files (authority mode)")
+app.add_typer(principal_app, name="principal")
 console = Console()
 
 
@@ -189,14 +194,111 @@ def serve(
     allow_unauthenticated: bool = typer.Option(
         False, help="serve non-loopback clients without ANNEX_API_KEY (not recommended)"
     ),
+    principals: Path = typer.Option(
+        None, "--principals", help="principals JSON file: serve in authority (scoped) mode"
+    ),
 ) -> None:
     """Serve the HTTP API. Without ANNEX_API_KEY only loopback clients are answered."""
     import uvicorn
 
     from .server.app import create_app
 
-    app_ = create_app(Database(data), allow_unauthenticated=allow_unauthenticated)
+    try:
+        authority = Authority.load(principals) if principals else None
+        app_ = create_app(
+            Database(data), allow_unauthenticated=allow_unauthenticated, authority=authority
+        )
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
     uvicorn.run(app_, host=host, port=port)
+
+
+FILE_OPT = typer.Option(..., "--file", help="principals JSON file")
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"error: {message}", err=True)
+    return typer.Exit(1)
+
+
+@principal_app.command("new")
+def principal_new(
+    id_: str = typer.Argument(..., metavar="ID", help="principal id"),
+    write: list[str] = typer.Option([], "--write", help="scope (or prefix*) it may write"),
+    read: list[str] = typer.Option([], "--read", help="scope (or prefix*) it may read"),
+    promote: list[str] = typer.Option(
+        [], "--promote", help="scope (or prefix*) it may promote into"
+    ),
+    admin: bool = typer.Option(False, "--admin", help="manage collections; read/remove anywhere"),
+    cluster: bool = typer.Option(False, "--cluster", help="may speak Raft"),
+    collections: list[str] = typer.Option([], "--collections", help="collections it may use"),
+    file: Path = FILE_OPT,
+) -> None:
+    """Add a principal to a principals file and print its API key (shown once, never stored)."""
+    if file.exists():
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise _fail(f"cannot read {file}: {exc}") from exc
+        if not isinstance(doc, dict) or not isinstance(doc.get("principals"), list):
+            raise _fail(f'{file} is not a principals file ({{"principals": [...]}})')
+    else:
+        doc = {"principals": []}
+    if any(isinstance(e, dict) and e.get("id") == id_ for e in doc["principals"]):
+        raise _fail(f"principal {id_!r} already exists in {file}")
+    key, digest = new_credentials()
+    entry: dict[str, Any] = {"id": id_, "key_sha256": digest}
+    for name, value in (
+        ("write", write),
+        ("read", read),
+        ("promote", promote),
+        ("admin", admin),
+        ("cluster", cluster),
+        ("collections", collections),
+    ):
+        if value:
+            entry[name] = list(value) if isinstance(value, list) else value
+    doc["principals"].append(entry)
+    tmp = file.with_name(file.name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, 0o600)
+        Authority.load(tmp)  # validate the whole file before it replaces the real one
+        os.replace(tmp, file)
+    except ConfigError as exc:
+        tmp.unlink(missing_ok=True)
+        raise _fail(str(exc)) from exc
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise _fail(f"cannot write {file}: {exc}") from exc
+    typer.echo(f"principal {id_!r} added to {file}")
+    typer.echo(f"API key (shown once, not stored; only its hash is kept): {key}")
+
+
+@principal_app.command("list")
+def principal_list(file: Path = FILE_OPT) -> None:
+    """List the principals in a file (never keys or hashes)."""
+    try:
+        authority = Authority.load(file)
+    except ConfigError as exc:
+        raise _fail(str(exc)) from exc
+    table = Table(title=str(file))
+    for col in ("id", "write", "read", "promote", "admin", "cluster"):
+        table.add_column(col)
+    for p in authority.principals():
+        table.add_row(
+            p.id,
+            ", ".join(p.write),
+            ", ".join(p.read),
+            ", ".join(p.promote),
+            "yes" if p.admin else "",
+            "yes" if p.cluster else "",
+        )
+    Console(width=200).print(table)
 
 
 def main() -> None:  # pragma: no cover - entry point

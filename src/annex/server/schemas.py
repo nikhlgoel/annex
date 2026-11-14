@@ -38,6 +38,8 @@ class DocumentIn(BaseModel):
     text: str | None = None
     #: compare-and-set: apply only if the document is at this version (0: only if absent)
     if_version: int | None = Field(None, ge=0)
+    #: the scope this document belongs to (authority mode); defaults to the principal's only one
+    scope: str | None = Field(None, max_length=128)
 
 
 class UpsertRequest(BaseModel):
@@ -47,6 +49,13 @@ class UpsertRequest(BaseModel):
 class EraseRequest(BaseModel):
     ids: list[str] = Field(..., min_length=1, max_length=10_000)
     refit_models: bool = True
+    scope: str | None = Field(None, max_length=128)
+
+
+class PromoteRequest(BaseModel):
+    id: str = Field(..., min_length=1)
+    from_scope: str = Field(..., max_length=128)
+    to_scope: str = Field(..., max_length=128)
 
 
 class UpsertResponse(BaseModel):
@@ -59,6 +68,8 @@ class SearchRequest(BaseModel):
     text: str | None = Field(None, max_length=1 << 16)
     k: int = Field(10, ge=1, le=1000)
     filter: dict[str, Any] | None = None
+    #: limit the search to some of the scopes the caller may read (authority mode)
+    scopes: list[str] | None = Field(None, min_length=1, max_length=1000)
     ef: int | None = Field(None, ge=1, le=4096)
     weights: list[FiniteFloat] = Field(
         default_factory=lambda: [1.0, 1.0], min_length=2, max_length=2
@@ -82,6 +93,8 @@ class HitOut(BaseModel):
     text: str | None = None
     vector: list[float] | None = None
     version: int | None = None
+    #: authority mode: who wrote it, where, and who promoted it
+    provenance: dict[str, Any] | None = None
 
 
 class SearchResponse(BaseModel):

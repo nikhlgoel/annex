@@ -116,6 +116,10 @@ class CollectionConfig:
     storage: StorageConfig = field(default_factory=StorageConfig)
     enable_text_index: bool = True
     dtype: str = "float32"
+    #: created under an authority (principals file): every record carries a scope set by the
+    #: server, so scoped callers may trust ``_scope``. Collections without it may hold records
+    #: whose reserved fields a client wrote, and are for administrators only in authority mode.
+    scoped: bool = False
 
     def __post_init__(self) -> None:
         check_name(self.name)
@@ -146,4 +150,5 @@ class CollectionConfig:
             storage=StorageConfig(**d.get("storage", {})),
             enable_text_index=bool(d.get("enable_text_index", True)),
             dtype=d.get("dtype", "float32"),
+            scoped=bool(d.get("scoped", False)),
         )
