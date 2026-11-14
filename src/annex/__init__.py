@@ -27,6 +27,8 @@ from .errors import (
     CorruptionError,
     NotFoundError,
     QueryError,
+    QuotaExceeded,
+    RateLimited,
     SchemaError,
     TransactionError,
 )
@@ -50,6 +52,8 @@ __all__ = [
     "NotFoundError",
     "PQConfig",
     "QueryError",
+    "QuotaExceeded",
+    "RateLimited",
     "Record",
     "SchemaError",
     "SearchResult",

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import logging
+import math
 import os
 import time
 import uuid
@@ -28,7 +29,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
-from ..authority import Authority, Principal, open_scoped
+from ..authority import Authority, Principal, RateLimiter, open_scoped
 from ..cluster.service import RaftService
 from ..cluster.wire import decode_message, encode_message
 from ..db import Database
@@ -40,6 +41,8 @@ from ..errors import (
     ConflictError,
     NotFoundError,
     QueryError,
+    QuotaExceeded,
+    RateLimited,
     SchemaError,
 )
 from .schemas import (
@@ -63,6 +66,8 @@ _STATUS = {
     ConflictError: 409,
     ClusterError: 400,
     AuthorizationError: 403,
+    RateLimited: 429,
+    QuotaExceeded: 429,  # no Retry-After: a full quota does not heal with time
 }
 
 
@@ -153,6 +158,7 @@ def create_app(
     allow_unauthenticated: bool = False,
     max_body_bytes: int | None = None,
     authority: Authority | None = None,
+    limiter: RateLimiter | None = None,
 ) -> FastAPI:
     """Build an ASGI app serving ``db``.
 
@@ -165,7 +171,8 @@ def create_app(
 
     With an ``authority`` (a principals file, or ``ANNEX_PRINCIPALS``) every request names a
     principal by its key, documents belong to scopes, and what a caller reads, writes, erases or
-    promotes is limited to the scopes that principal holds (PROVE R20, ``annex.authority``).
+    promotes is limited to the scopes that principal holds (PROVE R20, ``annex.authority``), and
+    by the principal's optional ``limits`` (request and write rates, record quota, largest k).
     """
     app = FastAPI(
         title="Annex",
@@ -178,6 +185,7 @@ def create_app(
     if authority is not None and (api_key or os.getenv("ANNEX_API_KEY")):
         raise ConfigError("use ANNEX_API_KEY or a principals file, not both")
     app.state.authority = authority
+    limiter = limiter or RateLimiter()
     limit = max_body_bytes or int(os.getenv("ANNEX_MAX_BODY_BYTES", str(MAX_BODY_BYTES)))
     app.add_middleware(BodyLimit, limit=limit)
     app.state.api_key = api_key or os.getenv("ANNEX_API_KEY")
@@ -194,6 +202,16 @@ def create_app(
             )
         )
 
+    def throttle(principal: Principal, kind: str, n: int = 1) -> None:
+        try:
+            limiter.charge(principal, kind, n)
+        except RateLimited as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))},
+            ) from exc
+
     def require_auth(
         request: Request, authorization: str | None = Header(default=None)
     ) -> Principal | None:
@@ -204,6 +222,7 @@ def create_app(
             principal = authority.authenticate(token)
             if principal is None:
                 raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+            throttle(principal, "requests")
             return principal
         expected = app.state.api_key
         if not expected:
@@ -267,9 +286,15 @@ def create_app(
     @app.exception_handler(AnnexError)
     async def engine_error(_request: Request, exc: AnnexError):
         status = next((s for t, s in _STATUS.items() if isinstance(exc, t)), 500)
+        headers = (
+            {"Retry-After": str(max(1, math.ceil(exc.retry_after)))}
+            if isinstance(exc, RateLimited)
+            else None
+        )
         return JSONResponse(
             status_code=status,
             content={"error": type(exc).__name__, "detail": str(exc)},
+            headers=headers,
         )
 
     def collection(name: str):
@@ -341,6 +366,15 @@ def create_app(
     ) -> UpsertResponse:
         if principal is not None:
             view = scoped(name, principal)
+            rate = principal.limits.write_records_per_minute
+            if rate is not None:
+                if len(body.documents) > rate:  # it could never succeed, so waiting is no remedy
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"batch of {len(body.documents)} records exceeds the per-minute "
+                        f"write allowance of {rate}",
+                    )
+                throttle(principal, "writes", len(body.documents))
             count = view.upsert_many(
                 {
                     "id": d.id,
@@ -467,6 +501,11 @@ def create_app(
             "strict": body.strict,
         }
         if principal is not None:
+            max_k = principal.limits.max_k
+            if max_k is not None and body.k > max_k:
+                raise HTTPException(
+                    status_code=400, detail=f"k exceeds this principal's max_k of {max_k}"
+                )
             result = scoped(name, principal).search(body.vector, scopes=body.scopes, **options)
             hits = [
                 HitOut(

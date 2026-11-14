@@ -30,17 +30,28 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+import threading
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .db import Collection, Database
-from .errors import AuthorizationError, ConfigError, ConflictError, NotFoundError, SchemaError
+from .db import Collection, Database, record_owner
+from .errors import (
+    AuthorizationError,
+    ConfigError,
+    ConflictError,
+    NotFoundError,
+    QuotaExceeded,
+    RateLimited,
+    SchemaError,
+)
 from .types import Hit
 
 US = "\x1f"  # separates the scope from the id inside the engine's id
@@ -59,6 +70,7 @@ _PRINCIPAL_KEYS = {
     "admin",
     "cluster",
     "collections",
+    "limits",
 }
 _DOC_KEYS = {"id", "vector", "metadata", "text", "if_version", "scope"}
 MAX_PRINCIPALS = 10_000
@@ -81,6 +93,21 @@ def _covers(patterns: Sequence[str], value: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class Limits:
+    """Optional per-principal budgets; ``None`` is unlimited. A scoped tenant cannot alter another
+    tenant's results, but it can still crowd them (24,000 records written around a victim's queries
+    slowed them 3.4x), and any caller can flood requests, so volume is bounded too."""
+
+    requests_per_minute: int | None = None
+    write_records_per_minute: int | None = None
+    max_records: int | None = None  # live records the principal owns (authored, or promoted)
+    max_k: int | None = None  # largest ``k`` a search may ask for
+
+
+_LIMIT_KEYS = frozenset(f.name for f in fields(Limits))
+
+
+@dataclass(frozen=True, slots=True)
 class Principal:
     """Who is calling and what they may do. Scopes in ``write``/``read``/``promote`` are exact
     names or prefix patterns ending in ``*``; ``collections`` limits which collections they see.
@@ -94,6 +121,7 @@ class Principal:
     admin: bool = False  # manage collections; read any scope
     cluster: bool = False  # speak Raft
     collections: tuple[str, ...] = ("*",)
+    limits: Limits = Limits()
 
     def can_read(self, scope: str) -> bool:
         return self.admin or _covers(self.read, scope)
@@ -128,6 +156,19 @@ def _patterns(entry: dict, key: str, who: str) -> tuple[str, ...]:
     ):
         raise ConfigError(f"principal {who!r}: {key!r} must be a list of scopes or prefix patterns")
     return tuple(raw)
+
+
+def _limits(entry: dict, who: str) -> Limits:
+    raw = entry.get("limits", {})
+    if not isinstance(raw, dict):
+        raise ConfigError(f"principal {who!r}: 'limits' must be a JSON object")
+    extra = set(raw) - _LIMIT_KEYS
+    if extra:
+        raise ConfigError(f"principal {who!r}: unknown limits {sorted(extra)}")
+    for key, value in raw.items():
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ConfigError(f"principal {who!r}: limit {key!r} must be a positive integer")
+    return Limits(**raw)
 
 
 class Authority:
@@ -179,6 +220,12 @@ class Authority:
             for flag in ("admin", "cluster"):
                 if not isinstance(entry.get(flag, False), bool):
                     raise ConfigError(f"principal {who!r}: {flag!r} must be true or false")
+            limits = _limits(entry, who)
+            if entry.get("cluster", False) and limits.requests_per_minute is not None:
+                # replication shares the request path; throttling it would stall the cluster
+                raise ConfigError(
+                    f"principal {who!r}: a cluster principal cannot have requests_per_minute"
+                )
             entries.append(
                 (
                     Principal(
@@ -189,6 +236,7 @@ class Authority:
                         admin=entry.get("admin", False),
                         cluster=entry.get("cluster", False),
                         collections=_patterns(entry, "collections", who) or ("*",),
+                        limits=limits,
                     ),
                     entry["key_sha256"],
                 )
@@ -209,6 +257,51 @@ class Authority:
 
     def principals(self) -> list[Principal]:
         return [p for p, _ in self._entries]
+
+
+# ----------------------------------------------------------------------------------------------
+_RATE_FIELD = {"requests": "requests_per_minute", "writes": "write_records_per_minute"}
+
+
+class RateLimiter:
+    """Token buckets per (principal id, kind), thread-safe. Capacity is the per-minute rate,
+    refilled continuously, starting full. Keys are principal ids from an authenticated principal
+    and one of two kinds, never request data, so memory is bounded by principals x 2."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, str], tuple[float, float]] = {}  # tokens, last refill
+
+    def take(self, principal_id: str, kind: str, rate: int, n: int = 1) -> float:
+        """0.0 if ``n`` tokens were taken, else the seconds until they will be available (nothing
+        is taken). ``inf`` if ``n`` exceeds the rate: the bucket can never hold that many."""
+        if n > rate:
+            return math.inf
+        with self._lock:
+            now = self._clock()
+            tokens, last = self._buckets.get((principal_id, kind), (float(rate), now))
+            tokens = min(float(rate), tokens + max(0.0, now - last) * rate / 60.0)
+            # the tolerance absorbs float rounding, so waiting exactly the returned time suffices
+            if tokens >= n - 1e-9:
+                self._buckets[(principal_id, kind)] = (max(0.0, tokens - n), now)
+                return 0.0
+            self._buckets[(principal_id, kind)] = (tokens, now)
+            return (n - tokens) * 60.0 / rate
+
+    def charge(self, principal: Principal, kind: str, n: int = 1) -> None:
+        """Take ``n`` from the principal's bucket of ``kind`` if it has a limit; raise
+        :class:`RateLimited` (or :class:`QuotaExceeded` when ``n`` can never fit)."""
+        rate = getattr(principal.limits, _RATE_FIELD[kind])
+        if rate is None:
+            return
+        wait = self.take(principal.id, kind, rate, n)
+        if wait == math.inf:
+            raise QuotaExceeded(f"{n} exceeds the allowance of {rate} per minute ({kind})")
+        if wait > 0.0:
+            raise RateLimited(
+                f"{kind} allowance of {rate} per minute used up; retry in {math.ceil(wait)} s", wait
+            )
 
 
 # ----------------------------------------------------------------------------------------------
@@ -371,7 +464,29 @@ class ScopedCollection:
                     "if_version": doc.get("if_version"),
                 }
             )
-        return self.collection.upsert_many(staged)
+        limit = self.principal.limits.max_records
+        if limit is None:
+            return self.collection.upsert_many(staged)
+        # one hold of the collection's re-entrant write lock makes count-then-write a single step,
+        # so concurrent writers of one principal cannot both pass the check
+        with self.collection.write_lock:
+            # a record someone else owns changes hands on overwrite (``_by`` is replaced), so it
+            # counts as new for the writer just as a record that does not exist does
+            new = sum(1 for i in {d["id"] for d in staged} if not self._owns(i))
+            self._check_quota(limit, new)
+            return self.collection.upsert_many(staged)
+
+    def _owns(self, engine_id: str) -> bool:
+        hit = self.collection.get(engine_id)
+        return hit is not None and record_owner(hit.metadata) == self.principal.id
+
+    def _check_quota(self, limit: int, new: int) -> None:
+        have = self.collection.owned_by(self.principal.id)
+        if have + new > limit:
+            raise QuotaExceeded(
+                f"record quota of {limit} reached: {self.principal.id!r} holds {have}, "
+                f"and this write adds {new}"
+            )
 
     def delete(
         self, doc_id: str, *, scope: str | None = None, if_version: int | None = None
@@ -422,8 +537,12 @@ class ScopedCollection:
             _origin=source.metadata.get("_origin", compose_id(from_scope, doc_id)),
         )
         new_id = compose_id(to_scope, doc_id)
+        limit = self.principal.limits.max_records
         try:
-            self.collection.upsert(new_id, source.vector, meta, source.text, if_version=0)
+            with self.collection.write_lock:  # check and write as one step, as in upsert_many
+                if limit is not None:
+                    self._check_quota(limit, 1)  # if_version=0 below: it is always a new record
+                self.collection.upsert(new_id, source.vector, meta, source.text, if_version=0)
         except ConflictError as exc:
             raise ConflictError(f"{doc_id!r} already exists in scope {to_scope!r}") from exc
         hit = self.collection.get(new_id)

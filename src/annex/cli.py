@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +109,7 @@ def query(
     vector: str = typer.Option(None, "--vector", help="JSON array query vector"),
     k: int = typer.Option(10, "-k"),
     filter_: str = typer.Option(None, "--filter", help="JSON metadata filter"),
-    ef: int = typer.Option(None, "--ef"),
+    ef: int | None = typer.Option(None, "--ef"),
     data: str = DATA_OPT,
 ) -> None:
     """Search a collection and print the result table plus the query plan."""
@@ -292,6 +293,14 @@ def principal_new(
     admin: bool = typer.Option(False, "--admin", help="manage collections; read/remove anywhere"),
     cluster: bool = typer.Option(False, "--cluster", help="may speak Raft"),
     collections: list[str] = typer.Option([], "--collections", help="collections it may use"),
+    requests_per_minute: int | None = typer.Option(
+        None, "--requests-per-minute", help="request budget"
+    ),
+    write_records_per_minute: int = typer.Option(
+        None, "--write-records-per-minute", help="records it may write per minute"
+    ),
+    max_records: int | None = typer.Option(None, "--max-records", help="live records it may own"),
+    max_k: int | None = typer.Option(None, "--max-k", help="largest k it may search with"),
     file: Path = FILE_OPT,
 ) -> None:
     """Add a principal to a principals file and print its API key (shown once, never stored)."""
@@ -318,6 +327,18 @@ def principal_new(
     ):
         if value:
             entry[name] = list(value) if isinstance(value, list) else value
+    limits = {
+        name: value
+        for name, value in (
+            ("requests_per_minute", requests_per_minute),
+            ("write_records_per_minute", write_records_per_minute),
+            ("max_records", max_records),
+            ("max_k", max_k),
+        )
+        if value is not None
+    }
+    if limits:
+        entry["limits"] = limits  # a bad value is refused by Authority.load below
     doc["principals"].append(entry)
     tmp = file.with_name(file.name + ".tmp")
     try:
@@ -346,7 +367,7 @@ def principal_list(file: Path = FILE_OPT) -> None:
     except ConfigError as exc:
         raise _fail(str(exc)) from exc
     table = Table(title=str(file))
-    for col in ("id", "write", "read", "promote", "admin", "cluster"):
+    for col in ("id", "write", "read", "promote", "admin", "cluster", "limits"):
         table.add_column(col)
     for p in authority.principals():
         table.add_row(
@@ -356,6 +377,7 @@ def principal_list(file: Path = FILE_OPT) -> None:
             ", ".join(p.promote),
             "yes" if p.admin else "",
             "yes" if p.cluster else "",
+            ", ".join(f"{k}={v}" for k, v in asdict(p.limits).items() if v is not None),
         )
     Console(width=200).print(table)
 
