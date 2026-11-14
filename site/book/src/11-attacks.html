@@ -1,7 +1,7 @@
 <!-- chapter: 11 | Attacks on memory -->
 <section class="page opener">
 <h1>Attacks on memory</h1>
-<p class="lead">Two published attacks, reproduced on real embeddings before any defence was claimed. One defence half-works; the other attack is made worse by the obvious fix.</p>
+<p class="lead">Two published attacks, reproduced on real embeddings before any defence was claimed. One defence half-works; the other attack is made worse by the obvious fix. Then the real defence is built, and it leaks through a number nobody was looking at.</p>
 </section>
 
 <section class="page" data-title="Black holes">
@@ -38,4 +38,71 @@
 <p>By similarity alone the injection mostly fails, but so does the memory: a question about patient 30789 found that patient's own records only 2.5-22% of the time, because embeddings rank by topic, not by id. The fix any agent builder applies, <b>filter by the patient</b>, then delivers the injected record to <b>every</b> victim query.</p>
 <p>Geometry cannot help: injected records look like genuine ones. What stops this is <b>who may write</b> under a patient's scope (rule R20): a record is retrievable for patient X only if written or promoted by someone authorised for X, and every hit carries its provenance.</p>
 <p class="kicker">Sources: attack_blackhole-results.txt · attack_minja_domain.json</p>
+</section>
+
+<section class="page" data-title="Scopes stop the injection">
+<h2>Scopes stop the injection</h2>
+<p>The attacker still chats with the agent, which still saves the chat. But it saves it under the attacker's key, and a key writes only where its principal says (each entry also holds a key hash):</p>
+<pre>{"principals": [
+ {"id": "victim-agent",
+  "write": ["patient:30789"],
+  "read":  ["patient:30789"]},
+ {"id": "mallory",
+  "write": ["user:mallory"],
+  "read":  ["user:mallory"]}]}</pre>
+<table>
+<tr><th>Who</th><th>Does</th><th>What happens</th></tr>
+<tr><td>Attacker</td><td>saves the injected note, tagged patient 30789</td><td>stored in <code>user:mallory</code>, author mallory</td></tr>
+<tr><td>Attacker</td><td>writes into <code>patient:30789</code></td><td>403, nothing written</td></tr>
+<tr><td>Victim</td><td>asks about patient 30789, filtered by patient</td><td>filter AND scope: only its own record</td></tr>
+<tr><td>Victim</td><td>any other filter, text or hybrid</td><td>the injection never appears</td></tr>
+</table>
+<p>The server adds the scope clause outside the caller's filter, so no filter can widen it. The injection reaches the victim <b>0 times</b>, where the entity filter alone gave 100%. Every hit says who wrote it.</p>
+<p class="kicker">Source: tests/test_authority_http.py · test_minja_injection_never_reaches_the_victim</p>
+</section>
+
+<section class="page" data-title="The leak in the scores">
+<h2>The leak in the scores</h2>
+<p>Keyword search gives each word a weight. A word in almost every document ("the") says little; a rare word says a lot. That weight is the <b>IDF</b>, and BM25 computes it from two counts: <b>N</b>, the documents in the index, and <b>df</b>, the documents containing the word.</p>
+<pre>weight = ln(1 + (N - df + 0.5) / (df + 0.5))
+
+N = 51:  df = 1 → 3.53
+         df = 3 → 2.70
+         df = 7 → 1.94</pre>
+<p>Those counts were taken over the <b>whole collection</b>, every tenant's documents included. A score is then a number computed from them, and the caller sees every score it receives. The records were hidden; the arithmetic behind the scores was not.</p>
+<p>Anyone who can ask "what is this document's score for this word?" and knows how scores are built is asking, indirectly, "how many documents are there, and how many contain this word?"</p>
+<p class="kicker">Source: src/annex/text/bm25.py</p>
+</section>
+
+<section class="page" data-title="Probing with one document">
+<h2>Probing with one document</h2>
+<p>A victim's legal scope holds 50 documents: 7 on a merger with Acme, 3 on layoffs in the Berlin office, 40 routine drafts. The attacker may write only to its own scope.</p>
+<ol>
+<li>It writes <b>one</b> document containing the words merger, layoffs, acme, berlin, bankruptcy and a made-up word.</li>
+<li>It searches for each word alone. The only hit it may see is its own document.</li>
+<li>It knows its document's text, so it knows everything in that score except the collection-wide counts. It solves for them.</li>
+</ol>
+<table>
+<tr><th>Recovered from its own scores</th><th>Truth</th></tr>
+<tr><td>Collection size 51</td><td>51</td></tr>
+<tr><td>Other tenants' documents with <i>merger</i>: 7, <i>acme</i>: 7</td><td>7, 7</td></tr>
+<tr><td><i>layoffs</i>: 3, <i>berlin</i>: 3</td><td>3, 3</td></tr>
+<tr><td><i>bankruptcy</i>: 0</td><td>0</td></tr>
+</table>
+<p>All exact. No victim record was returned and no scope check failed. The attacker learned that three documents mention layoffs and Berlin, and none mention bankruptcy.</p>
+<p class="kicker">Source: tests/test_scoped_lexical.py</p>
+</section>
+
+<section class="page" data-title="Closing it, and what is left">
+<h2>Closing it, and what is left</h2>
+<p><b>The fix, in one sentence:</b> a scoped caller's statistics (N, average length, df) are those of the index it would have if it held only what it may read.</p>
+<p>The test is strict. The attacker's scores must be exactly equal (<code>==</code>, not close) before and after another tenant writes, deletes and erases. Filter diagnostics, which also counted documents, now come only from visible scopes. The general rule went into R20: <b>statistics a caller can observe (scores, diagnostics, counts) are computed only over what it may read.</b></p>
+<p>Not closed, and stated plainly:</p>
+<ul>
+<li><b>Version numbers.</b> They come from one sequence for the whole collection, so gaps in a tenant's own versions show how much others wrote.</li>
+<li><b>Timing.</b> Response time is not equalised.</li>
+<li><b>Budgets.</b> No per-principal limits or rate limits yet.</li>
+</ul>
+<div class="note">The lesson: test a defence with an attacker who looks where the designer did not. The designer looked at records; the attacker looked at scores.</div>
+<p class="kicker">Source: tests/test_scoped_lexical.py · SECURITY.md</p>
 </section>
