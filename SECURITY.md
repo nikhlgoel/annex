@@ -38,11 +38,13 @@ transport** (`annex.cluster`). In scope:
 | A malformed segment or WAL file causing code execution | Corruption must raise `CorruptionError`, never execute |
 | Raft envelopes accepted from an unauthenticated peer causing state divergence | See the limitation below |
 | In authority mode, a caller reading, writing, erasing or inferring anything about a scope its principal does not hold | See "Principals and scopes" below, including the residual side channels |
+| The MCP server (`annex mcp`) returning a tool list that varies, or text from the database reaching a tool descriptor, or a tool call reaching beyond its principal's scopes | See "MCP server" below |
 
 Out of scope:
 
 * Denial of service by legitimate but expensive queries (`k=1000` over a large
-  collection is slow by design; use a proxy to rate-limit).
+  collection is slow by design). A principal can be given budgets (below); a
+  server without principals has none, so use a proxy to rate-limit.
 * Anything reachable only by a caller who already has filesystem access to the
   data directory.
 * The demo on the project website, which runs entirely client-side over a fixed
@@ -133,11 +135,88 @@ Residual side channels, not closed:
   a tenant can estimate other tenants' write volume from gaps in the versions it
   sees.
 * **Timing.** Response time is not equalised between callers or scopes.
-* **No per-principal budgets or rate limits.** A principal can send as many
-  queries and writes as the server accepts.
+* **Crowding within a quota.** A tenant can still fill another tenant's query
+  neighbourhoods up to its own record quota. Results stay correct (recall 0.98 to
+  1.0, no foreign hits in the crowding experiment) but queries get slower. An
+  index per scope would remove it; that is not built.
 
 Authority mode does not add encryption, and it does not make the library safe to
 share: anyone who can open the data directory can still read every scope.
+
+### Budgets and quotas
+
+A principal may carry optional `limits` (flags of `annex principal new`):
+`--requests-per-minute`, `--write-records-per-minute`, `--max-records` and
+`--max-k`. The first two are token buckets that start full and refill
+continuously; over the limit the HTTP server answers 429 with `Retry-After` (MCP
+returns an error result with `retry_after_s`). A batch larger than the whole
+per-minute write allowance can never succeed and is refused with 413.
+`--max-records` is a quota on live records, counted per owner (the author, or the
+promoter for a promoted copy); the check and the write happen under the
+collection lock, so concurrent writers cannot exceed it. A cluster principal
+cannot be given `requests_per_minute`, because replication shares the request
+path (a configuration error). Limits apply to HTTP, MCP and library callers that
+use `ScopedCollection`. Evidence: `benchmarks/experiments/RESULTS.md`, R12.
+
+What they do not do: the quota bounds the number of records, not their bytes; a
+rate token is not refunded when a write is later rejected; limits are per
+process, so replicas do not share them.
+
+**Operator note.** The local CLI commands that open a database directory directly
+(`ingest`, `query`, `stats` and the like) are operator tools and are not subject
+to principals. Whoever can read the directory can read everything. Scope
+enforcement applies to the HTTP server, the MCP server and library callers that
+use `ScopedCollection`.
+
+## MCP server
+
+`annex mcp` serves one principal's view of a database to an agent over stdio
+(newline-delimited JSON-RPC 2.0, hand-written, no extra dependency). It exposes
+five tools: `memory_search`, `memory_get`, `memory_write`, `memory_delete` and
+`memory_promote`.
+
+```
+annex principal new agent1 --write user:alice --read user:alice --file principals.json
+ANNEX_MCP_KEY=<key> annex mcp --path ./db --principals principals.json
+ANNEX_MCP_KEY=<key> annex mcp --path ./db --principals principals.json --read-only
+annex mcp --print-descriptors
+```
+
+Trust model:
+
+* **The agent is not trusted to choose its identity.** One principal is
+  authenticated at startup with a key read from an environment variable
+  (`ANNEX_MCP_KEY`, or the one named by `--key-env`), never from the command line,
+  where other users' `ps` would show it. Every call goes through the same scope
+  checks as the HTTP server.
+* **The tool list cannot change under the client.** Descriptors are constants in
+  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` and a pinned SHA-256 digest. The
+  list is byte-identical for every principal, in read-only mode and whatever the
+  database holds, and a golden test fails if a descriptor changes without a
+  version bump. A stored record therefore cannot poison a tool description, and a
+  description cannot be swapped after a client approved it. A tool the principal
+  may not use fails when called. Compare `--print-descriptors` with what your
+  client approved.
+* **Arguments are checked before the database is touched.** Every schema has
+  `additionalProperties: false`.
+* **Stored text is data.** It comes back inside one JSON line, escaped so that a
+  newline or U+2028 cannot split a message.
+* **Refusals do not leak.** An unknown collection and a collection outside the
+  principal's authority give byte-identical answers. An unexpected exception
+  becomes `internal error` with no detail; the detail goes to stderr.
+
+What it will not do: it never sends requests to the client (no sampling,
+elicitation or roots) and sends no notifications; with `--read-only` it refuses
+write, delete and promote; it serves one principal per process.
+
+What it cannot do: stop an agent from being persuaded by text it retrieves. The
+server marks retrieved text as data and fixes the tool surface, but what the
+agent does with a record is outside it. Give an agent the narrowest scopes and,
+where it only needs to recall, `--read-only`.
+
+`--embedder hash` lets an agent that sends only text write and search. It is
+deterministic feature hashing: a lexical-overlap stand-in, not a semantic model.
+Evidence: `benchmarks/experiments/RESULTS.md`, R11.
 
 ## Limits enforced on every request
 

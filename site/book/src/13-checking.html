@@ -53,13 +53,30 @@
 <p class="kicker">Sources: proofscan/crossarch-asks-results.json · fuzz/fuzz-400-ipbounds-summary.json · RESULTS.md R9, R10</p>
 </section>
 
+<section class="page" data-title="The numbers behind rounds 11 to 13">
+<h2>The numbers behind rounds 11 to 13</h2>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Full test suite</td><td>823 passed, 27 skipped</td></tr>
+<tr><td>MCP server tests</td><td>70</td></tr>
+<tr><td>Generated lines thrown at the MCP server</td><td>2,000 (one seed)</td></tr>
+<tr><td>Budget and quota tests</td><td>37</td></tr>
+<tr><td>6 threads against a quota of 50</td><td>exactly 50 land</td></tr>
+<tr><td>Attacker with quota 200 tries 1,000 writes</td><td>200 land</td></tr>
+<tr><td>Search results, before and after the speed-up</td><td>18 of 18 digests equal</td></tr>
+</table>
+<p>The MCP descriptor digest is pinned by a golden test. The speed-up numbers are in chapter 2; the benchmark's noise on this machine is about 15%, so only larger differences count.</p>
+<p class="kicker">Sources: perf/engine-bench-before.json · engine-bench-after.json · RESULTS.md R11-R13</p>
+</section>
+
 <section class="page" data-title="What is still open">
 <h2>What is still open</h2>
 <ul>
 <li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
-<li><b>The last side channels of scoped memory</b>: per-principal budgets and rate limits, and per-scope version sequences. Write authority per scope (rule R20) itself is built and tested (chapter 11).</li>
+<li><b>The last gaps of scoped memory</b>: per-scope version sequences, an index per scope, byte quotas, limits shared across replicas. Scopes (R20), budgets and the MCP server are built (chapter 11).</li>
+<li><b>Canonical scores in the engine</b> (phase B, step 1), in progress (chapter 12), and the unindexed <code>$or</code> filter, still slow (chapter 2).</li>
 <li><b>The TLA+ specification</b> has not been run by TLC.</li>
-<li><b>The tuner in Rust</b>, validated on a second, real machine (ARM was only emulated here, so NEON's speed is unmeasured).</li>
+<li><b>The tuner in Rust</b>, on a second, real machine (ARM was only emulated, so NEON's speed is unmeasured).</li>
 <li><b>Proofs inside the engine</b> (phase B): the engine already searches by distance, dot product and cosine, but only the prototype proves its answers, for any k, a radius or a score.</li>
 <li><b>End-to-end quality</b> on agent-memory benchmarks with a fixed language model.</li>
 </ul>

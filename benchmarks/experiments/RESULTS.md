@@ -763,3 +763,150 @@ documents; the counters do not drift under 500 random adds and removes.
   write volume from gaps in its own versions.
 - Response time is not equalised.
 - There are no per-principal budgets or rate limits yet.
+
+## R11: an MCP server with fixed tool descriptors (`src/annex/mcp.py`, `tests/test_mcp.py`; `annex mcp`)
+
+PROVE listed MCP tool poisoning as designed only. The server is now in the engine and the row is tested.
+Hand-written JSON-RPC 2.0 over stdio, one message per line, no new dependency. 70 tests in
+`tests/test_mcp.py` (counted with `pytest --collect-only`).
+
+**What it is.**
+- **Five tools**: `memory_search`, `memory_get`, `memory_write`, `memory_delete`, `memory_promote`. Each
+  call goes through `ScopedCollection`, so R10's scopes bound what an agent reads, writes and promotes.
+- **One principal, authenticated at startup** with a key read from an environment variable
+  (`ANNEX_MCP_KEY` by default, `--key-env` to change it), never from argv, where `ps` would show it. The
+  model cannot pick its identity or widen its scopes.
+- **Descriptors are module constants.** `DESCRIPTOR_VERSION = 1`; `DESCRIPTOR_DIGEST` is the SHA-256 of the
+  descriptors as canonical JSON (`b40780b7...b4ecf` at this version). `tools/list` returns the same
+  bytes for every principal, in read-only mode, and whatever the database holds: nothing from the
+  database reaches a descriptor. A golden test pins the digest, so a descriptor cannot change without a
+  deliberate version bump. This is the defence against tool poisoning (hostile text in a tool
+  description) and against a descriptor changing after the client approved it. A tool the principal may
+  not use fails at call time, not in the list. The digest is also in the `initialize` instructions.
+- **Strict arguments.** Every schema has `additionalProperties: false`; arguments are validated before
+  the database is touched (types, lengths, k from 1 to 100, metadata at most 32 levels deep and finite).
+- **No requests to the client**: no sampling, elicitation or roots, and no notifications.
+- **Stored text is data.** It comes back inside one JSON line encoded with `ensure_ascii`, so a newline or
+  U+2028 inside a record cannot split a message. The tool list says in its instructions that retrieved
+  text carries no authority; that sentence is a hint, the structure is the defence.
+- **Unknown and forbidden collections give byte-identical refusals**, so a caller cannot probe which
+  collections exist.
+- **Unexpected exceptions become `internal error`** with no detail; the traceback goes to stderr.
+- `--read-only` refuses write, delete and promote. `--embedder hash` is deterministic feature hashing of
+  the text (BLAKE2b of each token), so an agent that can only send text can still write and search. It
+  is a **lexical-overlap stand-in, not a semantic model**: two texts are near only if they share words.
+- stdout carries protocol lines only; the CLI points `sys.stdout` at stderr after taking the real stream.
+
+**How to run** (flags read from `src/annex/cli.py`):
+
+```
+annex principal new agent1 --write user:alice --read user:alice --file principals.json
+ANNEX_MCP_KEY=<key> annex mcp --path ./db --principals principals.json [--read-only] [--embedder hash]
+annex mcp --print-descriptors
+```
+
+**Tests.** `tests/test_mcp.py` has eleven groups: handshake, protocol errors, descriptors (golden digest),
+authority through MCP, strict arguments, inert stored injection, internal-error containment, read-only mode,
+the hash embedder, a subprocess over real pipes (`annex mcp` and `--print-descriptors`), and a randomized
+robustness test. The last feeds one reader-only server 2,000 generated lines (random bytes, truncated and
+mutated messages, 10,000-deep nesting, oversize numbers) from a fixed seed and checks that every reply is
+well-formed JSON-RPC (more than 1,000 replies) and that the database is unchanged.
+
+**Not covered.**
+- Nothing here stops a model from being *persuaded* by text it retrieves. The server returns stored text as
+  data and fixes the tool surface; what the agent does with a record is outside it.
+- One process serves one principal. Several principals mean several processes.
+- The tests speak the protocol directly; a run against a third-party MCP client is not part of them.
+
+## R12: per-principal budgets and quotas (`src/annex/authority.py`, `src/annex/db.py`, `tests/test_limits.py`)
+
+R10 closed with crowding as the open cost problem: results stayed correct, time per query did not. The
+experiment (`security/crowding.py`, `security/crowding-results.json`, 6,000 victim records, d = 48):
+
+| Attacker records | Victim recall@10 | Foreign hits | Time per query (ms) |
+|---|---|---|---|
+| 0 | 0.98 | 0 | 1.57 |
+| 6,000 | 0.99 | 0 | 3.49 |
+| 24,000 | 1.00 | 0 | 5.34 |
+
+**What it is.** A principal may carry optional `limits` (`annex principal new` takes the four flags):
+- `requests_per_minute` and `write_records_per_minute`: **token buckets** that start full and refill
+  continuously (`RateLimiter`). Over the limit: HTTP 429 with `Retry-After`; in MCP an error result with
+  `retry_after_s`. A batch larger than the whole per-minute write allowance can never succeed, so it is
+  413, not 429.
+- `max_records`: a **record quota**, counted per owner (`Database` keeps a counter: the author, or the
+  promoter for a promoted copy). The check and the write happen under the collection's write lock, so
+  concurrent writers cannot both pass it. A full quota is 429 without `Retry-After`, since waiting does
+  not help.
+- `max_k`: the largest `k` a search may ask for.
+
+They apply to HTTP, MCP and library callers. A cluster principal cannot be given `requests_per_minute`
+(replication shares the request path; a config error). 37 tests in `tests/test_limits.py`.
+
+**Regression for the crowding experiment.** With `max_records = 200`, an attacker that tries to write 1,000
+records (ten batches of 100) lands exactly 200, and the victim's results are unchanged
+(`test_an_attacker_with_a_quota_cannot_crowd_a_victims_query`). The atomicity test runs 6 threads of 30
+single-record writes against a quota of 50: exactly 50 land and the owner count reads 50.
+
+**Not covered, stated honestly.**
+- The quota bounds the **number** of records, not their bytes.
+- Rate tokens are not refunded when a write is taken and then rejected for another reason.
+- Limits are **per process**: replicas do not share buckets.
+- Crowding by an attacker *within* its quota still costs the victim something; the structural fix, an index
+  per scope, is open.
+
+## R13: search fast paths, and a defect they exposed (`src/annex/db.py`, `tests/test_fast_paths.py`, `perf/engine_bench.py`)
+
+**Profile.** Flat index, 20,000 vectors x 128 dimensions, unfiltered search: about **85% of the time** was one
+Python call per stored version to ask whether the version was visible to the snapshot. The distance
+arithmetic was not the cost.
+
+**Change** (`src/annex/db.py`):
+- Visibility is two int64 arrays, the sequence at which each version was born and the one at which it
+  died, kept in step with the version table. A snapshot sees the versions with `born <= s < dead`.
+- The live view for a snapshot is cached between writes.
+- The filter predicate is skipped only when the payload index answers the whole filter exactly: an AND of
+  equality or range clauses on distinct fields, every one answered by the index.
+- A full live scan reads a slice of the matrix instead of copying rows.
+
+**Acceptance rule.** The digest of every result (ids, score bits, order, plan) had to be identical before
+and after, in all 18 cases of `engine_bench.py`. Checked from the two result files: 18 of 18 digests equal.
+
+Median microseconds per query, from `perf/engine-bench-before.json` and `engine-bench-after.json`. Run-to-run
+noise on this machine is about +-15%, so differences under that are not a result.
+
+| Case | Before | After | Speed-up |
+|---|---|---|---|
+| flat, vector | 6,139 | 1,901 | 3.2x |
+| flat, filter `g == 3` | 1,971 | 656 | 3.0x |
+| flat, range `p < 2000` | 1,807 | 446 | 4.1x |
+| flat, hybrid | 6,391 | 2,096 | 3.0x |
+| flat, vector at an old snapshot | 7,007 | 1,928 | 3.6x |
+| flat, vector, 50% deleted | 5,155 | 1,424 | 3.6x |
+| flat, `$or` filter (unindexed) | 33,383 | 31,511 | 1.06x |
+| hnsw, vector | 1,274 | 1,180 | 1.08x (neutral) |
+| hnsw, filter `g == 3` | 628 | 168 | 3.7x |
+| hnsw, range `p < 2000` | 3,643 | 3,768 | 0.97x (neutral) |
+
+The other eight cases (lexical, `get`, the remaining hnsw cases) moved by 0% to 31% and are in the files.
+The unindexed `$or` filter stays slow because every version still meets the predicate; it is open.
+
+**A defect found in review: stored metadata was aliased.** The engine kept the caller's dict. A caller that
+changed its dict after a write changed nested values of the stored record in memory. Worse, changing the
+metadata of a *returned hit* changed the stored record itself and left the payload index stale: a record
+written with `g = 1` stopped matching `filter g = 1` after a reader set `hit.metadata["g"] = 7`. The disk
+was untouched, so memory and disk disagreed until the next restart. **Fix:** the engine keeps its own copy at
+write (the JSON round trip that recovery would read) and returns copies. Regression test in
+`tests/test_fast_paths.py` (`test_stored_metadata_is_not_aliased_with_callers_or_hits`).
+
+**Two measurements that motivate the next step** (findings, work in progress, no result claimed):
+- NumPy's matrix-vector product through OpenBLAS with all cores took **7,881 us** for 20,000 x 128 on a
+  4-core machine with one busy core, against **205-369 us** with one or two BLAS threads.
+- With the optional Rust kernel installed, the same query and vector gave **different float32 score bits**
+  depending on the code path: 14 of 40 L2 scores and 31 of 40 cosine scores, because small candidate sets
+  used Rust and large ones NumPy. Scores that differ in the last bits can reorder near ties.
+
+The planned fix is one canonical score definition (float64, index order) with the fast pass used only as a
+bound, as in the proof-scan prototype. In progress.
+
+Full suite after these rounds: 823 passed, 27 skipped.
