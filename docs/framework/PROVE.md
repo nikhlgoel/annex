@@ -1,12 +1,13 @@
 # PROVE v5: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6 and 7 (phase A4: AVX2 and NEON
-  kernels, any k, radius and inner-product queries in the prototype). Core prototype in
-  `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18 and R21 (round 5), erasure (R19)
-  for a single store, its backups and its Raft replicas, filter diagnostics, compare-and-set and protected
-  mode (round 6). The rest is not.
+- **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6, 7, 9 and 10 (phase A4: AVX2 and NEON
+  kernels, any k, radius and inner-product queries, native inner-product bounds in the prototype; R20 in
+  the engine). Core prototype in `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18
+  and R21 (round 5), erasure (R19) for a single store, its backups and its Raft replicas, filter
+  diagnostics, compare-and-set and protected mode (round 6), authority-scoped memory (R20: principals,
+  scopes, promotion, per-scope lexical statistics; round 10). The rest is not.
 - **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
-- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-7. Numbers are measured there or cited;
+- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-10. Numbers are measured there or cited;
   extrapolations are labelled.
 - **How this version was made**: v4's six open problems were each built and then attacked under deployment
   conditions (other machines, other clients, many writers, delayed networks, hostile users). Building the
@@ -84,7 +85,7 @@ Each rule exists because a measured failure required it.
 | R17 | **Readers see only complete writes, and transactions check what they read as well as what they wrote**: snapshots use the last fully applied position; any write, including a delete, after a read or a start is a conflict |
 | R18 | **Names and identifiers survive every transport**: anything that becomes a path is validated where it becomes one; ids a client library would rewrite (dot segments) are refused; destructive calls never take their target from something a client can rewrite |
 | R19 | **Erasure has two stages and leaves no payload**: applied locally, then stable on every replica, and the receipt says which. Tombstones carry no payload, are collected only at stability, and replicas refuse states older than a collected tombstone. Delete is not erasure until the bytes are gone from every file |
-| R20 | **Retrieval scope comes from write authority, never from content**: a record is retrievable under an entity or a shared scope only if a principal authorised for it wrote or promoted it; provenance travels with every hit. Geometric screening is a signal, not a defence |
+| R20 | **Retrieval scope comes from write authority, never from content**: a record is retrievable under an entity or a shared scope only if a principal authorised for it wrote or promoted it; provenance travels with every hit. Statistics a caller can observe (scores, diagnostics, counts) are computed only over what it may read. Geometric screening is a signal, not a defence. **Implemented and tested** (round 10: `src/annex/authority.py`, 104 tests) |
 | R21 | **Inputs are refused, never coerced**: no flattening of shapes, no undefined directions (zero vectors under cosine), no k < 1, no filter whose meaning depends on the data it meets |
 
 ## 3. Architecture
@@ -192,15 +193,18 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | AI client | Token budget measured with the wrong tokenizer | reasoning | Contract carries tokenizer id; counts are per tokenizer | D |
 | AI client | Agent requests huge k or floods queries | reasoning | Per-tenant budgets; partial certificates | D |
 | AI client | Agent re-ingests its own outputs (memory pollution loops) | reasoning | Provenance marks model-generated writes; duplicate groups; caps per source in output | D |
-| AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2 | R20: scope from write authority; provenance on every hit. Entity filters alone deliver the injection to 100% of victim queries | T (simulated retrieval) |
+| AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2; round 10 | R20: scope from write authority; provenance on every hit. Entity filters alone delivered the injection to 100% of victim queries; with scopes it reaches the victim 0 times, through any filter, lexical or hybrid | T (retrieval layer, in the engine: regression test in the library and over HTTP) |
 | AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T |
 | AI client ▲ | Malformed tool-call arguments (shapes, zero vectors, k ≤ 0, huge or NUL ids, operator typos) | round 5 B8-B9 | R21: refused with a reason, never coerced | T |
 | Interface ▲ | Path traversal through collection names; ids rewritten by HTTP clients; URL-shaped ids | round 5 B1-B3 | R18 | T |
-| Interface ▲ | API unauthenticated unless a key is set | round 5 H2; round 6 | Protected mode: loopback only without a key; constant-time key check; principals for R20 still to come | T (protected mode), O (principals) |
+| Interface ▲ | API unauthenticated unless a key is set | round 5 H2; round 6 | Protected mode: loopback only without a key; constant-time key check; principals file with per-principal scopes (R20), keys stored hashed; a scoped collection is refused without principals | T |
+| Security ▲ | Lexical statistics side channel: BM25 scores used collection-wide N and document frequencies, so one probe document in its own scope revealed the collection size (51, truth 51) and the exact number of other tenants' documents holding each probed word | round 10 | Scoped callers get statistics of the index they would have if they held only what they may read (R20); diagnostics from visible scopes only | T (found, fixed; scores equal before and after another tenant writes, deletes and erases) |
+| Security ▲ | Crowding: a tenant fills another tenant's query neighbourhoods with its own records | round 10 (`security/crowding.py`) | Scope confinement keeps the victim's results (recall 0.98-1.0, no foreign hits); cost rises 3.4x. Per-principal quotas and an index per scope are open | T (results), O (cost) |
+| Security ▲ | Version-sequence and timing side channels: record versions come from one collection-wide sequence (gaps show other tenants' write volume); response time is not equalised | round 10 | Documented; per-scope version sequences and per-principal budgets are open | O (documented) |
 | Interface ▲ | Raft endpoint accepted envelopes from anyone | round 6 | Same authentication as the API; the transport sends the key | T |
 | Protocol | MCP tool poisoning, descriptor changes after approval | [arXiv 2512.06556](https://arxiv.org/html/2512.06556v1), [2603.22489](https://arxiv.org/abs/2603.22489) | Static, versioned tool descriptors; least privilege; no server-initiated sampling | D |
 | Security | Embedding inversion | ALGEN | Per-tenant encryption at rest | D |
-| Security ▲ | Black-Hole and hubness poisoning | [arXiv 2604.05480](https://arxiv.org/abs/2604.05480); round 5 A1 | Centroid screens as signals (block 62-99%); per-source caps (≤ 1 of 10 slots); R20 for shared scopes | T (partial) |
+| Security ▲ | Black-Hole and hubness poisoning | [arXiv 2604.05480](https://arxiv.org/abs/2604.05480); round 5 A1 | Centroid screens as signals (block 62-99%); per-source caps (≤ 1 of 10 slots); R20 for shared scopes (implemented, round 10) | T (partial) |
 | Network | Partition, high latency, lossy links | reasoning | Consistency level in the contract; Raft; certificates state what was delivered | D |
 | Network | Clock skew | reasoning | R14: no wall clock in correctness | D |
 | Network ▲ | Offline edge memory syncing with a server | round 5 S1 | Causal merge with siblings; R19 tombstone rule; lease after which an unsynced device wipes the scope | T (model), D (lease) |
@@ -252,9 +256,16 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 
 1. **Crypto-erasure**: per-scope keys held outside the storage medium, so destroying a key erases data on
    SSDs, copy-on-write filesystems, storage snapshots and backups, which zero-filling cannot reach.
-2. **Authority-scoped memory (R20)**: principals behind the API key; promotion workflow for shared scopes.
-3. **Native inner-product bounds** (per-cell maximum of y_j·t): reusing distance bounds is exact but loose
-   for long vectors; with lognormal lengths the proof is 1.5-2.4× slower than the plain scan (round 7).
+2. ~~**Authority-scoped memory (R20)**~~ **Done in round 10** (RESULTS R10): principals, scopes, promotion,
+   per-scope lexical statistics. Open from it: **per-principal budgets and rate limits** (an authenticated
+   tenant can still flood queries and writes), and **per-scope version sequences** (record versions come
+   from one collection-wide sequence, so gaps show other tenants' write volume; response timing is also
+   not equalised).
+3. ~~**Native inner-product bounds**~~ **Done in round 9** (RESULTS R9): native bounds are chosen when the
+   coefficient of variation of vector length is at least 0.3 (calibrated by `ip_sweep.py`); with
+   lognormal lengths the proof now beats the plain scan (CV 0.53, k = 100: 31.6 against 40.6 ms, where
+   distance-derived bounds took 43.7 ms). At low spread native bounds are worse, which is why the choice
+   is by CV.
 4. **Autotuner in Rust**, per-machine calibration, and validation on a second, real machine (ARM ran only
    under emulation, so NEON's speed is unmeasured).
 5. **Agent interfaces**: an MCP server with static descriptors (compare-and-set and filter diagnostics are
@@ -267,7 +278,7 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 | Phase | Work | Exit |
 |---|---|---|
 | A3 | Autotuner + cost model; ARM and WASM determinism | **Met in round 5** (19/20, 95% within 20%; 52/52 identical) |
-| A4 | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Kernels, any k, radius and inner product **met in round 7** (76 + 304 runs identical; 640 + 400 checks exact). Open: tuner in Rust on a second machine; native inner-product bounds |
+| A4 | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Kernels, any k, radius and inner product **met in round 7** (76 + 304 runs identical; 640 + 400 checks exact). Native inner-product bounds **met in round 9** (456 cross-architecture runs, 400 fuzz scenarios, 0 violations). Open: tuner in Rust on a second machine |
 | B | Port into the engine behind `Collection`, with space guard and filter diagnostics, keeping R16-R21 | All verification-program gates, including the abuse suites |
 | C | Contracts, certificates, consistency levels, strict mode, MCP server with static descriptors | Every query meets its contract or reports why |
 | D | Retention semantics incl. erasure-with-redaction | Model-checked semantics; temporal and erasure suites |

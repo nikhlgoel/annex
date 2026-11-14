@@ -103,6 +103,31 @@
 so  ⟨x, q⟩ ≥ τ   only if   |x − q|² ≤ |x|² + |q|² − 2τ</pre>
 <p>So each vector's skip radius grows with its length. The first pass does not know lengths and must assume the longest: with varied lengths it skips <b>nothing</b>.</p>
 <!-- include: charts/normgroup.svg -->
-<p><b>Fix</b>: each vector's length class (1 of 16) rides along as one more 4-bit group. 4.4 times faster, yet <b>still slower than the plain scan</b>: long vectors are far from q, so distance bounds say little about their score, and rule R11 picks the plain scan. Native score bounds are the open fix. With equal lengths (most embedding models) scores cost what distances do.</p>
+<p><b>Fix</b>: each vector's length class (1 of 16) rides along as one more 4-bit group. That is 4.4 times faster, yet with widely varying lengths it was <b>still slower than the plain scan</b>: long vectors are far from q, so distance bounds say little about their score. The next page bounds the score directly.</p>
 <p class="kicker">Sources: proofscan/kr-ip-results.json · a4-scale-results.json</p>
+</section>
+
+<section class="page" data-title="Bounding the score itself">
+<h2>Bounding the score itself</h2>
+<p>A <b>native</b> bound skips the detour through distance. In each dimension a cell has a largest possible value of x·q; add those up, and a vector whose total is below τ cannot be in the answer.</p>
+<p>The first pass stores how far each cell falls short of its best cell, so rounding and saturation only ever lower the sum, and one extra margin covers the rest. The answers stay exact: all three modes returned bit-identical results, and the independent verifier found 0 violations.</p>
+<p>The price is that this bound adds up cell width in <b>every</b> dimension, while a distance bound charges only the dimensions where q lies outside the cell. So native bounds <b>lose</b> when lengths are equal and <b>win</b> when they vary.</p>
+<div class="note">Rule of thumb: use native bounds when the coefficient of variation (CV) of vector length, its spread divided by its mean, is at least <b>0.3</b>. The engine measures it and chooses.</div>
+<p>They also pass the other checks: 456 cross-architecture runs with no answer or work-counter mismatch, and 400 generated scenarios (64 with native bounds) with no violation.</p>
+<p class="kicker">Sources: proofscan/crossarch-asks-results.json · fuzz/fuzz-400-ipbounds-summary.json</p>
+</section>
+
+<section class="page" data-title="Where native bounds win">
+<h2>Where native bounds win</h2>
+<p>200,000 bge vectors rescaled to four length spreads, 4 threads, milliseconds per query:</p>
+<table>
+<tr><th>Length CV</th><th>k = 10: distance / native / plain</th><th>k = 100: distance / native / plain</th></tr>
+<tr><td>0.10</td><td><b>12.2</b> / 18.7 / 41.5</td><td><b>21.9</b> / 42.7 / 41.9</td></tr>
+<tr><td>0.20</td><td><b>13.5</b> / 20.1 / 41.3</td><td><b>26.5</b> / 36.4 / 40.6</td></tr>
+<tr><td>0.31</td><td>16.5 / 17.0 / 40.4</td><td>32.0 / <b>29.5</b> / 40.8</td></tr>
+<tr><td>0.53</td><td>26.3 / <b>16.5</b> / 40.7</td><td>43.7 / <b>31.6</b> / 40.6</td></tr>
+</table>
+<p>At CV 0.53 and k = 100 the distance bounds were slower than the plain scan (43.7 against 40.6); native bounds fix that (31.6). At low CV native is worse, and at CV 0.10 with k = 100 it is no better than the plain scan.</p>
+<p>A first guess of 0.2 would have picked the slower bounds at that spread; this sweep moved the threshold to 0.3. The machine is about twice as slow as the one behind the million-vector tables, so compare the columns, not the milliseconds.</p>
+<p class="kicker">Source: proofscan/ip-sweep-results.json</p>
 </section>

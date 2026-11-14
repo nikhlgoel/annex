@@ -38,11 +38,26 @@
 <div class="note">Rule R15: the verification chain must fail loudly. A check that cannot fail proves nothing.</div>
 </section>
 
+<section class="page" data-title="The numbers behind round 10">
+<h2>The numbers behind round 10</h2>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Full test suite</td><td>688 passed, 27 skipped</td></tr>
+<tr><td>Scoped-memory tests (library, HTTP, CLI, lexical)</td><td>104</td></tr>
+<tr><td>Cross-architecture, 6 asks × 4 datasets × 19 runs</td><td>456 runs, 0 answer mismatches, 0 work-counter mismatches</td></tr>
+<tr><td>400 generated scenarios with native inner-product bounds</td><td>400 ok, 0 verifier violations, 0 bound violations</td></tr>
+<tr><td>Inner-product sweep, 3 modes per length spread</td><td>bit-identical answers, 0 violations</td></tr>
+<tr><td>MINJA injection reaching the victim</td><td>0 times (100% before scopes)</td></tr>
+</table>
+<p>The 19 runs per ask vary the machine (x86, aarch64 under emulation, wasm32), the first-pass kernel (AVX-512, AVX2, NEON, scalar), the thread count and the strategy.</p>
+<p class="kicker">Sources: proofscan/crossarch-asks-results.json · fuzz/fuzz-400-ipbounds-summary.json · RESULTS.md R9, R10</p>
+</section>
+
 <section class="page" data-title="What is still open">
 <h2>What is still open</h2>
 <ul>
 <li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
-<li><b>Write authority per scope</b> (rule R20), the real answer to memory injection.</li>
+<li><b>The last side channels of scoped memory</b>: per-principal budgets and rate limits, and per-scope version sequences. Write authority per scope (rule R20) itself is built and tested (chapter 11).</li>
 <li><b>The TLA+ specification</b> has not been run by TLC.</li>
 <li><b>The tuner in Rust</b>, validated on a second, real machine (ARM was only emulated here, so NEON's speed is unmeasured).</li>
 <li><b>Proofs inside the engine</b> (phase B): the engine already searches by distance, dot product and cosine, but only the prototype proves its answers, for any k, a radius or a score.</li>

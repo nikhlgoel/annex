@@ -37,6 +37,7 @@ transport** (`annex.cluster`). In scope:
 | Path traversal through a collection name | Names are validated in `CollectionConfig` |
 | A malformed segment or WAL file causing code execution | Corruption must raise `CorruptionError`, never execute |
 | Raft envelopes accepted from an unauthenticated peer causing state divergence | See the limitation below |
+| In authority mode, a caller reading, writing, erasing or inferring anything about a scope its principal does not hold | See "Principals and scopes" below, including the residual side channels |
 
 Out of scope:
 
@@ -61,14 +62,82 @@ an untrusted network until they are closed:
    container port mapping or another host is involved.** In Docker the published
    port arrives from the bridge address, so the container refuses every request
    until `ANNEX_API_KEY` is set (fail closed).
-2. **The API key is the only credential.** Raft traffic is authenticated with the
-   same bearer key (round 6), but there is no transport encryption and no
-   per-principal identity: run cluster and client traffic over TLS (a terminating
+2. **Without a principals file the API key is the only credential.** Raft traffic
+   is authenticated with the same bearer key (round 6). With a principals file
+   (below) every caller has its own key and scopes. In both modes there is no
+   transport encryption: run cluster and client traffic over TLS (a terminating
    proxy) on a private network.
 3. **`wal_sync` defaults to `False`.** Writes are durable against a process
    crash but not against power loss. Set `StorageConfig(wal_sync=True)` for a
    system of record.
 4. **No encryption at rest.** Vectors and metadata are stored in the clear.
+
+## Principals and scopes
+
+For several users, agents or tenants sharing one collection, run the server in
+authority mode. Each caller is a **principal** with its own key; each record
+belongs to one **scope** (`user:alice`, `patient:30789`, `shared`), chosen by the
+writer and checked against what the writer's principal may write. This is how
+memory injection is stopped (PROVE rule R20; `benchmarks/experiments/RESULTS.md`,
+R10).
+
+Create the principals file with the CLI. Each call adds one principal and prints
+its key once; only the SHA-256 hash is stored, in a file readable by its owner
+only (mode 0600).
+
+```
+annex principal new alice --write user:alice --read user:alice --read shared --file principals.json
+annex principal new curator --read 'user:*' --read shared --promote shared --file principals.json
+annex principal new ops --admin --file principals.json
+annex principal list --file principals.json
+annex serve --principals principals.json
+```
+
+`ANNEX_PRINCIPALS=principals.json` does the same as `--principals`. Setting
+`ANNEX_API_KEY` as well is a configuration error. Scopes in `--write`, `--read`
+and `--promote` are exact names or a prefix ending in `*`; `--collections` limits
+which collections a principal may use; `--cluster` allows Raft traffic. Clients
+send the key as `Authorization: Bearer KEY`. Unknown keys in the file are errors,
+so a misspelt field cannot silently change what a principal may do.
+
+What a scope confines:
+
+* **Writes** go only to scopes the principal may write. A batch is checked before
+  anything is written. The metadata keys `_scope`, `_by`, `_promoted_by`,
+  `_promoted_from` and `_origin` are reserved and refused if a client sends them.
+* **Reads** are the caller's own filter AND a clause naming the scopes it may
+  read. No filter can widen that clause. Every hit carries its provenance
+  (scope, author, promoter), and hits never show reserved fields.
+* **Ids** are per scope: the same id in two scopes is two records, and naming a
+  scope the caller may not use is refused before anything is looked up, so it
+  says nothing about whether the id exists elsewhere.
+* **Scores and diagnostics** are computed only over what the caller may read.
+  Lexical (BM25) statistics, the collection size, average length and document
+  frequencies, are those of an index holding only the caller's scopes. Before
+  round 10 they were collection-wide, and one probe document in its own scope
+  let an attacker recover the collection size and the exact number of other
+  tenants' documents containing a word. That is fixed and tested.
+* **Promotion** copies a record into a shared scope under the promoter's
+  authority, keeps the original author, and never overwrites. Erasing the
+  original also erases its promoted copies, and the receipt counts them.
+* **Administrators** manage collections, read every scope and may delete or erase
+  anywhere (an operator must be able to carry out an erasure). They cannot create
+  a record without a write scope.
+* A collection created in authority mode is scoped. A scoped collection is refused
+  (403) by a server running without principals, and a collection that was not
+  created under an authority is usable by administrators only.
+
+Residual side channels, not closed:
+
+* **Version numbers.** Record versions come from one collection-wide sequence, so
+  a tenant can estimate other tenants' write volume from gaps in the versions it
+  sees.
+* **Timing.** Response time is not equalised between callers or scopes.
+* **No per-principal budgets or rate limits.** A principal can send as many
+  queries and writes as the server accepts.
+
+Authority mode does not add encryption, and it does not make the library safe to
+share: anyone who can open the data directory can still read every scope.
 
 ## Limits enforced on every request
 

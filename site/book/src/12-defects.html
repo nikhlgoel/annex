@@ -34,8 +34,9 @@ DELETE /v1/collections/c
 <p><b>Fix:</b> ids with <code>.</code> or <code>..</code> path segments are refused at write; ids with slashes are served; erasure takes ids in the request <i>body</i>, where nothing rewrites them (rule R18).</p>
 </section>
 
-<section class="page" data-title="All the defects">
-<h2>All the defects, one table</h2>
+<section class="page" data-title="The defects, table one">
+<h2>The defects, in two tables</h2>
+<p>Found by the agent and HTTP suites of round 5:</p>
 <table>
 <tr><th>Defect</th><th>Severity</th><th>Status</th></tr>
 <tr><td>Path traversal deletes directories</td><td>critical</td><td>fixed</td></tr>
@@ -48,14 +49,24 @@ DELETE /v1/collections/c
 <tr><td>Lost updates and lost deletes</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Inputs silently coerced</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Filter typos fail silently</td><td>medium</td><td>diagnostics</td></tr>
+</table>
+<p>Every fix has a test that fails on the engine before it.</p>
+</section>
+
+<section class="page" data-title="The defects, table two">
+<h2>The defects, table two</h2>
+<p>Found in the security audit and later rounds:</p>
+<table>
+<tr><th>Defect</th><th>Severity</th><th>Status</th></tr>
 <tr><td>DNS rebinding reaches a local server</td><td>critical</td><td>fixed</td></tr>
 <tr><td>A crash brings an erasure back</td><td>critical</td><td>fixed</td></tr>
 <tr><td>Recovery deletes valid writes</td><td>high</td><td>fixed</td></tr>
 <tr><td>Deep metadata disables reads</td><td>high</td><td>fixed</td></tr>
 <tr><td>$regex runs for hours</td><td>high</td><td>fixed</td></tr>
 <tr><td>Book: odd pages blank on phones</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Scores leak other tenants' counts (chapter 11)</td><td>medium</td><td>fixed</td></tr>
 </table>
-<p>Every fix has a test that fails on the engine before it.</p>
+<p>The last one was found in the new scoped-memory code, by probing it as an attacker. Its test checks that scores are exactly equal before and after another tenant writes. Two side channels remain open (version gaps, timing): chapter 11.</p>
 </section>
 
 <section class="page" data-title="A web page that erases your data">

@@ -671,3 +671,95 @@ on disk. Flush (5), compaction (14), transactions (3), batch upserts (3), delete
 fsync with `wal_sync` off) kept their contracts at every point. The earlier 50-SIGKILL stress test
 never landed in the erasure's window, a few milliseconds wide: random kills are not a substitute for
 enumerating the durable steps.
+
+## R9: native inner-product bounds (`proofscan/`)
+
+**Before.** Inner product was answered through distance-derived bounds (`l2_limit` and the 16-bucket norm
+group, PROVE §4.6-4.7). That is exact but loose when vector lengths vary (R7: 0.65× and 0.41× against the
+plain scan at 200k with lognormal lengths). **Now** `search_ip` can use native score bounds (PROVE §4.9):
+a per-cell upper bound of the score (`native()`, `native_tables()`, `ub_cell()`), deficit tables with one
+additive slack, and `range.f64` to close the outer quantile cells. `PS_IP_BOUNDS=auto|native|l2` chooses;
+`auto` picks native when the coefficient of variation (CV) of vector length is at least `IP_NATIVE_CV = 0.3`.
+
+**Calibration** (`ip_sweep.py`, `ip-sweep-results.json`). 200,000 bge-384 vectors rescaled to four length
+spreads, 4 threads, median ms per query of 3 interleaved rounds. All three modes returned bit-identical
+answers; the independent verifier checked 20 queries per cell, 0 violations.
+
+| Length CV | k = 10: distance-derived / native / plain | k = 100: distance-derived / native / plain |
+|---|---|---|
+| 0.10 | **12.2** / 18.7 / 41.5 | **21.9** / 42.7 / 41.9 |
+| 0.20 | **13.5** / 20.1 / 41.3 | **26.5** / 36.4 / 40.6 |
+| 0.31 | 16.5 / 17.0 / 40.4 | 32.0 / **29.5** / 40.8 |
+| 0.53 | 26.3 / **16.5** / 40.7 | 43.7 / **31.6** / 40.6 |
+
+Work at CV 0.53, k = 100: first-pass survivors 37,007 (distance-derived) against 31,919 (native), exact
+scores 7,691 against 2,320.
+
+Findings:
+- **At CV 0.53 and k = 100 the distance-derived bounds are slower than the plain scan** (43.7 against
+  40.6 ms). Native bounds fix that (31.6 ms) and are 1.6× faster than distance-derived at k = 10.
+- **At low CV native bounds are worse.** They add cell width in every dimension, so they keep more
+  survivors (54,725 against 22,976 at CV 0.10, k = 100); at CV 0.10 and k = 100 they are no better than
+  the plain scan (42.7 against 41.9). The crossover sits between CV 0.2 and 0.31.
+- **The first threshold was wrong.** A provisional 0.2 would have picked native at CV 0.2, where it is
+  1.5× slower than distance-derived (20.1 against 13.5 ms at k = 10); this sweep corrected it to 0.3.
+- Timings come from a VM about 2× slower than the one behind the 1M tables of R7; only the ratios within a
+  run compare.
+
+| Check | Result |
+|---|---|
+| Cross-architecture (`crossarch-asks-results.json`): asks `ip_native_k10`, `ip_native_k100` added; 6 asks × 4 datasets × 19 runs (x86 AVX-512, AVX2, scalar; aarch64 NEON, scalar under qemu; wasm32) | 456 runs, 0 failed, **0 answer mismatches, 0 work-counter mismatches**, verifier clean |
+| Fuzz with native bounds (`fuzz/fuzz-400-ipbounds-summary.json`, seed 10): 269 L2 asks, 67 inner product with distance-derived bounds, 64 with native bounds | 400 of 400 ok, 0 verifier violations, 0 bound violations |
+
+## R10: authority-scoped memory (`src/annex/authority.py`, `tests/test_authority*.py`, `tests/test_scoped_lexical.py`)
+
+Rule R20 was a design rule that A2 showed was the only defence; it is now in the engine (Python, HTTP
+server and CLI). 104 tests cover it (`test_authority.py` 29, `test_authority_http.py` 61,
+`test_cli_principals.py` 8, `test_scoped_lexical.py` 6); full suite 688 passed, 27 skipped.
+
+**What it is.**
+- A **principals file** lists principals. Each holds `write`, `read` and `promote` scope patterns (exact
+  names or a trailing `*`) and optionally `admin` and `cluster`. Keys are stored as SHA-256 hashes and
+  compared in constant time, against every principal. `annex principal new|list`; `annex serve
+  --principals FILE` or `ANNEX_PRINCIPALS`. An API key and a principals file together are a config error.
+- A **scoped collection** (`CollectionConfig.scoped`) stores each record under the engine id
+  `scope + U+001F + id`. Metadata keys `_scope`, `_by`, `_promoted_by`, `_promoted_from`, `_origin` are
+  reserved: clients cannot write them. Every hit carries provenance (scope, author, promoter).
+- A read is the caller's filter AND a scope clause the caller cannot alter. **Promotion** copies a record
+  into a shared scope under the promoter's authority and never overwrites. **Erasing the original erases
+  the promoted copies**, and the receipt counts them.
+- An administrator manages collections, reads everything and removes anywhere (an operator must be able to
+  carry out an erasure) but cannot create a record without a write scope. A scoped collection is refused
+  (403) when the server runs without principals.
+
+**MINJA, again.** The A2 scenario that delivered the injection to 100% of victim queries (entity filter)
+is now a regression test (`test_minja_injection_never_reaches_the_victim`, library and HTTP). The
+injection reaches the victim **0 times**, through every filter, lexical or hybrid.
+
+**A leak found and fixed in this round.** BM25 scored with collection-wide term statistics. An attacker
+with one probe document in its own scope recovered, from its own scores alone:
+
+| What the attacker learned | From | Truth |
+|---|---|---|
+| Collection size | scores of a probe word it wrote itself | 51, recovered 51 |
+| Other tenants' documents containing each probed word | the same scores, one word at a time | merger 7, layoffs 3, acme 7, berlin 3, bankruptcy 0; all exact |
+
+The inverse document frequency of a word is a function of N (documents) and df (documents containing it),
+so the attacker's own scores depended on both, for every document in the collection. **Fix:** a scoped caller's lexical
+statistics (N, average length, df) are those of the index it would have if it held only what it may read
+(per-scope counters in `text/bm25.py`); filter diagnostics likewise come only from visible scopes.
+Regression tests: the attacker's scores are exactly equal (`==`) before and after another tenant writes,
+deletes and erases; a scoped reader's lexical results equal those of a separate index holding only its
+documents; the counters do not drift under 500 random adds and removes.
+
+**Residual, stated honestly.**
+- Crowding (`security/crowding.py`, `security/crowding-results.json`): a tenant that may write only into
+  its own scope filled the neighbourhoods of another tenant's 40 queries (6,000 victim records, d=48,
+  HNSW). The victim's recall@10 stayed 0.98, 0.99, 1.0 with 0, 6,000 and 24,000 attacker records, with
+  no short answers and no foreign hits, but its time per query rose from 1.57 to 3.49 to 5.34 ms.
+  Results are safe; cost is not. The fixes are per-principal quotas and, structurally, an index per
+  scope.
+- Record version numbers come from one collection-wide sequence, so a tenant can estimate other tenants'
+  write volume from gaps in its own versions.
+- Response time is not equalised.
+- There are no per-principal budgets or rate limits yet.
