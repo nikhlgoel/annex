@@ -1,0 +1,6174 @@
+[
+ {
+  "seed": 1000000,
+  "family": "gaussian",
+  "n": 10,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "9.632112849564198e-13"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.168
+ },
+ {
+  "seed": 1000001,
+  "family": "anisotropic",
+  "n": 10,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.117
+ },
+ {
+  "seed": 1000002,
+  "family": "heavy_tailed",
+  "n": 10,
+  "d": 128,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1303.2472339854967",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.14
+ },
+ {
+  "seed": 1000003,
+  "family": "sparse",
+  "n": 37,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.13513513513513514,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-1.901138099037425",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.079
+ },
+ {
+  "seed": 1000004,
+  "family": "integer_grid",
+  "n": 1,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.097
+ },
+ {
+  "seed": 1000005,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.499,
+  "ask": {},
+  "engine_s": 0.17,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.721
+ },
+ {
+  "seed": 1000006,
+  "family": "low_rank_noisy",
+  "n": 5,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.749
+ },
+ {
+  "seed": 1000007,
+  "family": "tight_clusters",
+  "n": 500,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.001865222002467107"
+  },
+  "engine_s": 0.16,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.026
+ },
+ {
+  "seed": 1000008,
+  "family": "duplicates",
+  "n": 500,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.504,
+  "ask": {},
+  "engine_s": 0.24,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 8.801
+ },
+ {
+  "seed": 1000009,
+  "family": "constant",
+  "n": 11,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "128.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.075
+ },
+ {
+  "seed": 1000010,
+  "family": "huge_offset_tiny_spread",
+  "n": 3000,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 1.72,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 75.668
+ },
+ {
+  "seed": 1000011,
+  "family": "mixed_scales",
+  "n": 1,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.075
+ },
+ {
+  "seed": 1000012,
+  "family": "tiny_scale",
+  "n": 3000,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.48966666666666664,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-2.408384701895394e-39",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.832
+ },
+ {
+  "seed": 1000013,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 9,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "1825965491966.6848"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.197
+ },
+ {
+  "seed": 1000014,
+  "family": "normalized",
+  "n": 11,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.063
+ },
+ {
+  "seed": 1000015,
+  "family": "one_hot",
+  "n": 37,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.072
+ },
+ {
+  "seed": 1000016,
+  "family": "gaussian",
+  "n": 37,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.141
+ },
+ {
+  "seed": 1000017,
+  "family": "anisotropic",
+  "n": 9,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.053
+ },
+ {
+  "seed": 1000018,
+  "family": "heavy_tailed",
+  "n": 37,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.4864864864864865,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.056
+ },
+ {
+  "seed": 1000019,
+  "family": "sparse",
+  "n": 5,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.108
+ },
+ {
+  "seed": 1000020,
+  "family": "integer_grid",
+  "n": 10,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.908
+ },
+ {
+  "seed": 1000021,
+  "family": "low_rank_exact",
+  "n": 37,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-0.3683800359864353",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.068
+ },
+ {
+  "seed": 1000022,
+  "family": "low_rank_noisy",
+  "n": 9,
+  "d": 128,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "1305.696273422724"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.255
+ },
+ {
+  "seed": 1000023,
+  "family": "tight_clusters",
+  "n": 5,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "1077.6658061150638"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.102
+ },
+ {
+  "seed": 1000024,
+  "family": "duplicates",
+  "n": 9,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.032
+ },
+ {
+  "seed": 1000025,
+  "family": "constant",
+  "n": 3000,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.5086666666666667,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.518
+ },
+ {
+  "seed": 1000026,
+  "family": "huge_offset_tiny_spread",
+  "n": 10,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.04
+ },
+ {
+  "seed": 1000027,
+  "family": "mixed_scales",
+  "n": 11,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_K": "14"
+  },
+  "engine_s": 0.08,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.761
+ },
+ {
+  "seed": 1000028,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.029
+ },
+ {
+  "seed": 1000029,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 20000,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.4956,
+  "ask": {
+   "PS_RADIUS": "139496503418492.66"
+  },
+  "engine_s": 0.99,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 28.058
+ },
+ {
+  "seed": 1000030,
+  "family": "normalized",
+  "n": 5,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "2.426488219694319"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.046
+ },
+ {
+  "seed": 1000031,
+  "family": "one_hot",
+  "n": 20000,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.712
+ },
+ {
+  "seed": 1000032,
+  "family": "gaussian",
+  "n": 10,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "9.052699695145748"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.067
+ },
+ {
+  "seed": 1000033,
+  "family": "anisotropic",
+  "n": 9,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "9",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.061
+ },
+ {
+  "seed": 1000034,
+  "family": "heavy_tailed",
+  "n": 3000,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "13097972.565312201",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.27,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.606
+ },
+ {
+  "seed": 1000035,
+  "family": "sparse",
+  "n": 11,
+  "d": 2048,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "395.98328735589996",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.17,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.51
+ },
+ {
+  "seed": 1000036,
+  "family": "integer_grid",
+  "n": 37,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "111.49232812004743"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.068
+ },
+ {
+  "seed": 1000037,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.00038907552140643453"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.039
+ },
+ {
+  "seed": 1000038,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.6486486486486487,
+  "ask": {
+   "PS_RADIUS": "84.28802796044553"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.045
+ },
+ {
+  "seed": 1000039,
+  "family": "tight_clusters",
+  "n": 1,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.047
+ },
+ {
+  "seed": 1000040,
+  "family": "duplicates",
+  "n": 3000,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "0.18130360186414946"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.032
+ },
+ {
+  "seed": 1000041,
+  "family": "constant",
+  "n": 37,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.058
+ },
+ {
+  "seed": 1000042,
+  "family": "huge_offset_tiny_spread",
+  "n": 10,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "10",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.034
+ },
+ {
+  "seed": 1000043,
+  "family": "mixed_scales",
+  "n": 500,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.271
+ },
+ {
+  "seed": 1000044,
+  "family": "tiny_scale",
+  "n": 37,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.08108108108108109,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "6.854674875402986e-38",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.028
+ },
+ {
+  "seed": 1000045,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 11,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.049
+ },
+ {
+  "seed": 1000046,
+  "family": "normalized",
+  "n": 20000,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.50195,
+  "ask": {},
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.896
+ },
+ {
+  "seed": 1000047,
+  "family": "one_hot",
+  "n": 5,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "3.552713678800501e-15"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.031
+ },
+ {
+  "seed": 1000048,
+  "family": "gaussian",
+  "n": 1,
+  "d": 128,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.083
+ },
+ {
+  "seed": 1000049,
+  "family": "anisotropic",
+  "n": 5,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.043
+ },
+ {
+  "seed": 1000050,
+  "family": "heavy_tailed",
+  "n": 9,
+  "d": 1,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.031
+ },
+ {
+  "seed": 1000051,
+  "family": "sparse",
+  "n": 20000,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "19999"
+  },
+  "engine_s": 1.46,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 14.564
+ },
+ {
+  "seed": 1000052,
+  "family": "integer_grid",
+  "n": 1,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.036
+ },
+ {
+  "seed": 1000053,
+  "family": "low_rank_exact",
+  "n": 9,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "2.342850250502468"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.059
+ },
+ {
+  "seed": 1000054,
+  "family": "low_rank_noisy",
+  "n": 500,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.949
+ },
+ {
+  "seed": 1000055,
+  "family": "tight_clusters",
+  "n": 1,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.2,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.937
+ },
+ {
+  "seed": 1000056,
+  "family": "duplicates",
+  "n": 3000,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.497,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "3000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.473
+ },
+ {
+  "seed": 1000057,
+  "family": "constant",
+  "n": 37,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.02702702702702703,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.03
+ },
+ {
+  "seed": 1000058,
+  "family": "huge_offset_tiny_spread",
+  "n": 20000,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "20000",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.034
+ },
+ {
+  "seed": 1000059,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.045
+ },
+ {
+  "seed": 1000060,
+  "family": "tiny_scale",
+  "n": 500,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.526,
+  "ask": {
+   "PS_K": "503"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.236
+ },
+ {
+  "seed": 1000061,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 37,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.05405405405405406,
+  "ask": {
+   "PS_K": "37"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.47
+ },
+ {
+  "seed": 1000062,
+  "family": "normalized",
+  "n": 5,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "1.9546662322885422"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.204
+ },
+ {
+  "seed": 1000063,
+  "family": "one_hot",
+  "n": 20000,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.36,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 16.818
+ },
+ {
+  "seed": 1000064,
+  "family": "gaussian",
+  "n": 500,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.559
+ },
+ {
+  "seed": 1000065,
+  "family": "anisotropic",
+  "n": 20000,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.50145,
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.249
+ },
+ {
+  "seed": 1000066,
+  "family": "heavy_tailed",
+  "n": 9,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "12",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.042
+ },
+ {
+  "seed": 1000067,
+  "family": "sparse",
+  "n": 11,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_K": "14"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.046
+ },
+ {
+  "seed": 1000068,
+  "family": "integer_grid",
+  "n": 37,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "23.723349573858773"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.034
+ },
+ {
+  "seed": 1000069,
+  "family": "low_rank_exact",
+  "n": 10,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "114.8446809615829"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.047
+ },
+ {
+  "seed": 1000070,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "37"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.248
+ },
+ {
+  "seed": 1000071,
+  "family": "tight_clusters",
+  "n": 1,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "192.65839921812585"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.033
+ },
+ {
+  "seed": 1000072,
+  "family": "duplicates",
+  "n": 5,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.945
+ },
+ {
+  "seed": 1000073,
+  "family": "constant",
+  "n": 500,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "384.0"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.482
+ },
+ {
+  "seed": 1000074,
+  "family": "huge_offset_tiny_spread",
+  "n": 1,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "2048000000187500.0",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.491
+ },
+ {
+  "seed": 1000075,
+  "family": "mixed_scales",
+  "n": 500,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "10187494860595.232",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.35,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 10.143
+ },
+ {
+  "seed": 1000076,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.135
+ },
+ {
+  "seed": 1000077,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 3000,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "33395388566141.074"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.106
+ },
+ {
+  "seed": 1000078,
+  "family": "normalized",
+  "n": 3000,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.5013333333333333,
+  "ask": {},
+  "engine_s": 3.5,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 166.754
+ },
+ {
+  "seed": 1000079,
+  "family": "one_hot",
+  "n": 3000,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.49733333333333335,
+  "ask": {
+   "PS_RADIUS": "35.9541866335785"
+  },
+  "engine_s": 0.43,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 16.055
+ },
+ {
+  "seed": 1000080,
+  "family": "gaussian",
+  "n": 10,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.1,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-11.079173098321304",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000081,
+  "family": "anisotropic",
+  "n": 11,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "11",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.08,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.226
+ },
+ {
+  "seed": 1000082,
+  "family": "heavy_tailed",
+  "n": 500,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-84.97741911764481",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.05,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.133
+ },
+ {
+  "seed": 1000083,
+  "family": "sparse",
+  "n": 37,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-0.4678888352491488",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.961
+ },
+ {
+  "seed": 1000084,
+  "family": "integer_grid",
+  "n": 37,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.5675675675675675,
+  "ask": {
+   "PS_RADIUS": "7.621040536938287"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.61
+ },
+ {
+  "seed": 1000085,
+  "family": "low_rank_exact",
+  "n": 10,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.08,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.984
+ },
+ {
+  "seed": 1000086,
+  "family": "low_rank_noisy",
+  "n": 3000,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.5006666666666667,
+  "ask": {},
+  "engine_s": 0.11,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.072
+ },
+ {
+  "seed": 1000087,
+  "family": "tight_clusters",
+  "n": 5,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.08,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.272
+ },
+ {
+  "seed": 1000088,
+  "family": "duplicates",
+  "n": 11,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.031
+ },
+ {
+  "seed": 1000089,
+  "family": "constant",
+  "n": 5,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "27.000002145767212",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.034
+ },
+ {
+  "seed": 1000090,
+  "family": "huge_offset_tiny_spread",
+  "n": 1,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "4",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.043
+ },
+ {
+  "seed": 1000091,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.649
+ },
+ {
+  "seed": 1000092,
+  "family": "tiny_scale",
+  "n": 10,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "10"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.252
+ },
+ {
+  "seed": 1000093,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 3000,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.048,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.116
+ },
+ {
+  "seed": 1000094,
+  "family": "normalized",
+  "n": 9,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.05,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000095,
+  "family": "one_hot",
+  "n": 500,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.48,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.17,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.189
+ },
+ {
+  "seed": 1000096,
+  "family": "gaussian",
+  "n": 500,
+  "d": 2048,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.95,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 44.371
+ },
+ {
+  "seed": 1000097,
+  "family": "anisotropic",
+  "n": 1,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "22.396648169429604",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.522
+ },
+ {
+  "seed": 1000098,
+  "family": "heavy_tailed",
+  "n": 3000,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2999",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 1.68,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 72.178
+ },
+ {
+  "seed": 1000099,
+  "family": "sparse",
+  "n": 3000,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.043333333333333335,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "2.8063715745666356",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.11,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.017
+ },
+ {
+  "seed": 1000100,
+  "family": "integer_grid",
+  "n": 5,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "14.800000467300414",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.048
+ },
+ {
+  "seed": 1000101,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "9360.325437333246",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.056
+ },
+ {
+  "seed": 1000102,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.10810810810810811,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "36",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.12,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.596
+ },
+ {
+  "seed": 1000103,
+  "family": "tight_clusters",
+  "n": 3000,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.001821824952358736"
+  },
+  "engine_s": 0.12,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.821
+ },
+ {
+  "seed": 1000104,
+  "family": "duplicates",
+  "n": 20000,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.50435,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "24.993188762107277",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.13,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.789
+ },
+ {
+  "seed": 1000105,
+  "family": "constant",
+  "n": 37,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "36",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.107
+ },
+ {
+  "seed": 1000106,
+  "family": "huge_offset_tiny_spread",
+  "n": 9,
+  "d": 128,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "12"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.12
+ },
+ {
+  "seed": 1000107,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000108,
+  "family": "tiny_scale",
+  "n": 9,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "2.5036413293356534e-38"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.063
+ },
+ {
+  "seed": 1000109,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 5,
+  "d": 128,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.157
+ },
+ {
+  "seed": 1000110,
+  "family": "normalized",
+  "n": 11,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "10",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000111,
+  "family": "one_hot",
+  "n": 500,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.056,
+  "ask": {
+   "PS_K": "499"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000112,
+  "family": "gaussian",
+  "n": 37,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.843
+ },
+ {
+  "seed": 1000113,
+  "family": "anisotropic",
+  "n": 9,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "12",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.309
+ },
+ {
+  "seed": 1000114,
+  "family": "heavy_tailed",
+  "n": 20000,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.498,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 1.56,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 66.028
+ },
+ {
+  "seed": 1000115,
+  "family": "sparse",
+  "n": 20000,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "0.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.94,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 6.606
+ },
+ {
+  "seed": 1000116,
+  "family": "integer_grid",
+  "n": 11,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000117,
+  "family": "low_rank_exact",
+  "n": 11,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.09
+ },
+ {
+  "seed": 1000118,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 384,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "472.16061856876524",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.672
+ },
+ {
+  "seed": 1000119,
+  "family": "tight_clusters",
+  "n": 9,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "205437.5323582598"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.149
+ },
+ {
+  "seed": 1000120,
+  "family": "duplicates",
+  "n": 10,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.16,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.978
+ },
+ {
+  "seed": 1000121,
+  "family": "constant",
+  "n": 9,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.117
+ },
+ {
+  "seed": 1000122,
+  "family": "huge_offset_tiny_spread",
+  "n": 37,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "36",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.095
+ },
+ {
+  "seed": 1000123,
+  "family": "mixed_scales",
+  "n": 10,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "7089054692.36591"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.103
+ },
+ {
+  "seed": 1000124,
+  "family": "tiny_scale",
+  "n": 37,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "1.3134764412567184e-41"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000125,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 20000,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.5032,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "4431234624884.875",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.133
+ },
+ {
+  "seed": 1000126,
+  "family": "normalized",
+  "n": 11,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.36363636363636365,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.077
+ },
+ {
+  "seed": 1000127,
+  "family": "one_hot",
+  "n": 9,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.1111111111111111,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.108
+ },
+ {
+  "seed": 1000128,
+  "family": "gaussian",
+  "n": 1,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "3.073652443674746e-13"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.101
+ },
+ {
+  "seed": 1000129,
+  "family": "anisotropic",
+  "n": 500,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "5.092971921120656",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.19
+ },
+ {
+  "seed": 1000130,
+  "family": "heavy_tailed",
+  "n": 9,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.028471627809038225"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.077
+ },
+ {
+  "seed": 1000131,
+  "family": "sparse",
+  "n": 11,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "0.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.096
+ },
+ {
+  "seed": 1000132,
+  "family": "integer_grid",
+  "n": 10,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.1,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "829.2984974824067",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.239
+ },
+ {
+  "seed": 1000133,
+  "family": "low_rank_exact",
+  "n": 1,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.163
+ },
+ {
+  "seed": 1000134,
+  "family": "low_rank_noisy",
+  "n": 11,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.121
+ },
+ {
+  "seed": 1000135,
+  "family": "tight_clusters",
+  "n": 5,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.4,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-16.866131621781406",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.098
+ },
+ {
+  "seed": 1000136,
+  "family": "duplicates",
+  "n": 9,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.074
+ },
+ {
+  "seed": 1000137,
+  "family": "constant",
+  "n": 500,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.971
+ },
+ {
+  "seed": 1000138,
+  "family": "huge_offset_tiny_spread",
+  "n": 500,
+  "d": 5,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "5000000062500.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.131
+ },
+ {
+  "seed": 1000139,
+  "family": "mixed_scales",
+  "n": 20000,
+  "d": 1,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.50135,
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.454
+ },
+ {
+  "seed": 1000140,
+  "family": "tiny_scale",
+  "n": 1,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.201
+ },
+ {
+  "seed": 1000141,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 11,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.129
+ },
+ {
+  "seed": 1000142,
+  "family": "normalized",
+  "n": 11,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "11"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000143,
+  "family": "one_hot",
+  "n": 3000,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.69,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 28.618
+ },
+ {
+  "seed": 1000144,
+  "family": "gaussian",
+  "n": 1,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.1
+ },
+ {
+  "seed": 1000145,
+  "family": "anisotropic",
+  "n": 9,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.084
+ },
+ {
+  "seed": 1000146,
+  "family": "heavy_tailed",
+  "n": 10,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.01658262036571653"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.077
+ },
+ {
+  "seed": 1000147,
+  "family": "sparse",
+  "n": 5,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.086
+ },
+ {
+  "seed": 1000148,
+  "family": "integer_grid",
+  "n": 9,
+  "d": 128,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.4444444444444444,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.143
+ },
+ {
+  "seed": 1000149,
+  "family": "low_rank_exact",
+  "n": 500,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.173
+ },
+ {
+  "seed": 1000150,
+  "family": "low_rank_noisy",
+  "n": 20000,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.569
+ },
+ {
+  "seed": 1000151,
+  "family": "tight_clusters",
+  "n": 10,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.4,
+  "ask": {
+   "PS_RADIUS": "1.3403786586252407e-06"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000152,
+  "family": "duplicates",
+  "n": 37,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "37",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.443
+ },
+ {
+  "seed": 1000153,
+  "family": "constant",
+  "n": 1,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.05,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.669
+ },
+ {
+  "seed": 1000154,
+  "family": "huge_offset_tiny_spread",
+  "n": 1,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.081
+ },
+ {
+  "seed": 1000155,
+  "family": "mixed_scales",
+  "n": 37,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.095
+ },
+ {
+  "seed": 1000156,
+  "family": "tiny_scale",
+  "n": 1,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000157,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 3000,
+  "d": 2048,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.5003333333333333,
+  "ask": {
+   "PS_RADIUS": "3805120465583733.5"
+  },
+  "engine_s": 0.83,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 35.676
+ },
+ {
+  "seed": 1000158,
+  "family": "normalized",
+  "n": 37,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.52
+ },
+ {
+  "seed": 1000159,
+  "family": "one_hot",
+  "n": 20000,
+  "d": 5,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.08,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.39
+ },
+ {
+  "seed": 1000160,
+  "family": "gaussian",
+  "n": 5,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "2.5623849578847433",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.072
+ },
+ {
+  "seed": 1000161,
+  "family": "anisotropic",
+  "n": 10,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.074
+ },
+ {
+  "seed": 1000162,
+  "family": "heavy_tailed",
+  "n": 20000,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.152
+ },
+ {
+  "seed": 1000163,
+  "family": "sparse",
+  "n": 5,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.129
+ },
+ {
+  "seed": 1000164,
+  "family": "integer_grid",
+  "n": 3000,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.558
+ },
+ {
+  "seed": 1000165,
+  "family": "low_rank_exact",
+  "n": 10,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "124518.62050246514"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.115
+ },
+ {
+  "seed": 1000166,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.135
+ },
+ {
+  "seed": 1000167,
+  "family": "tight_clusters",
+  "n": 11,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "11"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000168,
+  "family": "duplicates",
+  "n": 5,
+  "d": 64,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.4,
+  "ask": {
+   "PS_RADIUS": "3.8546943414985435e-13"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.106
+ },
+ {
+  "seed": 1000169,
+  "family": "constant",
+  "n": 10,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000170,
+  "family": "huge_offset_tiny_spread",
+  "n": 3000,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.544
+ },
+ {
+  "seed": 1000171,
+  "family": "mixed_scales",
+  "n": 11,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.127
+ },
+ {
+  "seed": 1000172,
+  "family": "tiny_scale",
+  "n": 1,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.227
+ },
+ {
+  "seed": 1000173,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 500,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.246
+ },
+ {
+  "seed": 1000174,
+  "family": "normalized",
+  "n": 20000,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.4983,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.318
+ },
+ {
+  "seed": 1000175,
+  "family": "one_hot",
+  "n": 3000,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "0.1561736911535263",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 1.52,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 57.98
+ },
+ {
+  "seed": 1000176,
+  "family": "gaussian",
+  "n": 37,
+  "d": 2048,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.16,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.411
+ },
+ {
+  "seed": 1000177,
+  "family": "anisotropic",
+  "n": 10,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "9",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.1,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.162
+ },
+ {
+  "seed": 1000178,
+  "family": "heavy_tailed",
+  "n": 5,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-28.07160375940748",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.096
+ },
+ {
+  "seed": 1000179,
+  "family": "sparse",
+  "n": 500,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.066,
+  "ask": {},
+  "engine_s": 0.1,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.234
+ },
+ {
+  "seed": 1000180,
+  "family": "integer_grid",
+  "n": 10,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "17.999999332024935",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.046
+ },
+ {
+  "seed": 1000181,
+  "family": "low_rank_exact",
+  "n": 500,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "173451.2896683211"
+  },
+  "engine_s": 0.16,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.573
+ },
+ {
+  "seed": 1000182,
+  "family": "low_rank_noisy",
+  "n": 500,
+  "d": 5,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "9.193800567030909",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.107
+ },
+ {
+  "seed": 1000183,
+  "family": "tight_clusters",
+  "n": 9,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.103
+ },
+ {
+  "seed": 1000184,
+  "family": "duplicates",
+  "n": 3000,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.052333333333333336,
+  "ask": {
+   "PS_RADIUS": "172.4190993434965"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.102
+ },
+ {
+  "seed": 1000185,
+  "family": "constant",
+  "n": 11,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1152.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.113
+ },
+ {
+  "seed": 1000186,
+  "family": "huge_offset_tiny_spread",
+  "n": 9,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.6666666666666666,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.081
+ },
+ {
+  "seed": 1000187,
+  "family": "mixed_scales",
+  "n": 37,
+  "d": 5,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.43243243243243246,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.09
+ },
+ {
+  "seed": 1000188,
+  "family": "tiny_scale",
+  "n": 37,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "5.993967799918534e-41",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.128
+ },
+ {
+  "seed": 1000189,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 500,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.514,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "503",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.265
+ },
+ {
+  "seed": 1000190,
+  "family": "normalized",
+  "n": 1,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.454
+ },
+ {
+  "seed": 1000191,
+  "family": "one_hot",
+  "n": 37,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "36",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.184
+ },
+ {
+  "seed": 1000192,
+  "family": "gaussian",
+  "n": 10,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.6,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.118
+ },
+ {
+  "seed": 1000193,
+  "family": "anisotropic",
+  "n": 20000,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0506,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.193
+ },
+ {
+  "seed": 1000194,
+  "family": "heavy_tailed",
+  "n": 10,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.5,
+  "ask": {
+   "PS_K": "10"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.115
+ },
+ {
+  "seed": 1000195,
+  "family": "sparse",
+  "n": 1,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "289.2833247158213",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.883
+ },
+ {
+  "seed": 1000196,
+  "family": "integer_grid",
+  "n": 1,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.104
+ },
+ {
+  "seed": 1000197,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 5.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 249.308
+ },
+ {
+  "seed": 1000198,
+  "family": "low_rank_noisy",
+  "n": 20000,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.04995,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "293.4200789176729",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.11,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.998
+ },
+ {
+  "seed": 1000199,
+  "family": "tight_clusters",
+  "n": 3000,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "3000"
+  },
+  "engine_s": 0.34,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 8.005
+ },
+ {
+  "seed": 1000200,
+  "family": "duplicates",
+  "n": 11,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.13,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.806
+ },
+ {
+  "seed": 1000201,
+  "family": "constant",
+  "n": 37,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "18432.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.12,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.86
+ },
+ {
+  "seed": 1000202,
+  "family": "huge_offset_tiny_spread",
+  "n": 1,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.086
+ },
+ {
+  "seed": 1000203,
+  "family": "mixed_scales",
+  "n": 9,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.72
+ },
+ {
+  "seed": 1000204,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.081
+ },
+ {
+  "seed": 1000205,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 11,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.45454545454545453,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.136
+ },
+ {
+  "seed": 1000206,
+  "family": "normalized",
+  "n": 3000,
+  "d": 5,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "3003"
+  },
+  "engine_s": 0.27,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.778
+ },
+ {
+  "seed": 1000207,
+  "family": "one_hot",
+  "n": 5,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000208,
+  "family": "gaussian",
+  "n": 9,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.3333333333333333,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-0.32818119645478694",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.841
+ },
+ {
+  "seed": 1000209,
+  "family": "anisotropic",
+  "n": 10,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.7,
+  "ask": {
+   "PS_RADIUS": "51.942257914012615"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.101
+ },
+ {
+  "seed": 1000210,
+  "family": "heavy_tailed",
+  "n": 1,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.104
+ },
+ {
+  "seed": 1000211,
+  "family": "sparse",
+  "n": 37,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.223
+ },
+ {
+  "seed": 1000212,
+  "family": "integer_grid",
+  "n": 37,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.43243243243243246,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "37",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.14
+ },
+ {
+  "seed": 1000213,
+  "family": "low_rank_exact",
+  "n": 1,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.119
+ },
+ {
+  "seed": 1000214,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.128
+ },
+ {
+  "seed": 1000215,
+  "family": "tight_clusters",
+  "n": 500,
+  "d": 5,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.046,
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.101
+ },
+ {
+  "seed": 1000216,
+  "family": "duplicates",
+  "n": 5,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.084
+ },
+ {
+  "seed": 1000217,
+  "family": "constant",
+  "n": 1,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "4",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.344
+ },
+ {
+  "seed": 1000218,
+  "family": "huge_offset_tiny_spread",
+  "n": 5,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "4.2109375"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.273
+ },
+ {
+  "seed": 1000219,
+  "family": "mixed_scales",
+  "n": 3000,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2999",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 4.33,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 190.007
+ },
+ {
+  "seed": 1000220,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-1.1189033807310431e-39",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.182
+ },
+ {
+  "seed": 1000221,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 20000,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "25881527882373.355"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.198
+ },
+ {
+  "seed": 1000222,
+  "family": "normalized",
+  "n": 10,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "0.9640948294068614",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000223,
+  "family": "one_hot",
+  "n": 500,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.162
+ },
+ {
+  "seed": 1000224,
+  "family": "gaussian",
+  "n": 9,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "10.008926044038322"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000225,
+  "family": "anisotropic",
+  "n": 11,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.45454545454545453,
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.117
+ },
+ {
+  "seed": 1000226,
+  "family": "heavy_tailed",
+  "n": 1,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "4.770073225301985e-13"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000227,
+  "family": "sparse",
+  "n": 5,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.074
+ },
+ {
+  "seed": 1000228,
+  "family": "integer_grid",
+  "n": 1,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.077
+ },
+ {
+  "seed": 1000229,
+  "family": "low_rank_exact",
+  "n": 37,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "381.5919360076707",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.147
+ },
+ {
+  "seed": 1000230,
+  "family": "low_rank_noisy",
+  "n": 10,
+  "d": 5,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.7,
+  "ask": {
+   "PS_K": "10"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.086
+ },
+ {
+  "seed": 1000231,
+  "family": "tight_clusters",
+  "n": 10,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.262
+ },
+ {
+  "seed": 1000232,
+  "family": "duplicates",
+  "n": 1,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.242
+ },
+ {
+  "seed": 1000233,
+  "family": "constant",
+  "n": 37,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.076
+ },
+ {
+  "seed": 1000234,
+  "family": "huge_offset_tiny_spread",
+  "n": 11,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.6363636363636364,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.087
+ },
+ {
+  "seed": 1000235,
+  "family": "mixed_scales",
+  "n": 500,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.056
+ },
+ {
+  "seed": 1000236,
+  "family": "tiny_scale",
+  "n": 3000,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.8,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 36.897
+ },
+ {
+  "seed": 1000237,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 9,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "12",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.193
+ },
+ {
+  "seed": 1000238,
+  "family": "normalized",
+  "n": 37,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "4.121702978920894e-15"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.084
+ },
+ {
+  "seed": 1000239,
+  "family": "one_hot",
+  "n": 11,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.18181818181818182,
+  "ask": {
+   "PS_K": "14"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.334
+ },
+ {
+  "seed": 1000240,
+  "family": "gaussian",
+  "n": 5,
+  "d": 384,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "701.5012249804231"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.283
+ },
+ {
+  "seed": 1000241,
+  "family": "anisotropic",
+  "n": 500,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.097
+ },
+ {
+  "seed": 1000242,
+  "family": "heavy_tailed",
+  "n": 37,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.43243243243243246,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.443
+ },
+ {
+  "seed": 1000243,
+  "family": "sparse",
+  "n": 500,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "39.99512827837865",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.701
+ },
+ {
+  "seed": 1000244,
+  "family": "integer_grid",
+  "n": 11,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.089
+ },
+ {
+  "seed": 1000245,
+  "family": "low_rank_exact",
+  "n": 20000,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.94,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 42.94
+ },
+ {
+  "seed": 1000246,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.286
+ },
+ {
+  "seed": 1000247,
+  "family": "tight_clusters",
+  "n": 10,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "109702.98839677298"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.134
+ },
+ {
+  "seed": 1000248,
+  "family": "duplicates",
+  "n": 37,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.095
+ },
+ {
+  "seed": 1000249,
+  "family": "constant",
+  "n": 3000,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.666
+ },
+ {
+  "seed": 1000250,
+  "family": "huge_offset_tiny_spread",
+  "n": 9,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "64000000062000.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.105
+ },
+ {
+  "seed": 1000251,
+  "family": "mixed_scales",
+  "n": 9,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "12"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.081
+ },
+ {
+  "seed": 1000252,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000253,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 1,
+  "d": 2048,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "15.504104509949684"
+  },
+  "engine_s": 0.19,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.44
+ },
+ {
+  "seed": 1000254,
+  "family": "normalized",
+  "n": 3000,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.051,
+  "ask": {},
+  "engine_s": 0.56,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 23.549
+ },
+ {
+  "seed": 1000255,
+  "family": "one_hot",
+  "n": 37,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.152
+ },
+ {
+  "seed": 1000256,
+  "family": "gaussian",
+  "n": 11,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-0.6604016954500427",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.076
+ },
+ {
+  "seed": 1000257,
+  "family": "anisotropic",
+  "n": 3000,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.04833333333333333,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.145
+ },
+ {
+  "seed": 1000258,
+  "family": "heavy_tailed",
+  "n": 1,
+  "d": 5,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "2.3095798424961993"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000259,
+  "family": "sparse",
+  "n": 20000,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.31,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 14.0
+ },
+ {
+  "seed": 1000260,
+  "family": "integer_grid",
+  "n": 11,
+  "d": 8,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "35.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.093
+ },
+ {
+  "seed": 1000261,
+  "family": "low_rank_exact",
+  "n": 500,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-5166.4588483434745",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.41
+ },
+ {
+  "seed": 1000262,
+  "family": "low_rank_noisy",
+  "n": 37,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.13
+ },
+ {
+  "seed": 1000263,
+  "family": "tight_clusters",
+  "n": 10,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.171
+ },
+ {
+  "seed": 1000264,
+  "family": "duplicates",
+  "n": 37,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.02702702702702703,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.257
+ },
+ {
+  "seed": 1000265,
+  "family": "constant",
+  "n": 20000,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.071
+ },
+ {
+  "seed": 1000266,
+  "family": "huge_offset_tiny_spread",
+  "n": 20000,
+  "d": 5,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.4969,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "20003",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.71,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.04
+ },
+ {
+  "seed": 1000267,
+  "family": "mixed_scales",
+  "n": 10,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.262
+ },
+ {
+  "seed": 1000268,
+  "family": "tiny_scale",
+  "n": 20000,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.37,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 16.292
+ },
+ {
+  "seed": 1000269,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 11,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.238
+ },
+ {
+  "seed": 1000270,
+  "family": "normalized",
+  "n": 10,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1.0",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.087
+ },
+ {
+  "seed": 1000271,
+  "family": "one_hot",
+  "n": 9,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.099
+ },
+ {
+  "seed": 1000272,
+  "family": "gaussian",
+  "n": 37,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.075
+ },
+ {
+  "seed": 1000273,
+  "family": "anisotropic",
+  "n": 500,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.17
+ },
+ {
+  "seed": 1000274,
+  "family": "heavy_tailed",
+  "n": 10,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.034
+ },
+ {
+  "seed": 1000275,
+  "family": "sparse",
+  "n": 10,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.7,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.06
+ },
+ {
+  "seed": 1000276,
+  "family": "integer_grid",
+  "n": 10,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "66.42759323120117",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.06
+ },
+ {
+  "seed": 1000277,
+  "family": "low_rank_exact",
+  "n": 9,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.081
+ },
+ {
+  "seed": 1000278,
+  "family": "low_rank_noisy",
+  "n": 5,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.05905935170956354"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.043
+ },
+ {
+  "seed": 1000279,
+  "family": "tight_clusters",
+  "n": 5,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.4,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.054
+ },
+ {
+  "seed": 1000280,
+  "family": "duplicates",
+  "n": 5,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.069
+ },
+ {
+  "seed": 1000281,
+  "family": "constant",
+  "n": 11,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "16.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.051
+ },
+ {
+  "seed": 1000282,
+  "family": "huge_offset_tiny_spread",
+  "n": 37,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.071
+ },
+ {
+  "seed": 1000283,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.117
+ },
+ {
+  "seed": 1000284,
+  "family": "tiny_scale",
+  "n": 500,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.105
+ },
+ {
+  "seed": 1000285,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 5,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "5"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.186
+ },
+ {
+  "seed": 1000286,
+  "family": "normalized",
+  "n": 9,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.6666666666666666,
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.108
+ },
+ {
+  "seed": 1000287,
+  "family": "one_hot",
+  "n": 1,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.069
+ },
+ {
+  "seed": 1000288,
+  "family": "gaussian",
+  "n": 10,
+  "d": 8,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.428
+ },
+ {
+  "seed": 1000289,
+  "family": "anisotropic",
+  "n": 10,
+  "d": 384,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.313
+ },
+ {
+  "seed": 1000290,
+  "family": "heavy_tailed",
+  "n": 1,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.0"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.17
+ },
+ {
+  "seed": 1000291,
+  "family": "sparse",
+  "n": 3000,
+  "d": 1024,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "76.8447217014886"
+  },
+  "engine_s": 0.75,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 17.366
+ },
+ {
+  "seed": 1000292,
+  "family": "integer_grid",
+  "n": 9,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "48.00985771417618",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.097
+ },
+ {
+  "seed": 1000293,
+  "family": "low_rank_exact",
+  "n": 10,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.5,
+  "ask": {
+   "PS_RADIUS": "8.52900993632852"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.076
+ },
+ {
+  "seed": 1000294,
+  "family": "low_rank_noisy",
+  "n": 1,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.083
+ },
+ {
+  "seed": 1000295,
+  "family": "tight_clusters",
+  "n": 20000,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "78284.04388640884"
+  },
+  "engine_s": 4.46,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 180.672
+ },
+ {
+  "seed": 1000296,
+  "family": "duplicates",
+  "n": 500,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "167.9587275014677"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.188
+ },
+ {
+  "seed": 1000297,
+  "family": "constant",
+  "n": 10,
+  "d": 2048,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "1.866169441200327e-10"
+  },
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.891
+ },
+ {
+  "seed": 1000298,
+  "family": "huge_offset_tiny_spread",
+  "n": 10,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "8000000000000.0",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.107
+ },
+ {
+  "seed": 1000299,
+  "family": "mixed_scales",
+  "n": 10,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "39966884836430.12"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.188
+ },
+ {
+  "seed": 1000300,
+  "family": "tiny_scale",
+  "n": 37,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.085
+ },
+ {
+  "seed": 1000301,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 1,
+  "d": 33,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.125
+ },
+ {
+  "seed": 1000302,
+  "family": "normalized",
+  "n": 1,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.086
+ },
+ {
+  "seed": 1000303,
+  "family": "one_hot",
+  "n": 37,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.09
+ },
+ {
+  "seed": 1000304,
+  "family": "gaussian",
+  "n": 5,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "8"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.087
+ },
+ {
+  "seed": 1000305,
+  "family": "anisotropic",
+  "n": 1,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 6.42
+ },
+ {
+  "seed": 1000306,
+  "family": "heavy_tailed",
+  "n": 37,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1297.9596706623302",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.09
+ },
+ {
+  "seed": 1000307,
+  "family": "sparse",
+  "n": 3000,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.2294706865031444"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.013
+ },
+ {
+  "seed": 1000308,
+  "family": "integer_grid",
+  "n": 5,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "4665.819605917262",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.521
+ },
+ {
+  "seed": 1000309,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.777
+ },
+ {
+  "seed": 1000310,
+  "family": "low_rank_noisy",
+  "n": 500,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.048,
+  "ask": {
+   "PS_K": "500"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.131
+ },
+ {
+  "seed": 1000311,
+  "family": "tight_clusters",
+  "n": 10,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.242
+ },
+ {
+  "seed": 1000312,
+  "family": "duplicates",
+  "n": 10,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "10",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.104
+ },
+ {
+  "seed": 1000313,
+  "family": "constant",
+  "n": 5,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.2,
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000314,
+  "family": "huge_offset_tiny_spread",
+  "n": 11,
+  "d": 64,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.7272727272727273,
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.105
+ },
+ {
+  "seed": 1000315,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-0.0003188893839258743",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000316,
+  "family": "tiny_scale",
+  "n": 10,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.095
+ },
+ {
+  "seed": 1000317,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 5,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "318594182914.2579"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.112
+ },
+ {
+  "seed": 1000318,
+  "family": "normalized",
+  "n": 5,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "2.4201399098784675"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000319,
+  "family": "one_hot",
+  "n": 3000,
+  "d": 384,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.041666666666666664,
+  "ask": {
+   "PS_K": "3003"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.947
+ },
+ {
+  "seed": 1000320,
+  "family": "gaussian",
+  "n": 11,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.7272727272727273,
+  "ask": {
+   "PS_RADIUS": "39.66488650586887"
+  },
+  "engine_s": 0.19,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 6.321
+ },
+ {
+  "seed": 1000321,
+  "family": "anisotropic",
+  "n": 500,
+  "d": 384,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "12.382371025843044",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.757
+ },
+ {
+  "seed": 1000322,
+  "family": "heavy_tailed",
+  "n": 500,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.151
+ },
+ {
+  "seed": 1000323,
+  "family": "sparse",
+  "n": 3000,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000324,
+  "family": "integer_grid",
+  "n": 9,
+  "d": 384,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1276.9999975562096",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.289
+ },
+ {
+  "seed": 1000325,
+  "family": "low_rank_exact",
+  "n": 500,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "503"
+  },
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.304
+ },
+ {
+  "seed": 1000326,
+  "family": "low_rank_noisy",
+  "n": 500,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.044,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.108
+ },
+ {
+  "seed": 1000327,
+  "family": "tight_clusters",
+  "n": 5,
+  "d": 2,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "423.5483931318474",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.082
+ },
+ {
+  "seed": 1000328,
+  "family": "duplicates",
+  "n": 20000,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "115.3523117043187"
+  },
+  "engine_s": 0.38,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.755
+ },
+ {
+  "seed": 1000329,
+  "family": "constant",
+  "n": 20000,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0511,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.05,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.787
+ },
+ {
+  "seed": 1000330,
+  "family": "huge_offset_tiny_spread",
+  "n": 10,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "10",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.095
+ },
+ {
+  "seed": 1000331,
+  "family": "mixed_scales",
+  "n": 3000,
+  "d": 2048,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "42647082462223.5"
+  },
+  "engine_s": 0.23,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 7.096
+ },
+ {
+  "seed": 1000332,
+  "family": "tiny_scale",
+  "n": 500,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "-3.82405905463626e-42",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.323
+ },
+ {
+  "seed": 1000333,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 20000,
+  "d": 3,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.516
+ },
+ {
+  "seed": 1000334,
+  "family": "normalized",
+  "n": 500,
+  "d": 16,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.056,
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.12
+ },
+ {
+  "seed": 1000335,
+  "family": "one_hot",
+  "n": 1,
+  "d": 2,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.083
+ },
+ {
+  "seed": 1000336,
+  "family": "gaussian",
+  "n": 11,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "64.42234061163823",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.119
+ },
+ {
+  "seed": 1000337,
+  "family": "anisotropic",
+  "n": 37,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000338,
+  "family": "heavy_tailed",
+  "n": 9,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "71.47957193110136"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000339,
+  "family": "sparse",
+  "n": 3000,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.056,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "2",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.18,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 8.621
+ },
+ {
+  "seed": 1000340,
+  "family": "integer_grid",
+  "n": 10,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.033
+ },
+ {
+  "seed": 1000341,
+  "family": "low_rank_exact",
+  "n": 37,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.5135135135135135,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.1
+ },
+ {
+  "seed": 1000342,
+  "family": "low_rank_noisy",
+  "n": 11,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "8322.500012745475",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.14,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.301
+ },
+ {
+  "seed": 1000343,
+  "family": "tight_clusters",
+  "n": 20000,
+  "d": 3,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.665
+ },
+ {
+  "seed": 1000344,
+  "family": "duplicates",
+  "n": 10,
+  "d": 64,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "9"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.105
+ },
+ {
+  "seed": 1000345,
+  "family": "constant",
+  "n": 11,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.45454545454545453,
+  "ask": {
+   "PS_RADIUS": "1024.0"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.103
+ },
+ {
+  "seed": 1000346,
+  "family": "huge_offset_tiny_spread",
+  "n": 20000,
+  "d": 8,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "20000"
+  },
+  "engine_s": 1.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 6.283
+ },
+ {
+  "seed": 1000347,
+  "family": "mixed_scales",
+  "n": 20000,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.04545,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "2650787088548.844",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.12,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.994
+ },
+ {
+  "seed": 1000348,
+  "family": "tiny_scale",
+  "n": 1,
+  "d": 64,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.115
+ },
+ {
+  "seed": 1000349,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 5,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.896
+ },
+ {
+  "seed": 1000350,
+  "family": "normalized",
+  "n": 10,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.147
+ },
+ {
+  "seed": 1000351,
+  "family": "one_hot",
+  "n": 37,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.4594594594594595,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.103
+ },
+ {
+  "seed": 1000352,
+  "family": "gaussian",
+  "n": 20000,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.27,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 12.301
+ },
+ {
+  "seed": 1000353,
+  "family": "anisotropic",
+  "n": 20000,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.50315,
+  "ask": {},
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.399
+ },
+ {
+  "seed": 1000354,
+  "family": "heavy_tailed",
+  "n": 10,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "0.0"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.085
+ },
+ {
+  "seed": 1000355,
+  "family": "sparse",
+  "n": 9,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.101
+ },
+ {
+  "seed": 1000356,
+  "family": "integer_grid",
+  "n": 20000,
+  "d": 128,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.326
+ },
+ {
+  "seed": 1000357,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 2048,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "17420.45852744701",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.23,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.566
+ },
+ {
+  "seed": 1000358,
+  "family": "low_rank_noisy",
+  "n": 500,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.242
+ },
+ {
+  "seed": 1000359,
+  "family": "tight_clusters",
+  "n": 9,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "9"
+  },
+  "engine_s": 0.03,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.908
+ },
+ {
+  "seed": 1000360,
+  "family": "duplicates",
+  "n": 3000,
+  "d": 128,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.508,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 4.414
+ },
+ {
+  "seed": 1000361,
+  "family": "constant",
+  "n": 10,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.077
+ },
+ {
+  "seed": 1000362,
+  "family": "huge_offset_tiny_spread",
+  "n": 11,
+  "d": 128,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.136
+ },
+ {
+  "seed": 1000363,
+  "family": "mixed_scales",
+  "n": 37,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.732
+ },
+ {
+  "seed": 1000364,
+  "family": "tiny_scale",
+  "n": 1,
+  "d": 64,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "1.2061058178347252e-38",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.122
+ },
+ {
+  "seed": 1000365,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 9,
+  "d": 1,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.08
+ },
+ {
+  "seed": 1000366,
+  "family": "normalized",
+  "n": 500,
+  "d": 33,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.522,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.541
+ },
+ {
+  "seed": 1000367,
+  "family": "one_hot",
+  "n": 9,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "12"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.075
+ },
+ {
+  "seed": 1000368,
+  "family": "gaussian",
+  "n": 37,
+  "d": 2,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "36"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000369,
+  "family": "anisotropic",
+  "n": 3000,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.11,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 3.511
+ },
+ {
+  "seed": 1000370,
+  "family": "heavy_tailed",
+  "n": 500,
+  "d": 64,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.04,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.546
+ },
+ {
+  "seed": 1000371,
+  "family": "sparse",
+  "n": 11,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_RADIUS": "0.03449652188861406"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.099
+ },
+ {
+  "seed": 1000372,
+  "family": "integer_grid",
+  "n": 1,
+  "d": 16,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.045
+ },
+ {
+  "seed": 1000373,
+  "family": "low_rank_exact",
+  "n": 3000,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "17268.54071358648",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.09,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.142
+ },
+ {
+  "seed": 1000374,
+  "family": "low_rank_noisy",
+  "n": 11,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.092
+ },
+ {
+  "seed": 1000375,
+  "family": "tight_clusters",
+  "n": 3000,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_MIN_IP": "266.469288146455",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.226
+ },
+ {
+  "seed": 1000376,
+  "family": "duplicates",
+  "n": 500,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 5.545
+ },
+ {
+  "seed": 1000377,
+  "family": "constant",
+  "n": 1,
+  "d": 1024,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "9.765699360286817e-11"
+  },
+  "engine_s": 0.05,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.854
+ },
+ {
+  "seed": 1000378,
+  "family": "huge_offset_tiny_spread",
+  "n": 1,
+  "d": 33,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.098
+ },
+ {
+  "seed": 1000379,
+  "family": "mixed_scales",
+  "n": 5,
+  "d": 384,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.572
+ },
+ {
+  "seed": 1000380,
+  "family": "tiny_scale",
+  "n": 3000,
+  "d": 128,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.15,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 6.716
+ },
+ {
+  "seed": 1000381,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 20000,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "l2"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.649
+ },
+ {
+  "seed": 1000382,
+  "family": "normalized",
+  "n": 500,
+  "d": 1,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.496,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.145
+ },
+ {
+  "seed": 1000383,
+  "family": "one_hot",
+  "n": 20000,
+  "d": 8,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "100",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.088
+ },
+ {
+  "seed": 1000384,
+  "family": "gaussian",
+  "n": 20000,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.11,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.489
+ },
+ {
+  "seed": 1000385,
+  "family": "anisotropic",
+  "n": 1,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_K": "100"
+  },
+  "engine_s": 0.06,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.247
+ },
+ {
+  "seed": 1000386,
+  "family": "heavy_tailed",
+  "n": 500,
+  "d": 1024,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 2.458
+ },
+ {
+  "seed": 1000387,
+  "family": "sparse",
+  "n": 11,
+  "d": 1,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.16
+ },
+ {
+  "seed": 1000388,
+  "family": "integer_grid",
+  "n": 500,
+  "d": 16,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "5.489"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.114
+ },
+ {
+  "seed": 1000389,
+  "family": "low_rank_exact",
+  "n": 37,
+  "d": 5,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.079
+ },
+ {
+  "seed": 1000390,
+  "family": "low_rank_noisy",
+  "n": 3000,
+  "d": 1024,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "mask": 0.045,
+  "ask": {
+   "PS_RADIUS": "9.356648052728668"
+  },
+  "engine_s": 0.07,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 1.664
+ },
+ {
+  "seed": 1000391,
+  "family": "tight_clusters",
+  "n": 37,
+  "d": 128,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.317
+ },
+ {
+  "seed": 1000392,
+  "family": "duplicates",
+  "n": 500,
+  "d": 1,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.178
+ },
+ {
+  "seed": 1000393,
+  "family": "constant",
+  "n": 3000,
+  "d": 16,
+  "levels": "2,3,4,6",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.02,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.796
+ },
+ {
+  "seed": 1000394,
+  "family": "huge_offset_tiny_spread",
+  "n": 11,
+  "d": 384,
+  "levels": "4,5,6,8",
+  "status": "ok",
+  "ask": {},
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.34
+ },
+ {
+  "seed": 1000395,
+  "family": "mixed_scales",
+  "n": 9,
+  "d": 33,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "mask": 0.0,
+  "ask": {
+   "PS_METRIC": "ip",
+   "PS_K": "1000",
+   "PS_IP_BOUNDS": "native"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.132
+ },
+ {
+  "seed": 1000396,
+  "family": "tiny_scale",
+  "n": 11,
+  "d": 3,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "2"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.086
+ },
+ {
+  "seed": 1000397,
+  "family": "huge_scale_near_duplicate_queries",
+  "n": 1,
+  "d": 1,
+  "levels": "3,4,5,7",
+  "status": "ok",
+  "ask": {
+   "PS_K": "1"
+  },
+  "engine_s": 0.0,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.074
+ },
+ {
+  "seed": 1000398,
+  "family": "normalized",
+  "n": 11,
+  "d": 2,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "mask": 0.7272727272727273,
+  "ask": {
+   "PS_K": "1000"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.099
+ },
+ {
+  "seed": 1000399,
+  "family": "one_hot",
+  "n": 500,
+  "d": 3,
+  "levels": "1,2,3,4",
+  "status": "ok",
+  "ask": {
+   "PS_RADIUS": "4.544469094863348e-15"
+  },
+  "engine_s": 0.01,
+  "bound_violations": 0,
+  "violations": 0,
+  "perf": 0.127
+ }
+]
