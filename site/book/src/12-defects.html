@@ -101,3 +101,35 @@ DELETE /v1/collections/c
 <p>Two more found this round: one write of metadata nested 500 deep made a collection unreadable, and a <code>$regex</code> filter could run for hours (it now runs in linear time).</p>
 <p class="kicker">Sources: security/store-fuzz-results.json · tests/test_security.py</p>
 </section>
+
+<section class="page" data-title="The record that changed behind the engine's back">
+<h2>The record that changed behind the engine's back</h2>
+<p>Found in review of the speed-up (chapter 2), not by a test. In Python a dict passed to a function is not copied: both sides hold the <b>same object</b>. The engine stored the dict it was given.</p>
+<pre>meta = {"g": 1}
+coll.upsert("a", vec, meta)
+meta["g"] = 7          # the caller edits its own dict
+                       # ...and the stored record changed</pre>
+<p>It was worse on the way out. A search hit carried the stored dict itself, so a reader who tidied up its result changed the database:</p>
+<pre>hit = coll.search(q, k=1).hits[0]
+hit.metadata["g"] = 7
+coll.search(q, filter={"g": 1})
+  → record "a" no longer matches</pre>
+<p>The payload index (which answers <code>g == 1</code> quickly) was not told. Memory said 7, the index said 1, the <b>disk said 1</b>. They agreed again only after a restart.</p>
+<p><b>Fix:</b> the engine keeps its own copy at write, made by the same JSON round trip that crash recovery would read, and hands out copies. The regression test is in <code>tests/test_fast_paths.py</code>.</p>
+</section>
+
+<section class="page" data-title="Scores that depend on the machine">
+<h2>Scores that depend on the machine</h2>
+<p>Open, not fixed. The engine promises exact answers, which needs one definition of "the score". Two measurements say it does not yet have one.</p>
+<p><b>First.</b> With the optional Rust kernel installed, the same query and vector gave different float32 score bits by path: small candidate sets used Rust, large ones NumPy.</p>
+<table>
+<tr><th>Metric</th><th>Scores that differed</th></tr>
+<tr><td>L2</td><td>14 of 40</td></tr>
+<tr><td>Cosine</td><td>31 of 40</td></tr>
+</table>
+<p>A last-bit difference can swap two near-equal results, so the answer depends on the path.</p>
+<p><b>Second.</b> NumPy's matrix-vector product through OpenBLAS, with all cores, took 7,881 µs (millionths of a second) for 20,000 x 128 values on a 4-core machine with one busy core. With one or two BLAS threads it took 205 to 369 µs.</p>
+<p><b>The planned fix</b> is the one the prototype already uses: one canonical score (float64, fixed index order), with the fast pass only as a <i>bound</i> that decides which records need the canonical score. Work in progress; no result is claimed here.</p>
+<p class="kicker">Sources: RESULTS.md R13 · PROVE.md hazard register, phase B step 1</p>
+</section>
+

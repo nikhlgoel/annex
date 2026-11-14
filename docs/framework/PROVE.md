@@ -1,13 +1,15 @@
 # PROVE v5: a proof-carrying memory engine for AI systems
 
-- **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6, 7, 9 and 10 (phase A4: AVX2 and NEON
+- **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6, 7, 9, 10 and 11-13 (phase A4: AVX2 and NEON
   kernels, any k, radius and inner-product queries, native inner-product bounds in the prototype; R20 in
   the engine). Core prototype in `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18
   and R21 (round 5), erasure (R19) for a single store, its backups and its Raft replicas, filter
   diagnostics, compare-and-set and protected mode (round 6), authority-scoped memory (R20: principals,
-  scopes, promotion, per-scope lexical statistics; round 10). The rest is not.
+  scopes, promotion, per-scope lexical statistics; round 10), the MCP server with fixed descriptors (round 11),
+  per-principal budgets and quotas (round 12), and search fast paths with one metadata-aliasing defect fixed
+  (round 13). The rest is not.
 - **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
-- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-10. Numbers are measured there or cited;
+- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-13. Numbers are measured there or cited;
   extrapolations are labelled.
 - **How this version was made**: v4's six open problems were each built and then attacked under deployment
   conditions (other machines, other clients, many writers, delayed networks, hostile users). Building the
@@ -191,7 +193,7 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | AI client ▲ | Typo'd field, wrong type, wrong case in a filter → silent empty answer | N5; round 6 | Filter diagnostics attached to the answer; `strict=True` raises | T |
 | AI client | Metric or normalisation mismatch (dot vs cosine; unnormalised query) | reasoning | Metric fixed per collection; cosine normalises at ingest and query; certificate states the metric | D |
 | AI client | Token budget measured with the wrong tokenizer | reasoning | Contract carries tokenizer id; counts are per tokenizer | D |
-| AI client | Agent requests huge k or floods queries | reasoning | Per-tenant budgets; partial certificates | D |
+| AI client ▲ | Agent requests huge k or floods queries | reasoning; round 12 | Per-principal `requests_per_minute`, `write_records_per_minute`, `max_records`, `max_k` (token buckets, atomic quota; HTTP, MCP and library). Gaps: quotas count records, not bytes; tokens are not refunded for a rejected write; limits are per process. Partial certificates remain designed | T (limits; 37 tests), D (partial certificates) |
 | AI client | Agent re-ingests its own outputs (memory pollution loops) | reasoning | Provenance marks model-generated writes; duplicate groups; caps per source in output | D |
 | AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2; round 10 | R20: scope from write authority; provenance on every hit. Entity filters alone delivered the injection to 100% of victim queries; with scopes it reaches the victim 0 times, through any filter, lexical or hybrid | T (retrieval layer, in the engine: regression test in the library and over HTTP) |
 | AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T |
@@ -199,10 +201,12 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | Interface ▲ | Path traversal through collection names; ids rewritten by HTTP clients; URL-shaped ids | round 5 B1-B3 | R18 | T |
 | Interface ▲ | API unauthenticated unless a key is set | round 5 H2; round 6 | Protected mode: loopback only without a key; constant-time key check; principals file with per-principal scopes (R20), keys stored hashed; a scoped collection is refused without principals | T |
 | Security ▲ | Lexical statistics side channel: BM25 scores used collection-wide N and document frequencies, so one probe document in its own scope revealed the collection size (51, truth 51) and the exact number of other tenants' documents holding each probed word | round 10 | Scoped callers get statistics of the index they would have if they held only what they may read (R20); diagnostics from visible scopes only | T (found, fixed; scores equal before and after another tenant writes, deletes and erases) |
-| Security ▲ | Crowding: a tenant fills another tenant's query neighbourhoods with its own records | round 10 (`security/crowding.py`) | Scope confinement keeps the victim's results (recall 0.98-1.0, no foreign hits); cost rises 3.4x. Per-principal quotas and an index per scope are open | T (results), O (cost) |
-| Security ▲ | Version-sequence and timing side channels: record versions come from one collection-wide sequence (gaps show other tenants' write volume); response time is not equalised | round 10 | Documented; per-scope version sequences and per-principal budgets are open | O (documented) |
+| Security ▲ | Crowding: a tenant fills another tenant's query neighbourhoods with its own records | round 10 (`security/crowding.py`) | Scope confinement keeps the victim's results (recall 0.98-1.0, no foreign hits); unbounded, cost rose 3.4x. Round 12: with `max_records = 200` an attacker trying 1,000 writes lands exactly 200 and the victim's results are unchanged. An index per scope is still open | T (results, quota-bounded cost), O (index per scope) |
+| Security ▲ | Version-sequence and timing side channels: record versions come from one collection-wide sequence (gaps show other tenants' write volume); response time is not equalised | round 10 | Documented; per-scope version sequences are open (per-principal budgets exist since round 12 but do not equalise time) | O (documented) |
+| Engine ▲ | Stored metadata aliased with the caller's dict and with returned hits: mutating either changed the stored record in memory and left the payload index stale (a record written with g=1 stopped matching g=1) while the disk kept the truth | round 13 review (`tests/test_fast_paths.py`) | The engine copies at write (the JSON round trip recovery would read) and returns copies | T (found, fixed, regression test) |
+| Numerics ▲ | Score bits depend on the backend: with the optional Rust kernel installed, 14 of 40 L2 and 31 of 40 cosine float32 scores differed between the Rust path (small candidate sets) and NumPy (large ones); NumPy's matrix-vector product with all BLAS threads was 7,881 us against 205-369 us with one or two on a busy 4-core machine | round 13 | One canonical score definition (float64, index order), the fast pass used only as a bound, as in the proof-scan prototype; phase B step 1, in progress | O (found; fix in progress) |
 | Interface ▲ | Raft endpoint accepted envelopes from anyone | round 6 | Same authentication as the API; the transport sends the key | T |
-| Protocol | MCP tool poisoning, descriptor changes after approval | [arXiv 2512.06556](https://arxiv.org/html/2512.06556v1), [2603.22489](https://arxiv.org/abs/2603.22489) | Static, versioned tool descriptors; least privilege; no server-initiated sampling | D |
+| Protocol | MCP tool poisoning, descriptor changes after approval | [arXiv 2512.06556](https://arxiv.org/html/2512.06556v1), [2603.22489](https://arxiv.org/abs/2603.22489) | Static, versioned tool descriptors pinned by a SHA-256 digest and a golden test (`DESCRIPTOR_VERSION`, `src/annex/mcp.py`); the list is identical for every principal, mode and database content; strict schemas; one principal authenticated at startup; no server-initiated requests (round 11, 70 tests) | T |
 | Security | Embedding inversion | ALGEN | Per-tenant encryption at rest | D |
 | Security ▲ | Black-Hole and hubness poisoning | [arXiv 2604.05480](https://arxiv.org/abs/2604.05480); round 5 A1 | Centroid screens as signals (block 62-99%); per-source caps (≤ 1 of 10 slots); R20 for shared scopes (implemented, round 10) | T (partial) |
 | Network | Partition, high latency, lossy links | reasoning | Consistency level in the contract; Raft; certificates state what was delivered | D |
@@ -257,8 +261,9 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 1. **Crypto-erasure**: per-scope keys held outside the storage medium, so destroying a key erases data on
    SSDs, copy-on-write filesystems, storage snapshots and backups, which zero-filling cannot reach.
 2. ~~**Authority-scoped memory (R20)**~~ **Done in round 10** (RESULTS R10): principals, scopes, promotion,
-   per-scope lexical statistics. Open from it: **per-principal budgets and rate limits** (an authenticated
-   tenant can still flood queries and writes), and **per-scope version sequences** (record versions come
+   per-scope lexical statistics. Open from it: **per-principal budgets and rate limits**, now **done in round 12**
+   (RESULTS R12: token buckets, an atomic record quota, `max_k`; open from it: byte quotas, limits shared
+   across replicas), and **per-scope version sequences** (record versions come
    from one collection-wide sequence, so gaps show other tenants' write volume; response timing is also
    not equalised).
 3. ~~**Native inner-product bounds**~~ **Done in round 9** (RESULTS R9): native bounds are chosen when the
@@ -268,8 +273,8 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
    is by CV.
 4. **Autotuner in Rust**, per-machine calibration, and validation on a second, real machine (ARM ran only
    under emulation, so NEON's speed is unmeasured).
-5. **Agent interfaces**: an MCP server with static descriptors (compare-and-set and filter diagnostics are
-   done). Run the TLA+ specification under TLC.
+5. ~~**Agent interfaces**~~ The MCP server with static descriptors is **done in round 11** (RESULTS R11;
+   compare-and-set and filter diagnostics were done earlier). Run the TLA+ specification under TLC.
 6. **First-pass speed** beyond the round 7 lane masks (AVX-512 first pass 4.2 ms at SIFT 1M, 1 thread).
 7. **End-to-end quality**: LongMemEval and QA with a fixed LLM.
 
@@ -279,8 +284,8 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 |---|---|---|
 | A3 | Autotuner + cost model; ARM and WASM determinism | **Met in round 5** (19/20, 95% within 20%; 52/52 identical) |
 | A4 | Faster 16-bit kernel; NEON/AVX2; k/MIPS/range; tuner in Rust | Kernels, any k, radius and inner product **met in round 7** (76 + 304 runs identical; 640 + 400 checks exact). Native inner-product bounds **met in round 9** (456 cross-architecture runs, 400 fuzz scenarios, 0 violations). Open: tuner in Rust on a second machine |
-| B | Port into the engine behind `Collection`, with space guard and filter diagnostics, keeping R16-R21 | All verification-program gates, including the abuse suites |
-| C | Contracts, certificates, consistency levels, strict mode, MCP server with static descriptors | Every query meets its contract or reports why |
+| B | Port into the engine behind `Collection`, with space guard and filter diagnostics, keeping R16-R21 | All verification-program gates, including the abuse suites. Step 1, **canonical scores in the engine** (one float64 score definition; fast pass only as a bound; see the round 13 row of the hazard register): in progress. Search fast paths with identical result digests: done (R13) |
+| C | Contracts, certificates, consistency levels, strict mode, MCP server with static descriptors | Every query meets its contract or reports why. MCP server with pinned descriptors: **met in round 11** (R11); contracts and certificates in the engine remain open |
 | D | Retention semantics incl. erasure-with-redaction | Model-checked semantics; temporal and erasure suites |
 | E | Hybrid, quality hooks, packing | Each hook beats its baseline |
 | F | Security: isolation, encryption, reproduced attacks | Red-team results |

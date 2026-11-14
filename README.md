@@ -144,6 +144,21 @@ curl -s localhost:9101/v1/raft/status | python -m json.tool
 Each node serves the ordinary API plus `/v1/raft/message`. Writes sent to a
 follower are refused with the current leader's id.
 
+### MCP server
+
+An agent can use a database as memory over the Model Context Protocol (stdio). The
+server runs as one principal, with the scopes and limits that principal was given:
+
+```bash
+annex principal new agent1 --write user:alice --read user:alice --file principals.json
+ANNEX_MCP_KEY=<key printed above> annex mcp --path ./db --principals principals.json
+annex mcp --print-descriptors     # the five tools and their pinned digest
+```
+
+Add `--read-only` to refuse writes, and `--embedder hash` if the agent sends only
+text (hashing gives lexical overlap, not semantic similarity). The tool list is
+fixed and digest-pinned; see [SECURITY.md](SECURITY.md#mcp-server).
+
 ## Measured performance
 
 20,000 clustered 128-dimensional vectors, 200 queries, *k* = 10,

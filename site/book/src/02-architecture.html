@@ -56,10 +56,56 @@
 <p>An update allocates a new key and stamps the old one with the commit that killed it. A snapshot is just a number; a version is visible when <code>born &lt;= snapshot &lt; dead</code>. That is why readers never wait for writers.</p>
 </section>
 
-<section class="page" data-title="How it compares today">
-<h2>How it compares today</h2>
-<p>Same data, same graph settings (M = 16, efConstruction = 200), one thread, against two C++ libraries.</p>
-<!-- include: charts/baseline.svg -->
-<p>ANNEX reaches the same recall, but its Python graph walk is <b>10 to 20 times slower</b> per query, and it inserts only about <b>130 vectors a second</b>. That gap is why the framework in the next chapters moves the hot path to a Rust kernel and asks a sharper question than speed: can the answer be <i>proved</i>?</p>
-<p class="kicker" style="margin-top:.6em">Source: benchmarks/baseline-sift-n20000.json</p>
+<section class="page" data-title="Where the time went">
+<h2>Where the time went</h2>
+<p>To make a program faster, first <b>profile</b> it: measure which lines the time is spent in. Guessing is usually wrong. ANNEX's flat index scans every vector, so the guess was "the distance arithmetic". For 20,000 vectors of 128 numbers, unfiltered, the profile said otherwise: about <b>85%</b> of the time was one Python call <i>per stored version</i> asking "may this snapshot see you?"</p>
+<p>The rule is the one above: visible when <code>born &lt;= snapshot &lt; dead</code>. A worked case, with the snapshot at 3:</p>
+<table>
+<tr><th>Version</th><th>born</th><th>dead</th><th>Visible?</th></tr>
+<tr><td>A</td><td>1</td><td>none</td><td>yes</td></tr>
+<tr><td>B</td><td>2</td><td>3</td><td>no (3 &lt; 3 fails)</td></tr>
+<tr><td>C</td><td>2</td><td>none</td><td>yes</td></tr>
+<tr><td>D</td><td>5</td><td>none</td><td>no (not born yet)</td></tr>
+</table>
+<p>Done as a loop, that is 20,000 Python calls, each costing far more than the multiply-adds it guards. Done as <b>array operations</b> it is two comparisons over two arrays, run in compiled code. The engine now keeps <code>born</code> and <code>dead</code> as two int64 arrays beside the version table.</p>
+</section>
+
+<section class="page" data-title="Three smaller changes and one rule">
+<h2>Three smaller changes and one rule</h2>
+<ul>
+<li>The <b>live view</b> (which versions a snapshot sees) is cached between writes.</li>
+<li>The <b>filter predicate is skipped</b> when the payload index already answers the whole filter exactly: an AND of equality or range clauses on distinct fields, every one answered by the index.</li>
+<li>A <b>full scan reads a slice</b> of the matrix instead of copying rows.</li>
+</ul>
+<p>The acceptance rule was fixed before any code changed. A <b>digest</b> (a hash) of everything a caller can see, which means ids, score bits, order and plan, had to be identical before and after, in all 18 benchmark cases.</p>
+<p>Why such a strict rule? A speed-up that changes an answer is a bug that happens to be quick, and a timing table cannot show it. The digest can. The check passed: 18 of 18.</p>
+</section>
+
+<section class="page" data-title="The before and after">
+<h2>The before and after</h2>
+<p>Median time per query, in microseconds (µs, millionths of a second), flat index, 20,000 vectors:</p>
+<table>
+<tr><th>Case</th><th>Before</th><th>After</th><th>x</th></tr>
+<tr><td>vector</td><td>6,139</td><td>1,901</td><td>3.2</td></tr>
+<tr><td>filter g==3</td><td>1,971</td><td>656</td><td>3.0</td></tr>
+<tr><td>range</td><td>1,807</td><td>446</td><td>4.1</td></tr>
+<tr><td>hybrid</td><td>6,391</td><td>2,096</td><td>3.0</td></tr>
+<tr><td>old snapshot</td><td>7,007</td><td>1,928</td><td>3.6</td></tr>
+<tr><td>50% deleted</td><td>5,155</td><td>1,424</td><td>3.6</td></tr>
+</table>
+<p>Run-to-run noise on this machine is about 15%, so only differences larger than that count.</p>
+<p class="kicker">Sources: perf/engine-bench-before.json · engine-bench-after.json</p>
+</section>
+
+<section class="page" data-title="What did not get faster">
+<h2>What did not get faster</h2>
+<table>
+<tr><th>Case</th><th>Before</th><th>After</th></tr>
+<tr><td>hnsw, filter g==3</td><td>628</td><td>168</td></tr>
+<tr><td>hnsw, vector</td><td>1,274</td><td>1,180</td></tr>
+<tr><td>flat, $or, no index</td><td>33,383</td><td>31,511</td></tr>
+</table>
+<p>The graph index visits few vectors, so an unfiltered query had little to gain (neutral). With a filter it gained 3.7 times, because the predicate calls were the cost there too.</p>
+<p>The <code>$or</code> filter is the open case. The payload index cannot answer it, so every version still meets the Python predicate and the time stays at about 32 ms. It is the next thing to fix.</p>
+<p class="kicker">Source: RESULTS.md R13</p>
 </section>
