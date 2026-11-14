@@ -29,7 +29,7 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from . import __version__
-from .authority import Principal, ScopedCollection
+from .authority import Principal, RateLimiter, ScopedCollection
 from .db import Database
 from .errors import (
     AuthorizationError,
@@ -37,6 +37,8 @@ from .errors import (
     ConflictError,
     NotFoundError,
     QueryError,
+    QuotaExceeded,
+    RateLimited,
     SchemaError,
 )
 from .text.tokenizer import Tokenizer
@@ -306,7 +308,14 @@ class _ToolError(Exception):
 
 # one text for "no such collection" and "not yours": a refusal must not say which collections exist
 _UNAVAILABLE = _ToolError("AuthorizationError", "collection is not available to this principal")
-_CLIENT_SAFE = (AuthorizationError, SchemaError, QueryError, NotFoundError, ConflictError)
+_CLIENT_SAFE = (
+    AuthorizationError,
+    SchemaError,
+    QueryError,
+    NotFoundError,
+    ConflictError,
+    QuotaExceeded,
+)
 
 
 def _compact(obj: Any) -> str:
@@ -363,12 +372,14 @@ class McpServer:
         read_only: bool = False,
         embedder: Callable[[str], Sequence[float]] | DimEmbedder | None = None,
         max_line_bytes: int = 4 * 1024 * 1024,
+        limiter: RateLimiter | None = None,
     ) -> None:
         self.db = db
         self.principal = principal
         self.read_only = read_only
         self.embedder = embedder
         self.max_line_bytes = max_line_bytes
+        self.limiter = limiter or RateLimiter()
         self._initialized = False
         self._tools: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "memory_search": self._search,
@@ -447,8 +458,14 @@ class McpServer:
         if self.read_only and name in _MUTATING:
             return _fail("ReadOnly", "read-only server")
         try:
+            self.limiter.charge(self.principal, "requests")
             _validate(self._schemas[name], args)
             return _ok(tool(args))
+        except RateLimited as exc:
+            result = _fail("RateLimited", str(exc))
+            result["structuredContent"]["retry_after_s"] = max(1, math.ceil(exc.retry_after))
+            result["content"][0]["text"] = _compact(result["structuredContent"])
+            return result
         except _ArgError as exc:
             return _fail("InvalidArguments", str(exc))
         except _ToolError as exc:
@@ -530,6 +547,9 @@ class McpServer:
         text, vector = a.get("text") or None, a.get("vector")
         if text is None and vector is None:
             raise _ArgError("arguments: supply text or vector")
+        max_k = self.principal.limits.max_k
+        if max_k is not None and a.get("k", 10) > max_k:
+            raise _ToolError("SchemaError", f"k exceeds this principal's max_k of {max_k}")
         view = self._open(a["collection"])
         if vector is None and self.embedder is not None:
             vector = self._embed(text, view.collection.config.dim)
@@ -557,6 +577,7 @@ class McpServer:
                 )
             vector = self._embed(text, view.collection.config.dim)
         scope = view._write_scope(a.get("scope"))  # noqa: SLF001 - name the scope written to
+        self.limiter.charge(self.principal, "writes")
         view.upsert_many(
             [
                 {

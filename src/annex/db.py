@@ -29,6 +29,7 @@ import math
 import random
 import shutil
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -219,6 +220,15 @@ class Transaction:
             self.commit()
 
 
+def record_owner(meta: Metadata) -> str | None:
+    """Whose quota a record counts against: its promoter, else its author, else nobody."""
+    for key in ("_promoted_by", "_by"):
+        who = meta.get(key)
+        if isinstance(who, str):
+            return who
+    return None
+
+
 class Collection:
     """A set of vectors sharing one dimensionality, metric and index."""
 
@@ -246,6 +256,9 @@ class Collection:
         #: the same, per ``_scope`` value, so a caller confined to some scopes is diagnosed from
         #: those scopes alone (a suggestion or a quoted value must not come from another tenant)
         self._fields_by_scope: dict[str, FieldStats] = {}
+        #: live records per owner (see :func:`record_owner`); zero entries are deleted, so memory
+        #: is bounded by the number of owners
+        self._owner_counts: Counter[str] = Counter()
         self._sample: list[int] = []  # reservoir of keys for selectivity estimation
         self._sample_seen = 0
         self._sample_rng = random.Random(0)
@@ -307,6 +320,7 @@ class Collection:
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
             self._payload.add(key, rec.metadata)
             self._stats_add(rec.metadata)
+            self._owner_add(rec.metadata)
             self._note_sample(key)
             self._current[rec.id] = key
 
@@ -368,6 +382,7 @@ class Collection:
         old_key = self._current.get(doc_id)
         if old_key is not None:
             self._versions[old_key].dead = seq
+            self._owner_sub(self._versions[old_key].metadata)
 
         key = self._next_key
         self._next_key += 1
@@ -378,6 +393,7 @@ class Collection:
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
         self._payload.add(key, metadata)
         self._stats_add(metadata)
+        self._owner_add(metadata)
         self._note_sample(key)
         self._current[doc_id] = key
         return seq
@@ -460,6 +476,7 @@ class Collection:
             seq = self._store.next_seq()
             self._store.delete(doc_id, seq=seq)
             self._versions[key].dead = seq
+            self._owner_sub(self._versions[key].metadata)
             self._deleted_at[doc_id] = seq
             self._visible_seq = self._store.seq
             return True
@@ -504,6 +521,7 @@ class Collection:
                         seq = self._store.next_seq()
                         self._store.delete(doc_id, seq=seq, txn=True)
                         self._versions[key].dead = seq
+                        self._owner_sub(self._versions[key].metadata)
                         self._deleted_at[doc_id] = seq
                     applied += 1
             return applied
@@ -770,6 +788,31 @@ class Collection:
             if not stats.fields:
                 del self._fields_by_scope[scope]
 
+    # Unlike the field statistics (kept per version, until vacuum), owner counts follow the live
+    # record only: they change wherever ``_current`` does, not where versions are dropped.
+    def _owner_add(self, meta: Metadata) -> None:
+        owner = record_owner(meta)
+        if owner is not None:
+            self._owner_counts[owner] += 1
+
+    def _owner_sub(self, meta: Metadata) -> None:
+        owner = record_owner(meta)
+        if owner is not None:
+            if self._owner_counts[owner] <= 1:
+                del self._owner_counts[owner]
+            else:
+                self._owner_counts[owner] -= 1
+
+    def owned_by(self, principal_id: str) -> int:
+        """Live records ``principal_id`` owns: those it promoted, else those it authored."""
+        with self._lock:
+            return self._owner_counts.get(principal_id, 0)
+
+    @property
+    def write_lock(self) -> threading.RLock:
+        """The re-entrant lock every write holds; hold it to make a check and a write one step."""
+        return self._lock
+
     def _diagnose(self, spec: dict, visible: Callable[[str], bool] | None) -> list[str]:
         """Filter diagnostics over all documents, or only over the ``_scope`` values ``visible``
         accepts (the answer must not reveal what other scopes hold)."""
@@ -864,6 +907,10 @@ class Collection:
             traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
             retired = [k for d in ids for k in self._retired.pop(d, [])]
             seq = self._store.next_seq()
+            for d in ids:  # before the versions go: the live record's owner loses it
+                live = self._current.get(d)
+                if live is not None:
+                    self._owner_sub(self._versions[live].metadata)
             for key in keys + retired:
                 try:
                     self._index.purge(key)
@@ -966,8 +1013,10 @@ class Collection:
             self._bm25 = bm25
             self._fields = FieldStats()
             self._fields_by_scope = {}
+            self._owner_counts = Counter()
             for v in versions.values():
                 self._stats_add(v.metadata)
+                self._owner_add(v.metadata)
             self._current = {v.doc_id: k for k, v in versions.items()}
             self._next_key = len(versions)
             for key in versions:

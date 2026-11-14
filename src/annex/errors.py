@@ -15,6 +15,18 @@ class AuthorizationError(AnnexError):
     """The caller's principal has no authority for the scope, collection or operation."""
 
 
+class RateLimited(AnnexError):
+    """The principal used up its per-minute allowance; it heals with time (``retry_after``)."""
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class QuotaExceeded(AnnexError):
+    """The principal's record quota is full; unlike a rate limit it does not heal with time."""
+
+
 class ConfigError(AnnexError):
     """Invalid engine / collection configuration."""
 
