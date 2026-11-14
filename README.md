@@ -200,7 +200,7 @@ Three results worth reading twice:
 
 ```console
 $ make test
-249 passed in 84.04s
+823 passed, 27 skipped in 227.98s
 
 $ make kernel-test
 running 15 tests ... test result: ok. 15 passed; 0 failed
