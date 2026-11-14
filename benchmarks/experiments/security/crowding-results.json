@@ -1,0 +1,31 @@
+{
+ "d": 48,
+ "victim_records": 6000,
+ "k": 10,
+ "rows": [
+  {
+   "attacker_records": 0,
+   "victim_recall_at_10": 0.98,
+   "short_answers": 0,
+   "foreign_hits": 0,
+   "victim_ms_per_query": 1.57,
+   "strategy": "ann_graph"
+  },
+  {
+   "attacker_records": 6000,
+   "victim_recall_at_10": 0.99,
+   "short_answers": 0,
+   "foreign_hits": 0,
+   "victim_ms_per_query": 3.49,
+   "strategy": "ann_graph"
+  },
+  {
+   "attacker_records": 24000,
+   "victim_recall_at_10": 1.0,
+   "short_answers": 0,
+   "foreign_hits": 0,
+   "victim_ms_per_query": 5.34,
+   "strategy": "exact_scan"
+  }
+ ]
+}
