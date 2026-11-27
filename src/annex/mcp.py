@@ -29,7 +29,7 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from . import __version__
-from .authority import Principal, RateLimiter, ScopedCollection
+from .authority import SOURCES, Principal, RateLimiter, ScopedCollection
 from .db import Database
 from .errors import (
     AuthorizationError,
@@ -46,13 +46,15 @@ from .text.tokenizer import Tokenizer
 log = logging.getLogger("annex.mcp")
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-DESCRIPTOR_VERSION = 1
+DESCRIPTOR_VERSION = 2
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 _ID = {"type": "string", "minLength": 1, "maxLength": 4096}
 _SCOPE = {"type": "string", "minLength": 1, "maxLength": 128}
 _VECTOR = {"type": "array", "items": {"type": "number"}, "maxItems": 65536}
 _VERSION = {"type": "integer", "minimum": 0}
+_SOURCE = {"type": "string", "enum": list(SOURCES)}
+_TIME = {"type": "string", "maxLength": 40}
 
 
 def _tool(name, title, description, properties, required, *, read_only, destructive, idempotent):
@@ -81,7 +83,9 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "memory_search",
         "Search memory",
         "Search the memory records the caller is allowed to read, by text, by vector or both. "
-        "Returns hits with their text, metadata and provenance (scope, author, promoter).",
+        "Optional sources and time_from/time_to limit hits to some source classes and to the "
+        "event times in [time_from, time_to). Returns hits with their text, metadata and "
+        "provenance (scope, author, promoter, source class, event time).",
         {
             "collection": _NAME,
             "text": {"type": "string", "maxLength": 65536},
@@ -89,6 +93,9 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "k": {"type": "integer", "minimum": 1, "maximum": 100},
             "filter": {"type": "object"},
             "scopes": {"type": "array", "items": _SCOPE, "maxItems": 64},
+            "sources": {"type": "array", "items": _SOURCE, "maxItems": 4},
+            "time_from": _TIME,
+            "time_to": _TIME,
         },
         ["collection"],
         read_only=True,
@@ -109,8 +116,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "memory_write",
         "Write a memory record",
         "Create or replace one memory record in a scope the caller may write. The record is "
-        "stored with the caller as its author. Optional if_version makes the write conditional "
-        "on the current version of the record (0 means it must not exist).",
+        "stored with the caller as its author. source is the class the caller asserts (default "
+        "inferred), and it must be one the caller is granted. time is the event time, with a UTC "
+        "offset or Z. Optional if_version makes the write conditional on the current version of "
+        "the record (0 means it must not exist).",
         {
             "collection": _NAME,
             "id": _ID,
@@ -119,6 +128,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "metadata": {"type": "object"},
             "scope": _SCOPE,
             "if_version": _VERSION,
+            "source": _SOURCE,
+            "time": _TIME,
         },
         ["collection", "id"],
         read_only=False,
@@ -554,7 +565,14 @@ class McpServer:
         if vector is None and self.embedder is not None:
             vector = self._embed(text, view.collection.config.dim)
         result = view.search(
-            vector, text=text, k=a.get("k", 10), filter=a.get("filter"), scopes=a.get("scopes")
+            vector,
+            text=text,
+            k=a.get("k", 10),
+            filter=a.get("filter"),
+            scopes=a.get("scopes"),
+            sources=a.get("sources"),
+            time_from=a.get("time_from"),
+            time_to=a.get("time_to"),
         )
         payload: dict[str, Any] = {"hits": [h.as_dict() for h in result.hits]}
         if "diagnostics" in result.plan:
@@ -587,6 +605,8 @@ class McpServer:
                     "metadata": a.get("metadata"),
                     "scope": scope,
                     "if_version": a.get("if_version"),
+                    "source": a.get("source"),
+                    "time": a.get("time"),
                 }
             ]
         )

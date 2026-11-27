@@ -235,6 +235,8 @@ def test_a_client_cannot_forge_who_wrote_a_record(coll):
         "by": "alice",
         "promoted_by": None,
         "promoted_from": None,
+        "source": "inferred",
+        "time": None,
     }
     assert hit.metadata == {} and hit.id == "d"  # reserved fields are not in the metadata
 
@@ -469,6 +471,8 @@ def test_promotion_copies_with_provenance_and_never_overwrites(coll):
         "by": "alice",  # the author is kept
         "promoted_by": "curator",
         "promoted_from": "user:alice",
+        "source": "inferred",
+        "time": None,
     }
     assert hit.metadata == {"topic": "t"} and hit.text == "water boils at 100C"
     assert "fact" in {

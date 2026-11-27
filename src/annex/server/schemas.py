@@ -40,6 +40,10 @@ class DocumentIn(BaseModel):
     if_version: int | None = Field(None, ge=0)
     #: the scope this document belongs to (authority mode); defaults to the principal's only one
     scope: str | None = Field(None, max_length=128)
+    #: R22 source class: observed, told, inferred or summarised; defaults to inferred
+    source: str | None = Field(None, max_length=16)
+    #: R24 event time, RFC 3339 with an explicit offset or Z (authority mode)
+    time: str | None = Field(None, max_length=40)
 
 
 class UpsertRequest(BaseModel):
@@ -70,6 +74,11 @@ class SearchRequest(BaseModel):
     filter: dict[str, Any] | None = None
     #: limit the search to some of the scopes the caller may read (authority mode)
     scopes: list[str] | None = Field(None, min_length=1, max_length=1000)
+    #: limit the search to some R22 source classes (authority mode)
+    sources: list[str] | None = Field(None, min_length=1, max_length=4)
+    #: R24 event-time range [time_from, time_to) (authority mode); either bound may be omitted
+    time_from: str | None = Field(None, max_length=40)
+    time_to: str | None = Field(None, max_length=40)
     ef: int | None = Field(None, ge=1, le=4096)
     weights: list[FiniteFloat] = Field(
         default_factory=lambda: [1.0, 1.0], min_length=2, max_length=2

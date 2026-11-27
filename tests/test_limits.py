@@ -530,7 +530,7 @@ def test_mcp_write_allowance_max_k_and_quota(db):
 
 
 def test_descriptor_digest_unchanged():
-    golden = "b40780b702870f86fa770088d3dbb0da8c26fc813252030645bad6cee20b4ecf"
+    golden = "e83d3e11848a7b878539868dcd8e525bbfb67ce2642753d37087e51400109e85"
     assert golden == DESCRIPTOR_DIGEST
 
 

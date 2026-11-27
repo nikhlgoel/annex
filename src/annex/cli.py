@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
-from .authority import Authority, new_credentials
+from .authority import SOURCES, Authority, new_credentials
 from .db import Database
 from .errors import ConfigError
 
@@ -293,6 +293,12 @@ def principal_new(
     admin: bool = typer.Option(False, "--admin", help="manage collections; read/remove anywhere"),
     cluster: bool = typer.Option(False, "--cluster", help="may speak Raft"),
     collections: list[str] = typer.Option([], "--collections", help="collections it may use"),
+    sources: str | None = typer.Option(
+        None,
+        "--sources",
+        help="comma-separated source classes it may write (observed, told, inferred, summarised); "
+        "default observed,inferred",
+    ),
     requests_per_minute: int | None = typer.Option(
         None, "--requests-per-minute", help="request budget"
     ),
@@ -315,8 +321,18 @@ def principal_new(
         doc = {"principals": []}
     if any(isinstance(e, dict) and e.get("id") == id_ for e in doc["principals"]):
         raise _fail(f"principal {id_!r} already exists in {file}")
+    granted: list[str] | None = None
+    if sources is not None:
+        granted = [part.strip() for part in sources.split(",")]
+        if any(c not in SOURCES for c in granted) or len(set(granted)) != len(granted):
+            raise _fail(
+                f"--sources must name some of {', '.join(SOURCES)}, each at most once; "
+                f"got {sources!r}"
+            )
     key, digest = new_credentials()
     entry: dict[str, Any] = {"id": id_, "key_sha256": digest}
+    if granted is not None:
+        entry["sources"] = granted  # absent means the default classes; it is not written then
     for name, value in (
         ("write", write),
         ("read", read),
@@ -367,7 +383,7 @@ def principal_list(file: Path = FILE_OPT) -> None:
     except ConfigError as exc:
         raise _fail(str(exc)) from exc
     table = Table(title=str(file))
-    for col in ("id", "write", "read", "promote", "admin", "cluster", "limits"):
+    for col in ("id", "write", "read", "promote", "sources", "admin", "cluster", "limits"):
         table.add_column(col)
     for p in authority.principals():
         table.add_row(
@@ -375,6 +391,7 @@ def principal_list(file: Path = FILE_OPT) -> None:
             ", ".join(p.write),
             ", ".join(p.read),
             ", ".join(p.promote),
+            ", ".join(p.sources),
             "yes" if p.admin else "",
             "yes" if p.cluster else "",
             ", ".join(f"{k}={v}" for k, v in asdict(p.limits).items() if v is not None),

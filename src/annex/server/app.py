@@ -261,6 +261,15 @@ def create_app(
                 "cannot be used",
             )
 
+    def refuse_authority_field(field: str, value: object) -> None:
+        # the same rule as scopes: a source or time that is silently dropped would be a lie
+        if value is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"this server has no authority configuration (principals file), so {field} "
+                "cannot be used",
+            )
+
     auth = [Depends(require_auth)]
 
     # -- middleware ----------------------------------------------------
@@ -383,12 +392,16 @@ def create_app(
                     "text": d.text,
                     "if_version": d.if_version,
                     "scope": d.scope,
+                    "source": d.source,
+                    "time": d.time,
                 }
                 for d in body.documents
             )
             return UpsertResponse(upserted=count, seq=view.collection.current_seq)
         for d in body.documents:
             refuse_scope(d.scope)
+            refuse_authority_field("source", d.source)
+            refuse_authority_field("time", d.time)
         coll = collection(name)
         count = coll.upsert_many(
             {
@@ -506,7 +519,14 @@ def create_app(
                 raise HTTPException(
                     status_code=400, detail=f"k exceeds this principal's max_k of {max_k}"
                 )
-            result = scoped(name, principal).search(body.vector, scopes=body.scopes, **options)
+            result = scoped(name, principal).search(
+                body.vector,
+                scopes=body.scopes,
+                sources=body.sources,
+                time_from=body.time_from,
+                time_to=body.time_to,
+                **options,
+            )
             hits = [
                 HitOut(
                     id=h.id,
@@ -522,6 +542,9 @@ def create_app(
         else:
             if body.scopes is not None:
                 refuse_scope(body.scopes)
+            refuse_authority_field("sources", body.sources)
+            refuse_authority_field("time_from", body.time_from)
+            refuse_authority_field("time_to", body.time_to)
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(
