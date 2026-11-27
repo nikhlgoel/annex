@@ -419,8 +419,6 @@ def test_exactness_requires_every_clause_to_be_pure(tmp_path):
         {"id": [1, 2]},  # unhashable operand: the index cannot use it
         {"id": {"a": 1}},
         {"id": (1, 2)},
-        {"$or": [{"id": 1}, {"id": 2}]},
-        {"$not": {"id": 1}},
         {"id": {"$ne": 1}},
         {"id": {"$nin": [1]}},
         {"id": {"$exists": True}},
@@ -434,6 +432,13 @@ def test_exactness_requires_every_clause_to_be_pure(tmp_path):
     ):
         cands, flag = coll._narrow(compile_filter(spec))
         assert not flag or not cands, spec  # "exact" only for the empty set, which is trivially so
+    # $or / $not of exact clauses are answered by set algebra (query/index_plan.py): exact, and
+    # equal to what the predicate selects
+    for spec in ({"$or": [{"id": 1}, {"id": 2}]}, {"$not": {"id": 1}}):
+        filt = compile_filter(spec)
+        cands, flag = coll._narrow(filt)
+        truth = {k for k, v in coll._versions.items() if filt.predicate(v.metadata)}
+        assert flag and cands == truth, spec
     db.close()
 
 
