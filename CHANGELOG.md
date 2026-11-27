@@ -16,9 +16,27 @@ do.
   `annex-kernel` 0.2.0 (required for the native path) replaces `gather`/`scan` with `fast_scan`,
   `fast_gather`, `canon_gather` and `row_norms`, with AVX-512/AVX2/NEON dispatch. Scores differ
   from earlier releases in the last bits (they were float32); HNSW graphs are built from the
-  canonical distances, so they no longer depend on the backend either.
+  canonical distances, so they no longer depend on the backend either. Cost: without the native
+  kernel HNSW search is about 1.5 to 1.65 times slower than before; with it, HNSW is at its old
+  speed and flat search about twice as fast, so install `annex-kernel` in production. All 18
+  `engine_bench` digests are identical between the two backends (`benchmarks/experiments/RESULTS.md`, R17).
+- `$or` and `$not` filters are answered from the payload index by set algebra, instead of running
+  the Python predicate on every record. At 20,000 records an `$or` filter takes 0.64 ms instead of
+  25.5 ms (flat) and 0.33 ms instead of 8.1 ms (HNSW). A complement is taken only of an exact set, so
+  a `$not` cannot drop a matching record (R16).
+- MCP tool descriptors are at `DESCRIPTOR_VERSION = 2` (new source-class and time arguments); the
+  pinned digest changed with them.
 
 ### Added
+- Source classes (`observed`, `told`, `inferred`, `summarised`) on every record in a scoped
+  collection and event time with a half-open range search (PROVE-M rules R22 and R24, library, HTTP
+  and MCP). Unlabelled writes are `inferred`; `told` and `summarised` must be granted in the
+  principals file (`annex principal new --sources`). Promotion never upgrades a class. In a seeded
+  misinformation suite, 0 inferred or injected records were returned as `told` or `observed`.
+- `docs/research/human-memory.md` (47 sources, with the claims that failed verification) and
+  `docs/framework/MEMORY.md` (rules R22 to R27; only R22 and R24 are built).
+- `benchmarks/experiments/security/regex_campaign.py`: a differential campaign of the `$regex`
+  matcher against `re` (40,000 patterns, 0 mismatches).
 - Filtered search: `filter_mode="acorn"` on HNSW, a lazily built equality and numeric-range
   payload index, and selectivity measured from the data instead of a fixed prior. Filtered
   queries on 20k vectors are 7-56x faster with recall unchanged; see `docs/BENCHMARKS.md`.
@@ -42,6 +60,10 @@ do.
   measured, not assumed — see `docs/BENCHMARKS.md`.
 
 ### Fixed
+- `$regex`: `a{٣}` (a non-ASCII digit) was read as `a{3}` where `re` treats it as literal text;
+  `a{²}` made the filter compiler raise `ValueError`, which the HTTP API returned as a 500 instead of
+  a 400; invalid and duplicate group names were accepted. Counts are now ASCII-only and every
+  pattern is compiled by `re` first, so the accepted language never exceeds `re`'s.
 - CI failed on Python 3.12 because mypy was pinned to `python_version = "3.10"`
   while type-checking NumPy stubs that use 3.12 syntax (#11).
 - `.coverage` was committed by accident and is now ignored (#10).
