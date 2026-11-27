@@ -132,3 +132,30 @@ def test_a_cheap_pattern_scans_much_text():
     safe = SafeRegex("needle[0-9]+")
     assert not any(safe.search("hay " * 250) for _ in range(20_000))  # 20 MB of text
     assert safe.search("hay needle42 hay")
+
+
+# found by benchmarks/experiments/security/regex_campaign.py and a review of its parser
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [("a{٣}", "aaa"), ("a{٣}", "a{٣}"), ("a{²}", "a{²}"), ("a{1,٣}", "a{1,٣}"), ("a{3}", "aaa")],
+)
+def test_counted_repeats_read_ascii_digits_only(pattern, text):
+    assert SafeRegex(pattern).search(text) == (re.search(pattern, text) is not None)
+
+
+@pytest.mark.parametrize(
+    "pattern", ["(?P<1a>b)", "(?P<n>a)(?P<n>b)", "(?P<>a)", "a{2,1}", "(?P<a-b>x)"]
+)
+def test_whatever_re_rejects_is_refused(pattern):
+    with pytest.raises(re.error):
+        re.compile(pattern)
+    with pytest.raises(QueryError):
+        SafeRegex(pattern)
+
+
+def test_a_superscript_count_is_not_a_crash_through_the_filter():
+    from annex.query.filter import compile_filter
+
+    pred = compile_filter({"x": {"$regex": "a{²}"}}).predicate
+    assert pred({"x": "a{²}"}) is True
+    assert pred({"x": "aa"}) is False
