@@ -98,9 +98,20 @@ class Filter:
     #: distinct fields, joined by AND.  A payload index that answered all of them then holds the
     #: matches themselves.
     pure_index: bool = False
+    #: boolean IR of the predicate, built in the same pass (see ``_field_tree``).  Node shapes:
+    #: ``("and", (child, ...))``, ``("or", (child, ...))``, ``("not", child)``,
+    #: ``("eq", field, values, exact_ok)``, ``("range", field, bounds, exact_ok)`` with ``bounds``
+    #: as ``PayloadIndex.range_keys`` takes them, and ``("opaque",)`` for anything the payload
+    #: index cannot answer.  ``exact_ok`` is True only where the index answer equals the clause.
+    tree: tuple = ("and", ())
 
     def __call__(self, metadata: Metadata) -> bool:
         return self.predicate(metadata)
+
+    @property
+    def has_boolean(self) -> bool:
+        """The tree contains an ``or`` or a ``not`` node somewhere."""
+        return _tree_has_boolean(self.tree)
 
     @property
     def is_trivial(self) -> bool:
@@ -228,6 +239,119 @@ def _tighten_hi(cur: Any, cur_in: bool, new: Any, new_in: bool) -> tuple[Any, bo
     return cur, cur_in
 
 
+_OPAQUE: tuple = ("opaque",)
+_EVERYTHING: tuple = ("and", ())
+
+
+def _tree_has_boolean(tree: tuple) -> bool:
+    kind = tree[0]
+    if kind in ("or", "not"):
+        return True
+    if kind == "and":
+        return any(_tree_has_boolean(child) for child in tree[1])
+    return False
+
+
+def _unindexable(value: Any) -> bool:
+    """An operand no payload lookup can hold: a container, or NaN (which never equals itself)."""
+    if isinstance(value, (list, dict, set, frozenset)):
+        return True
+    if isinstance(value, float) and value != value:
+        return True
+    try:
+        hash(value)
+    except TypeError:
+        return True
+    return False
+
+
+def _eq_tree(key: str, op: str, rhs: Any) -> tuple:
+    """Leaf for a bare value, ``$eq`` or ``$in``.  The index answers it as ``==`` / ``in``; the
+    answer equals the clause only for plain scalar operands (``_is_plain_scalar``), and a
+    ``$in`` given as a list or tuple, as ``pure_index`` requires."""
+    if op == "$in":
+        items = tuple(rhs)
+        exact = isinstance(rhs, (list, tuple)) and all(_is_plain_scalar(v) for v in items)
+    else:
+        items = (rhs,)
+        exact = _is_plain_scalar(rhs)
+    if any(_unindexable(v) for v in items):
+        return _OPAQUE
+    return ("eq", key, items, exact)
+
+
+def _range_bounds(op: str, rhs: Any) -> tuple[Any, bool, Any, bool] | None:
+    """The ``(lo, lo_in, hi, hi_in)`` one range clause imposes, the way ``compile_filter`` reads
+    it for ``ranges``; ``None`` when the operand is not a number (the clause stays opaque)."""
+    if op == "$between":
+        if (
+            isinstance(rhs, (list, tuple))
+            and len(rhs) == 2
+            and _is_number(rhs[0])
+            and _is_number(rhs[1])
+        ):
+            return (rhs[0], True, rhs[1], True)
+        return None
+    if not _is_number(rhs):
+        return None
+    if op == "$gt":
+        return (rhs, False, None, True)
+    if op == "$gte":
+        return (rhs, True, None, True)
+    if op == "$lt":
+        return (None, True, rhs, False)
+    if op == "$lte":
+        return (None, True, rhs, True)
+    return None
+
+
+def _plain_bounds(op: str, rhs: Any) -> bool:
+    """Operands ``PayloadIndex`` holds exactly: int or float, not bool, not NaN."""
+    operands = rhs if op == "$between" else (rhs,)
+    return all(type(v) in (int, float) and v == v for v in operands)
+
+
+def _meet(a: tuple[Any, bool, Any, bool], b: tuple[Any, bool, Any, bool]) -> tuple:
+    """Conjunction of two bounds (``None`` is an open end and never tightens)."""
+    lo, lo_in, hi, hi_in = a
+    if b[0] is not None:
+        lo, lo_in = _tighten_lo(lo, lo_in, b[0], b[1])
+    if b[2] is not None:
+        hi, hi_in = _tighten_hi(hi, hi_in, b[2], b[3])
+    return (lo, lo_in, hi, hi_in)
+
+
+def _field_tree(key: str, value: Any) -> tuple:
+    """The tree for one field clause: a bare value, or an operator dict on that field.
+
+    Range clauses on the field are combined into one ``range`` leaf, as ``compile_filter``
+    combines them for ``ranges``; the leaf is exact only if every one of them is a plain number.
+    """
+    if isinstance(value, dict) and any(k.startswith("$") for k in value):
+        clauses = list(value.items())
+    else:
+        clauses = [("$eq", value)]
+    leaves: list[tuple] = []
+    bounds = None
+    range_exact = True
+    for op, rhs in clauses:
+        if op in _RANGE_OPS:
+            b = _range_bounds(op, rhs)
+            if b is None:
+                leaves.append(_OPAQUE)
+                range_exact = False
+                continue
+            range_exact = range_exact and _plain_bounds(op, rhs)
+            bounds = b if bounds is None else _meet(bounds, b)
+        elif op in ("$eq", "$in"):
+            leaves.append(_eq_tree(key, op, rhs))
+        else:  # $ne, $nin, $exists, $contains, $regex
+            leaves.append(_OPAQUE)
+    if bounds is not None:
+        leaves.append(("range", key, bounds, range_exact))
+    return leaves[0] if len(leaves) == 1 else ("and", tuple(leaves))
+
+
 def compile_filter(spec: dict | None) -> Filter:
     """Compile a filter specification into a :class:`Filter`."""
     if not spec:
@@ -259,19 +383,26 @@ def compile_filter(spec: dict | None) -> Filter:
             return
         ranges[key] = (lo, lo_in, hi, hi_in)
 
-    def build(node: Any, conj: bool = True) -> Predicate:  # noqa: C901 - a compiler is a dispatch table
+    def build(node: Any, conj: bool = True) -> tuple[Predicate, tuple]:  # noqa: C901 - a compiler is a dispatch table
         if not isinstance(node, dict):
             raise QueryError(f"filter node must be a dict, got {type(node).__name__}")
         parts: list[Predicate] = []
+        trees: list[tuple] = []
         for key, value in node.items():
             if key == "$and":
-                parts.append(_all_of([build(v, conj) for v in value]))
+                subs = [build(v, conj) for v in value]
+                parts.append(_all_of([p for p, _ in subs]))
+                trees.append(("and", tuple(t for _, t in subs)))
             elif key == "$or":
                 pure[0] = False
-                parts.append(_any_of([build(v, False) for v in value]))
+                subs = [build(v, False) for v in value]
+                parts.append(_any_of([p for p, _ in subs]))
+                trees.append(("or", tuple(t for _, t in subs)))
             elif key == "$not":
                 pure[0] = False
-                parts.append(_negate(build(value, False)))
+                sub, sub_tree = build(value, False)
+                parts.append(_negate(sub))
+                trees.append(("not", sub_tree))
             elif key.startswith("$"):
                 raise QueryError(f"unknown top-level operator {key!r}")
             else:
@@ -305,13 +436,14 @@ def compile_filter(spec: dict | None) -> Filter:
                     if conj and key not in equalities:
                         equalities[key] = (value,)
                     parts.append(_ops_on(key, [("$eq", value)]))
+                trees.append(_field_tree(key, value))
         if not parts:
-            return _always_true
+            return _always_true, _EVERYTHING
         if len(parts) == 1:
-            return parts[0]
-        return _all_of(parts)
+            return parts[0], trees[0]
+        return _all_of(parts), ("and", tuple(trees))
 
-    predicate = build(spec)
+    predicate, tree = build(spec)
     return Filter(
         predicate,
         frozenset(fields),
@@ -320,4 +452,5 @@ def compile_filter(spec: dict | None) -> Filter:
         equalities,
         ranges,
         pure[0] and clauses[0] > 0 and set(equalities) | set(ranges) == fields,
+        tree,
     )
