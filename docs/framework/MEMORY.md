@@ -1,6 +1,7 @@
 # PROVE-M: what agent memory should take from human memory, and what it must not
 
-- **Status**: proposed (round 14). Nothing here is implemented yet; each rule names its test.
+- **Status**: round 14. R22 and R24 are **implemented and tested** (`src/annex/authority.py`, `tests/test_memory_rules.py`,
+  170 tests; RESULTS R14). R23 and R25-R27 are designs only. Each rule names the test that decides it.
 - **Evidence**: [`docs/research/human-memory.md`](../research/human-memory.md), 47 sources opened, with
   the claims that failed verification or replication listed at its end.
 
@@ -22,14 +23,14 @@ with the strength. This is the line PROVE-M draws.
 
 ## Rules
 
-| Rule | Statement | From | Test that decides it |
-|---|---|---|---|
-| R22 | **Source class.** Every record is `observed`, `told`, `inferred` or `summarised`. The class is set at write by the writer's authority, travels with every hit, can be filtered on, and is never upgraded. Derived classes carry the ids they were derived from | Source monitoring, misinformation effect (strong) | Seeded misinformation suite: rate at which an injected or inferred claim is returned as `told` or `observed` must be 0 |
-| R23 | **Supersede, never overwrite.** A correction is a new version with its own valid time; the old one stays, marked superseded. "What did we hold on date X" is an exact query. Reads have no effect on content. Erasure (R18-R19) still removes every version | Knowledge-update results in LongMemEval and Zep; reconsolidation as "rewrite on read" is contested in humans and is rejected | Knowledge-update set: current answer at top 1; as-of answers exact against a replayed log |
-| R24 | **Time is a query dimension.** Event time is indexed; queries may carry a time range; relative phrases are resolved by the client, not guessed by the engine | LongMemEval: time-aware retrieval improved recall by 6.8-11.3% | Temporal-reasoning set, with and without the range |
-| R25 | **Activation is a prior, never a deletion.** `B = ln(sum over uses of age^-d)` from a use log, where a use is a retrieval the client confirmed it used, counted once per session. `B` enters ranking with an explicit, bounded weight; the answer reports similarity and prior separately; weight 0 gives today's exact ranking. Activation is computed only from the caller's visible scopes | Anderson & Schooler 1991 (need probability follows recency and frequency as power laws); Ebbinghaus replication | Held-out future queries: ranking gain over similarity alone, against a popularity-bias baseline; a cross-tenant test that one tenant's use never moves another's ranking |
-| R26 | **Neighbours arrive together.** A hit can be expanded to the records next to it in its session, forward first, returned as one group; the number of groups is capped. Scope remains a hard filter | Contiguity effect in free recall (strong); chunk-limited capacity | Questions whose answer sits beside the matching turn; tokens per answered question |
-| R27 | **Consolidation is derived and revocable.** An offline job may write `summarised` records with back-pointers, replaying episodes in a deterministic order of utility. Erasing or superseding a source invalidates everything derived from it. Exact search always resolves to verbatim records | Complementary learning systems and replay (strong for the two-speed design, moderate for what replay does) | Multi-session synthesis set with and without the job; erasure suite extended to derived records: 0 survivors |
+| Rule | Statement | From | Test that decides it | Status |
+|---|---|---|---|---|
+| R22 | **Source class.** Every record is `observed`, `told`, `inferred` or `summarised`. The class is set at write by the writer's authority, travels with every hit, can be filtered on, and is never upgraded. Derived classes carry the ids they were derived from | Source monitoring, misinformation effect (strong) | Seeded misinformation suite: rate at which an injected or inferred claim is returned as `told` or `observed` must be 0 | **Implemented and tested** (commit 1f967fb; `tests/test_memory_rules.py`). Seeded misinformation suite through library, HTTP and MCP: 0 inferred or injected records returned as `told` or `observed`. MCP descriptors at version 2. Not yet built: back-pointers on derived classes (they wait for R27) |
+| R23 | **Supersede, never overwrite.** A correction is a new version with its own valid time; the old one stays, marked superseded. "What did we hold on date X" is an exact query. Reads have no effect on content. Erasure (R18-R19) still removes every version | Knowledge-update results in LongMemEval and Zep; reconsolidation as "rewrite on read" is contested in humans and is rejected | Knowledge-update set: current answer at top 1; as-of answers exact against a replayed log | Designed |
+| R24 | **Time is a query dimension.** Event time is indexed; queries may carry a time range; relative phrases are resolved by the client, not guessed by the engine | LongMemEval: time-aware retrieval improved recall by 6.8-11.3% | Temporal-reasoning set, with and without the range | **Implemented and tested** (commit 1f967fb; `tests/test_memory_rules.py`). Event time is RFC 3339 with an explicit offset, stored as integer microseconds, searched as a half-open range; records without a time never match a range. The recall gain cited from LongMemEval has not been measured here |
+| R25 | **Activation is a prior, never a deletion.** `B = ln(sum over uses of age^-d)` from a use log, where a use is a retrieval the client confirmed it used, counted once per session. `B` enters ranking with an explicit, bounded weight; the answer reports similarity and prior separately; weight 0 gives today's exact ranking. Activation is computed only from the caller's visible scopes | Anderson & Schooler 1991 (need probability follows recency and frequency as power laws); Ebbinghaus replication | Held-out future queries: ranking gain over similarity alone, against a popularity-bias baseline; a cross-tenant test that one tenant's use never moves another's ranking | Designed |
+| R26 | **Neighbours arrive together.** A hit can be expanded to the records next to it in its session, forward first, returned as one group; the number of groups is capped. Scope remains a hard filter | Contiguity effect in free recall (strong); chunk-limited capacity | Questions whose answer sits beside the matching turn; tokens per answered question | Designed |
+| R27 | **Consolidation is derived and revocable.** An offline job may write `summarised` records with back-pointers, replaying episodes in a deterministic order of utility. Erasing or superseding a source invalidates everything derived from it. Exact search always resolves to verbatim records | Complementary learning systems and replay (strong for the two-speed design, moderate for what replay does) | Multi-session synthesis set with and without the job; erasure suite extended to derived records: 0 survivors | Designed |
 
 ## Why R25 needs the scope clause
 
@@ -59,7 +60,7 @@ the vendor rebuttals are interested parties.
 
 ## Order of work
 
-1. R22 and R24: small, and they build on scopes, provenance and the range index that exist.
+1. R22 and R24: small, and they build on scopes, provenance and the range index that exist. **Done** (round 14).
 2. R23: versions and snapshots exist in the engine; valid time and supersede links are the addition.
 3. R25, with its cross-tenant test first.
 4. R26.
