@@ -8,6 +8,16 @@ do.
 
 ## [Unreleased]
 
+### Changed
+- Every score the engine returns is now one canonical float64 value (sequential sum in index
+  order, no FMA), identical with and without `annex-kernel`, on any CPU, instruction set or thread
+  count and however many candidates a query had. Exact search is two-stage: a fast pass, a
+  rigorous error bound, canonical re-scoring of the surviving candidates, ties broken by key.
+  `annex-kernel` 0.2.0 (required for the native path) replaces `gather`/`scan` with `fast_scan`,
+  `fast_gather`, `canon_gather` and `row_norms`, with AVX-512/AVX2/NEON dispatch. Scores differ
+  from earlier releases in the last bits (they were float32); HNSW graphs are built from the
+  canonical distances, so they no longer depend on the backend either.
+
 ### Added
 - Filtered search: `filter_mode="acorn"` on HNSW, a lazily built equality and numeric-range
   payload index, and selectivity measured from the data instead of a fixed prior. Filtered
