@@ -1,0 +1,102 @@
+{
+  "label": [
+    "--out",
+    "/tmp/claude-0/-home-user-pythonPJ/cab14762-1a55-5bec-8f3a-e435a4ba4b2e/scratchpad/bench-after-or.json"
+  ],
+  "cases": {
+    "flat": {
+      "vector": {
+        "median_us": 1700.2,
+        "p99_us": 1860.9,
+        "digest": "434cd63b4abda5e6b880ca484f152d1dd74b696f7285e8c58fbc710e9881b3f8"
+      },
+      "filter g==3": {
+        "median_us": 507.5,
+        "p99_us": 609.1,
+        "digest": "a67138f11f8cc0351d92af51221e4108d5fd289915e3c9810d26998f63f5247d"
+      },
+      "range p<2000": {
+        "median_us": 424.6,
+        "p99_us": 517.4,
+        "digest": "2930fd1d64b737bd6c8aef27dd8ad8857b31f48e2f5c0c3d55efe7f6c891df69"
+      },
+      "filter $or (unindexed)": {
+        "median_us": 639.7,
+        "p99_us": 743.5,
+        "digest": "714a9d434b6dc1d3eb74c9329256d63990904ef110d55629fe4443fb99f53d9e"
+      },
+      "hybrid": {
+        "median_us": 3033.7,
+        "p99_us": 3240.3,
+        "digest": "2013660021ade163c99b2a608c6ee2056e7356f58b6b1b9c10aae725c3befc1c"
+      },
+      "lexical": {
+        "median_us": 158.5,
+        "p99_us": 202.6,
+        "digest": "c42a8903c856d1a3ffcc4dbc9c7335a38c73539cd82a70af34b6eecf3b655509"
+      },
+      "get": {
+        "median_us": 2.2,
+        "p99_us": 3.4,
+        "digest": "f0068534704da12261dc89dd63e0a6801c09a193cd029d0189a10b2f3b07724b"
+      },
+      "vector @old snapshot": {
+        "median_us": 2733.4,
+        "p99_us": 3005.8,
+        "digest": "4183cfb7a958f3e2216396558202aa5e1805f16435c6cf12da65555c71db30c5"
+      },
+      "vector, 50% deleted": {
+        "median_us": 2373.4,
+        "p99_us": 3437.6,
+        "digest": "06c6254603ea92ff8fd8acf26428174d3ba13a413b11945797d15fd96aef6baa"
+      }
+    },
+    "hnsw": {
+      "vector": {
+        "median_us": 1061.2,
+        "p99_us": 1311.7,
+        "digest": "212fca62c749ab081095ccbad610e2eafdfbca3ddb845e31bd7e33d6d2df2b3c"
+      },
+      "filter g==3": {
+        "median_us": 287.9,
+        "p99_us": 445.0,
+        "digest": "d8b9f8c31a952316672cbee1fb0d88997b29a39a27d405a0793661bb579a6101"
+      },
+      "range p<2000": {
+        "median_us": 3921.1,
+        "p99_us": 6445.6,
+        "digest": "a384c1b059af608b57c92228e8e161b9565a34d751fca714a567eb95dd5e7fb6"
+      },
+      "filter $or (unindexed)": {
+        "median_us": 325.1,
+        "p99_us": 424.1,
+        "digest": "e11ee8414112975c16ae0a2d144411a5385e62ac363010e8f896a1e68f75c7fe"
+      },
+      "hybrid": {
+        "median_us": 1142.6,
+        "p99_us": 1238.0,
+        "digest": "673d201c6e6b875651588932698c4e1e012a63ad0a50c4de4386cfc4d3d6d813"
+      },
+      "lexical": {
+        "median_us": 72.3,
+        "p99_us": 96.8,
+        "digest": "2a2cbee9b22e294bcd73ebd2574a1b9adbdff9b43b059a1a0d0d4711a1678a22"
+      },
+      "get": {
+        "median_us": 2.1,
+        "p99_us": 3.4,
+        "digest": "cc0bbf9a658efdf6ff5ec87829681120be14b9f7682273d63d8b646bb92b6641"
+      },
+      "vector @old snapshot": {
+        "median_us": 1531.4,
+        "p99_us": 1741.9,
+        "digest": "b164c7817f0257b168b8f377018d724c3af62277713c77f750de1b33520fb969"
+      },
+      "vector, 50% deleted": {
+        "median_us": 2875.5,
+        "p99_us": 4471.5,
+        "digest": "5b849be1ec18c49ea39ea7b960334383a4771a09d960497651f592b3cf97b2e4"
+      }
+    }
+  }
+}
