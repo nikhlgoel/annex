@@ -2,7 +2,7 @@
 
     python benchmarks/backend_compare.py --n 50000 --dim 128
 
-Prints one row per operation with the median of `--repeat` timings. Requires
+Prints one row per operation with the median of `--repeat` interleaved timings. Requires
 ``annex-kernel`` to be installed for the native column; without it the script
 says so and reports the NumPy column only.
 """
@@ -21,15 +21,21 @@ from annex.types import Metric
 from annex.util.math import l2_normalize
 
 
-def timed(fn: Callable[[], object], repeat: int) -> float:
-    """Median microseconds per call."""
-    fn()
-    samples = []
+def timed_pair(
+    a: Callable[[], object], b: Callable[[], object], repeat: int
+) -> tuple[float, float]:
+    """Median microseconds per call of ``a`` and ``b``, interleaved (A, B, A, B, ...) so that
+    machine drift hits both alike."""
+    a()
+    b()
+    sa: list[float] = []
+    sb: list[float] = []
     for _ in range(repeat):
-        start = time.perf_counter()
-        fn()
-        samples.append((time.perf_counter() - start) * 1e6)
-    return statistics.median(samples)
+        for fn, out in ((a, sa), (b, sb)):
+            start = time.perf_counter()
+            fn()
+            out.append((time.perf_counter() - start) * 1e6)
+    return statistics.median(sa), statistics.median(sb)
 
 
 def main() -> int:
@@ -53,30 +59,31 @@ def main() -> int:
     print("-" * 68)
 
     def row(label: str, np_fn, rs_fn) -> None:
-        np_us = timed(np_fn, args.repeat)
         if not kernel.HAS_NATIVE:
+            np_us = timed_pair(np_fn, np_fn, args.repeat)[0]
             print(f"{label:<34}{np_us:>10.1f}us{'-':>12}{'-':>10}")
             return
-        rs_us = timed(rs_fn, args.repeat)
+        np_us, rs_us = timed_pair(np_fn, rs_fn, args.repeat)
         print(f"{label:<34}{np_us:>10.1f}us{rs_us:>10.1f}us{np_us / rs_us:>9.2f}x")
 
-    for n_keys in (8, 16, 32, 64, 256, 4096):
+    tag = kernel.metric_tag(metric)
+    for n_keys in (8, 32, 256, 4096):
         keys = rng.choice(args.n, min(n_keys, args.n), replace=False).astype(np.int64)
         row(
-            f"gather {n_keys} rows",
-            lambda k=keys: kernel._numpy_distances(query, data[k], metric),  # noqa: SLF001
-            lambda k=keys: kernel._native.gather(  # noqa: SLF001
-                data, k.astype(np.uint32), query, kernel.metric_tag(metric)
+            f"canonical gather {n_keys} rows",
+            lambda k=keys: kernel._canon_rows_numpy(data[k], query, metric),  # noqa: SLF001
+            lambda k=keys: kernel._native.canon_gather(  # noqa: SLF001
+                data, k.astype(np.uint32), query, tag
             ),
         )
 
     row(
-        f"scan all {args.n} rows",
-        lambda: kernel._numpy_distances(query, data, metric),  # noqa: SLF001
-        lambda: kernel.native_scan(data, query, metric),
+        f"fast scan all {args.n} rows",
+        lambda: kernel._fast_rows(query, data, metric),  # noqa: SLF001
+        lambda: kernel._native.fast_scan(data, query, tag),  # noqa: SLF001
     )
 
-    dists = kernel.scan(data, query, metric)
+    dists = kernel._fast_rows(query, data, metric)  # noqa: SLF001
     for k in (10, 100):
         row(
             f"top-{k} of {args.n}",
@@ -85,9 +92,9 @@ def main() -> int:
         )
 
     print(
-        "\nReading: the native gather wins for the small neighbour sets an HNSW\n"
-        "expansion produces and loses to BLAS past ~64 rows, which is exactly\n"
-        f"why annex.kernel routes gathers natively only up to {kernel.NATIVE_GATHER_MAX} keys."
+        "\nReading: both columns give the same canonical results (the fast pass is only\n"
+        "an estimate that annex.kernel.exact_topk bounds and re-scores), so the native\n"
+        "backend changes latency, never answers.  Timings are interleaved A/B medians."
     )
     return 0
 

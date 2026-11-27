@@ -1,49 +1,60 @@
-"""Optional native acceleration.
+"""Distance kernels: one canonical score, found by a fast pass that is checked, not trusted.
 
-Annex runs on NumPy alone.  When the ``annex-kernel`` extension module (a small
-Rust crate, see ``kernel/``) is installed, three hot operations are routed to it
-instead:
+Every score the engine returns is the **canonical** value, defined once and computed identically
+on every backend, CPU, instruction set and thread count:
 
-===============  =========================================================
-``gather``       distances from a query to a *small* scattered set of rows
-``select``       the ``k`` smallest distances
-===============  =========================================================
+* squared L2: ``sum_i (f64(x_i) - f64(q_i))**2``, accumulated *sequentially* in index order in f64;
+* inner product: ``sum_i f64(x_i) * f64(q_i)`` in the same way (the f32 products are exact in f64);
+* the distance is the squared L2, ``-dot`` (DOT) or ``1 - dot`` (COSINE; vectors are normalised at
+  insert, as before).
 
-Which operations get routed there was decided by measurement, not by
-assumption - and the measurement said something counter-intuitive:
+Computing that for every row would be slow, so a search is two-stage: a **fast pass** (any
+arithmetic: BLAS-free NumPy ``einsum``, or the Rust AVX-512/AVX2/NEON kernels, f32, reassociated,
+fused) estimates every distance; a *rigorous* error bound turns the estimates into a candidate set
+that provably contains the true top-k; the candidates are re-scored canonically and ordered by
+``(canonical distance, key)``.  The estimates never reach a caller, so installing the extension
+changes latency and nothing else.
 
-* **NumPy wins the dense scan.** ``data @ query`` over 50k x 128 is a BLAS
-  ``sgemv``: multi-threaded, hand-tuned AVX. The scalar Rust loop is ~12x
-  slower. So ``scan`` stays in NumPy, and the Rust ``scan`` exists only for the
-  WASM build that powers the website demo.
-* **Rust wins the small gather.** For the 16-32 neighbours an HNSW expansion
-  actually touches, ``data[keys] @ query`` spends most of its time allocating
-  and filling a temporary; the kernel is 2-3x faster there and falls behind
-  again past ~64 keys. Hence :data:`NATIVE_GATHER_MAX`.
-* **Rust wins top-k.** A bounded ``O(n log k)`` selection beats
-  ``argpartition`` + ``argsort`` by ~2.8x on 50k candidates.
+Error bounds (``u = 2**-24``, ``gamma_n = n u / (1 - n u)``, and the same with ``2**-53`` for f64):
 
-The two backends are required to be *numerically interchangeable*: the test
-suite runs the same assertions against both, so enabling the extension can
-change latency but never results.
+* L2: the fast value ``f`` of any summation order, with or without FMA, satisfies
+  ``|f - true| <= gamma32(d + 2) * true`` unless an operation underflows; the canonical value is
+  within ``gamma64(d + 3) * true`` of the real one.  ``g = 2 gamma32(d+2) + 4 gamma64(d+3)`` and
+  ``a = d 2**-100`` (an absolute allowance that swallows underflow) are used.
+* DOT / COSINE: ``|p - true| <= gamma32(d) |x| |q|``, so each row gets
+  ``e = (2 gamma32(d) + 4 gamma64(d+3)) |x| |q| + d 2**-100``, with ``|x|`` the row's canonical
+  norm kept next to the vectors (``+inf`` when unknown, which makes the row always a candidate).
+  Cosine adds ``2**-23 |dist|`` for the f32 rounding of ``1 - p``.
+* A non-finite fast value makes its row a candidate unconditionally.
 
-``python -m annex.kernel`` prints which backend is active and a quick
-side-by-side timing.
+``python -m annex.kernel`` prints the active backend.
 """
 
 from __future__ import annotations
-
-from collections.abc import Callable
 
 import numpy as np
 
 from .types import Metric
 
+#: The native extension must be at least this version: older ones lack the canonical kernels.
+MIN_NATIVE_VERSION = (0, 2, 0)
+
+_NATIVE_REASON: str | None = None
 try:  # pragma: no cover - import path depends on whether the wheel is installed
     import annex_kernel as _native
 
-    HAS_NATIVE = True
     NATIVE_VERSION: str | None = getattr(_native, "__version__", None)
+    try:
+        _have = tuple(int(p) for p in (NATIVE_VERSION or "0").split(".")[:3])
+    except ValueError:
+        _have = (0,)
+    if _have < MIN_NATIVE_VERSION:
+        _NATIVE_REASON = (
+            f"annex-kernel {NATIVE_VERSION} is older than "
+            f"{'.'.join(map(str, MIN_NATIVE_VERSION))}; using NumPy"
+        )
+        _native = None
+    HAS_NATIVE = _native is not None
 except ImportError:  # pragma: no cover - the pure-Python path
     _native = None
     HAS_NATIVE = False
@@ -52,11 +63,19 @@ except ImportError:  # pragma: no cover - the pure-Python path
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"
 
-#: Above this many candidates BLAS wins and the gather path stays in NumPy.
-#: The crossover was measured, not guessed - see ``docs/BENCHMARKS.md``.
-NATIVE_GATHER_MAX = 48
+#: Rows per block of the NumPy fast pass (keeps the temporaries in cache).
+FAST_BLOCK = 4096
+#: Elements per block of the NumPy canonical pass (bounds its float64 temporaries).
+_CANON_BLOCK_ELEMS = 1 << 21
+
+_U32 = 2.0**-24
+_U64 = 2.0**-53
+_FLOOR = 2.0**-100
 
 _TAGS = {Metric.L2: 0, Metric.COSINE: 1, Metric.DOT: 2}
+
+#: Candidates the last ``exact_topk`` re-scored canonically (for tests and ``info()``).
+canonical_candidates_last = 0
 
 
 def metric_tag(metric: Metric) -> int:
@@ -64,51 +83,258 @@ def metric_tag(metric: Metric) -> int:
     return _TAGS[metric]
 
 
-def gather(data: np.ndarray, keys: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """Distances from ``query`` to ``data[keys]``.
+def _gamma(n: int, u: float) -> float:
+    t = n * u
+    return t / (1.0 - t)
 
-    Falls back to NumPy for small key sets, where the cost of crossing the FFI
-    boundary and widening ``keys`` to ``uint32`` exceeds the saving.
+
+def l2_bound(dim: int) -> tuple[float, float]:
+    """``(g, a)``: ``|fast - canonical| <= g * canonical + a`` for squared L2 on ``dim`` terms."""
+    return 2.0 * _gamma(dim + 2, _U32) + 4.0 * _gamma(dim + 3, _U64), dim * _FLOOR
+
+
+def dot_bound(dim: int) -> tuple[float, float]:
+    """``(g, a)``: ``|fast - canonical| <= g |x| |q| + a`` for inner products on ``dim`` terms."""
+    return 2.0 * _gamma(dim, _U32) + 4.0 * _gamma(dim + 3, _U64), dim * _FLOOR
+
+
+# ---------------------------------------------------------------------------------------------
+# fast pass
+# ---------------------------------------------------------------------------------------------
+def _fast_rows(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.ndarray:
+    """NumPy fast distances for a block of rows (f32, any summation order)."""
+    if metric is Metric.L2:
+        diff = rows - query
+        return np.einsum("ij,ij->i", diff, diff, dtype=np.float32)
+    inner = np.einsum("ij,j->i", rows, query)  # deliberately not ``rows @ query``: see module doc
+    return (1.0 - inner) if metric is Metric.COSINE else -inner
+
+
+def fast_scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
+    """Fast f32 distances from ``query`` to every row of the C-contiguous ``data``.
+
+    Estimates only: within the documented bound of the canonical value, bits unspecified.
     """
+    if data.shape[0] == 0:
+        return np.empty(0, dtype=np.float32)
+    if HAS_NATIVE:
+        return _native.fast_scan(data, query, metric_tag(metric))
+    out = np.empty(data.shape[0], dtype=np.float32)
+    for lo in range(0, data.shape[0], FAST_BLOCK):
+        out[lo : lo + FAST_BLOCK] = _fast_rows(query, data[lo : lo + FAST_BLOCK], metric)
+    return out
+
+
+def fast_gather(
+    data: np.ndarray, keys: np.ndarray, query: np.ndarray, metric: Metric
+) -> np.ndarray:
+    """Fast f32 distances from ``query`` to ``data[keys]`` (see :func:`fast_scan`)."""
     if keys.size == 0:
         return np.empty(0, dtype=np.float32)
-    if HAS_NATIVE and keys.size <= NATIVE_GATHER_MAX:
-        return _native.gather(
+    if HAS_NATIVE:
+        return _native.fast_gather(
             data, np.ascontiguousarray(keys, dtype=np.uint32), query, metric_tag(metric)
         )
+    out = np.empty(keys.size, dtype=np.float32)
+    for lo in range(0, keys.size, FAST_BLOCK):
+        out[lo : lo + FAST_BLOCK] = _fast_rows(query, data[keys[lo : lo + FAST_BLOCK]], metric)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# canonical
+# ---------------------------------------------------------------------------------------------
+def _canon_rows_numpy(rows: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
+    """Canonical distances in NumPy.  ``cumsum`` is strictly sequential along its axis, unlike
+    ``sum`` / ``add.reduce`` / ``einsum`` (pairwise or unspecified), so it is the only reduction
+    allowed here.  ``+ 0.0`` turns a ``-0.0`` sum into ``+0.0``, as the Rust loop (which starts
+    from ``+0.0``) produces."""
+    n, dim = rows.shape
+    q64 = query.astype(np.float64)
+    out = np.empty(n, dtype=np.float64)
+    step = max(1, _CANON_BLOCK_ELEMS // max(dim, 1))
+    for lo in range(0, n, step):
+        x = rows[lo : lo + step].astype(np.float64)
+        if metric is Metric.L2:
+            x -= q64
+            np.multiply(x, x, out=x)
+        else:
+            x *= q64
+        total = np.cumsum(x, axis=1)[:, -1] + 0.0
+        out[lo : lo + step] = (
+            total if metric is Metric.L2 else (1.0 - total if metric is Metric.COSINE else -total)
+        )
+    return out
+
+
+def canon_gather(
+    data: np.ndarray, keys: np.ndarray, query: np.ndarray, metric: Metric
+) -> np.ndarray:
+    """Canonical f64 distances from ``query`` to ``data[keys]``."""
+    if keys.size == 0:
+        return np.empty(0, dtype=np.float64)
+    if HAS_NATIVE:
+        return _native.canon_gather(
+            data, np.ascontiguousarray(keys, dtype=np.uint32), query, metric_tag(metric)
+        )
+    return _canon_rows_numpy(data[keys], query, metric)
+
+
+def canon_rows(rows: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
+    """Canonical f64 distances from ``query`` to every row of ``rows`` (any f32 matrix)."""
+    if rows.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
+    if HAS_NATIVE:
+        rows = np.ascontiguousarray(rows, dtype=np.float32)
+        everything = np.arange(rows.shape[0], dtype=np.uint32)
+        return _native.canon_gather(rows, everything, query, metric_tag(metric))
+    return _canon_rows_numpy(rows, query, metric)
+
+
+def row_norms(data: np.ndarray) -> np.ndarray:
+    """Canonical f64 norms ``sqrt(canonical dot(x, x))`` of every row of ``data``."""
+    if data.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
+    if HAS_NATIVE:
+        return _native.row_norms(np.ascontiguousarray(data, dtype=np.float32))
+    out = np.empty(data.shape[0], dtype=np.float64)
+    step = max(1, _CANON_BLOCK_ELEMS // max(data.shape[1], 1))
+    for lo in range(0, data.shape[0], step):
+        x = data[lo : lo + step].astype(np.float64)
+        np.multiply(x, x, out=x)
+        out[lo : lo + step] = np.sqrt(np.cumsum(x, axis=1)[:, -1] + 0.0)
+    return out
+
+
+def canon_pair(a: np.ndarray, b: np.ndarray, metric: Metric) -> float:
+    """Canonical distance between two single vectors."""
+    return float(canon_rows(a.reshape(1, -1), b, metric)[0])
+
+
+# ---------------------------------------------------------------------------------------------
+# two-stage exact top-k
+# ---------------------------------------------------------------------------------------------
+def _kth(values: np.ndarray, k: int) -> float:
+    """The ``k``-th smallest value (1-based); NaN sorts last."""
+    return float(np.partition(values, k - 1)[k - 1])
+
+
+def _round_up_f32(x: float) -> np.float32:
+    """The smallest float32 that is ``>= x`` (``+inf`` when ``x`` exceeds the float32 range)."""
+    with np.errstate(over="ignore"):
+        y = np.float32(x)
+    if float(y) < x:
+        y = np.nextafter(y, np.float32(np.inf))
+    return y
+
+
+def _candidates(
+    fast: np.ndarray, norms: np.ndarray | None, qnorm: float, metric: Metric, k: int, dim: int
+) -> np.ndarray | None:
+    """Positions that may be among the ``k`` nearest (``None``: every position).
+
+    Sound by the bounds in the module docstring: every row whose canonical distance is among
+    the ``k`` smallest is returned.
+    """
+    if metric is Metric.L2:
+        g, a = l2_bound(dim)
+        kth = _kth(fast, k)
+        if not np.isfinite(kth):
+            return None
+        limit = _round_up_f32((kth * (1.0 + g) + 2.0 * a) / (1.0 - g) * (1.0 + 2.0**-50))
+        if not np.isfinite(limit):
+            return None
+        hit = fast <= limit
+        bad = ~np.isfinite(fast)
+        if bad.any():
+            hit |= bad
+        return np.flatnonzero(hit)
+    assert norms is not None
+    g, a = dot_bound(dim)
+    dist = fast.astype(np.float64)
+    with np.errstate(invalid="ignore", over="ignore"):
+        err = np.where(np.isfinite(norms), g * norms * qnorm + a, np.inf)
+        if metric is Metric.COSINE:
+            err = err + 2.0**-23 * np.abs(dist)
+        upper = dist + err
+        tau = _kth(upper, k)
+        if not np.isfinite(tau):
+            return None
+        hit = (dist - err) <= tau
+    bad = ~np.isfinite(dist)
+    if bad.any():
+        hit |= bad
+    return np.flatnonzero(hit)
+
+
+def exact_topk(
+    data: np.ndarray,
+    norms: np.ndarray,
+    query: np.ndarray,
+    metric: Metric,
+    k: int,
+    keys: np.ndarray | None = None,
+    count: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The ``k`` nearest rows by canonical distance, as ``(keys, distances)`` ordered by
+    ``(distance, key)``.
+
+    ``keys`` are the rows to search (ascending and distinct is not required, but ties are broken
+    by key value); ``None`` means rows ``0..count-1`` through the contiguous-slice path (no copy).
+    ``norms`` holds the canonical row norms (``+inf`` where unknown); only DOT and COSINE read it.
+    """
+    global canonical_candidates_last
+    n = int(count if count is not None else data.shape[0]) if keys is None else int(keys.size)
+    k = min(int(k), n)
+    if k <= 0 or n == 0:
+        canonical_candidates_last = 0
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+    query = np.ascontiguousarray(query, dtype=np.float32)
+    dim = int(data.shape[1])
+    pos: np.ndarray | None = None
+    if n > k:
+        if keys is None:
+            fast = fast_scan(data[:n], query, metric)
+            sel_norms = norms[:n] if metric is not Metric.L2 else None
+        else:
+            fast = fast_gather(data, keys, query, metric)
+            sel_norms = norms[keys] if metric is not Metric.L2 else None
+        qnorm = float(row_norms(query.reshape(1, -1))[0]) if metric is not Metric.L2 else 0.0
+        pos = _candidates(fast, sel_norms, qnorm, metric, k, dim)
+    if keys is None:
+        cand = np.arange(n, dtype=np.int64) if pos is None else pos
+    else:
+        cand = keys.astype(np.int64, copy=False) if pos is None else keys[pos].astype(np.int64)
+    canonical_candidates_last = int(cand.size)
+    dists = canon_gather(data, cand, query, metric)
+    order = np.lexsort((cand, dists))[:k]
+    return cand[order], dists[order]
+
+
+def rank_canonical(keys: np.ndarray, dists: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """The ``k`` smallest canonical ``dists`` as ``(keys, dists)`` ordered by ``(dist, key)``."""
+    order = np.lexsort((keys, dists))[:k]
+    return keys[order], dists[order]
+
+
+# ---------------------------------------------------------------------------------------------
+# legacy float32 helpers (until the engine moves to the canonical path)
+# ---------------------------------------------------------------------------------------------
+NATIVE_GATHER_MAX = 0
+
+
+def gather(data: np.ndarray, keys: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
+    """float32 distances to ``data[keys]`` (NumPy only)."""
+    if keys.size == 0:
+        return np.empty(0, dtype=np.float32)
     return _numpy_distances(query, data[keys], metric)
 
 
 def scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """Distances from ``query`` to every row of ``data``.
-
-    Deliberately always NumPy: this reduces to a BLAS ``sgemv``, which the
-    scalar kernel cannot match.  Kept as a named function so the exact-scan path
-    has one obvious home and the decision is visible rather than implicit.
-    """
+    """float32 distances to every row (NumPy only)."""
     if data.shape[0] == 0:
         return np.empty(0, dtype=np.float32)
     return _numpy_distances(query, data, metric)
-
-
-def native_scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """Force the native scan.  Used only by the backend comparison benchmark."""
-    if not HAS_NATIVE:  # pragma: no cover - depends on the install
-        raise RuntimeError("annex-kernel is not installed")
-    return _native.scan(np.ascontiguousarray(data), query, metric_tag(metric))
-
-
-def select(dists: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-    """The ``k`` smallest distances, ascending, as ``(positions, values)``."""
-    k = min(k, dists.size)
-    if k <= 0:
-        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float32)
-    if HAS_NATIVE:
-        idx, val = _native.select(np.ascontiguousarray(dists, dtype=np.float32), k)
-        return idx.astype(np.int64, copy=False), val
-    part = np.argpartition(dists, k - 1)[:k]
-    order = part[np.argsort(dists[part], kind="stable")]
-    return order, dists[order]
 
 
 def _numpy_distances(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.ndarray:
@@ -121,52 +347,35 @@ def _numpy_distances(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.
     return (-inner).astype(np.float32, copy=False)
 
 
+def select(dists: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """The ``k`` smallest distances, ascending, as ``(positions, values)``; ties by position."""
+    k = min(k, dists.size)
+    if k <= 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=dists.dtype)
+    if HAS_NATIVE and dists.dtype == np.float32:
+        idx, val = _native.select(np.ascontiguousarray(dists), k)
+        return idx.astype(np.int64, copy=False), val
+    part = np.argpartition(dists, k - 1)[:k]
+    order = part[np.argsort(dists[part], kind="stable")]
+    return order, dists[order]
+
+
 def info() -> dict[str, object]:
     """Backend description, included in ``Collection.stats()``."""
     return {
         "backend": BACKEND,
         "native_available": HAS_NATIVE,
         "native_version": NATIVE_VERSION,
-        "gather_max_keys": NATIVE_GATHER_MAX,
-        "accelerated": ["gather", "select"] if HAS_NATIVE else [],
+        "native_reason": _NATIVE_REASON,
+        "isa": _native.isa() if HAS_NATIVE else None,
+        "canonical_candidates_last": canonical_candidates_last,
+        "accelerated": (
+            ["fast_scan", "fast_gather", "canon_gather", "row_norms", "select"]
+            if HAS_NATIVE
+            else []
+        ),
     }
 
 
-def _demo() -> None:  # pragma: no cover - operator convenience
-    import time
-
-    rng = np.random.default_rng(0)
-    data = np.ascontiguousarray(rng.normal(size=(50_000, 128)).astype(np.float32))
-    query = np.ascontiguousarray(data[7])
-    print(f"backend: {BACKEND}  (native available: {HAS_NATIVE}, version {NATIVE_VERSION})")
-
-    keys = rng.choice(data.shape[0], 24, replace=False).astype(np.int64)
-    for label, fn in (
-        ("numpy", lambda: _numpy_distances(query, data[keys], Metric.COSINE)),
-        ("active", lambda: gather(data, keys, query, Metric.COSINE)),
-    ):
-        fn()
-        start = time.perf_counter()
-        for _ in range(2000):
-            fn()
-        print(
-            f"  gather 24 of 50k [{label:>6}]  {(time.perf_counter() - start) / 2000 * 1e6:6.1f} us"
-        )
-
-    dists = scan(data, query, Metric.COSINE)
-    selectors: tuple[tuple[str, Callable[[], object]], ...] = (
-        ("numpy", lambda: np.argpartition(dists, 9)[:10]),
-        ("active", lambda: select(dists, 10)),
-    )
-    for label, run in selectors:
-        run()
-        start = time.perf_counter()
-        for _ in range(50):
-            run()
-        print(
-            f"  top-10 of 50k    [{label:>6}]  {(time.perf_counter() - start) / 50 * 1000:6.2f} ms"
-        )
-
-
 if __name__ == "__main__":  # pragma: no cover
-    _demo()
+    print(info())

@@ -1,8 +1,8 @@
 [package]
 name = "annex-kernel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.89"
 description = "SIMD-friendly distance and selection kernels for the Annex vector search engine"
 license = "Apache-2.0"
 repository = "https://github.com/nikhlgoel/pythonPJ"
