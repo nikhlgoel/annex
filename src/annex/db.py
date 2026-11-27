@@ -54,6 +54,7 @@ from .mvcc import INF, Snapshot, SnapshotRegistry, Version
 from .query.diagnostics import FieldStats
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
+from .query.index_plan import index_set
 from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .storage import LSMStore
@@ -772,6 +773,13 @@ class Collection:
         only numbers (bool included, NaN cannot be stored: metadata is strict JSON) and is
         searched with the same ``<`` the predicate uses, so a string or list value fails both.
         """
+        if filt.has_boolean:  # $or / $not anywhere: set algebra over the same index answers
+            return index_set(
+                filt.tree,
+                self._payload,
+                self._versions,
+                range_limit=len(self._versions) * self.RANGE_NARROW_FRACTION,
+            )
         best: set[int] | None = None
         answered = 0
         for field, values in filt.equalities.items():
