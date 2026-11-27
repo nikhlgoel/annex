@@ -8,12 +8,19 @@ here must pass with and without the native extension.
 from __future__ import annotations
 
 import functools
+import os
+import subprocess
+import sys
+import threading
+import time
 import zlib
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from annex import kernel
+from annex import Database, kernel
+from annex.config import PQConfig
 from annex.index.space import ExactSpace
 from annex.types import Metric
 
@@ -231,3 +238,183 @@ def test_the_fast_pass_never_exceeds_its_bound(metric):
     # the bound used is twice the textbook one, so at tiny dimensions the ratio can approach 0.5;
     # anything above that means the textbook bound itself was violated
     assert worst <= 0.5 + 1e-9, "bound is within 2x of being violated: investigate"
+
+
+# ---------------------------------------------------------------------------------------------
+# 4. path independence
+# ---------------------------------------------------------------------------------------------
+def _hits(res) -> list[tuple[str, str]]:
+    return [(h.id, float(h.score).hex()) for h in res.hits]
+
+
+@pytest.mark.parametrize("metric", ["l2", "cosine", "dot"])
+def test_one_query_gets_the_same_ids_and_score_bits_on_every_path(tmp_path, metric):
+    """Flat scan, an index-answered filter, a snapshot, a scattered gather and an HNSW walk."""
+    rng = np.random.default_rng(31)
+    n, dim = 150, 24
+    vecs = rng.normal(size=(n, dim)).astype(np.float32)
+    query = rng.normal(size=dim).astype(np.float32)
+    db = Database(tmp_path / "db")
+    flat = db.create_collection("flat", dim=dim, metric=metric, index="flat")
+    graph = db.create_collection("graph", dim=dim, metric=metric, index="hnsw")
+    for col in (flat, graph):
+        for i in range(n):
+            col.upsert(f"d{i}", vecs[i], {"all": 1, "g": i % 3})
+    # drop the 25 documents farthest from the query: keys stop being contiguous (gather path)
+    # while the true top-10 is untouched
+    probe = flat.search(query, k=n).hits
+    for hit in probe[-25:]:
+        flat.delete(hit.id)
+        graph.delete(hit.id)
+
+    want = _hits(flat.search(query, k=10))
+    assert len(want) == 10
+    snap = flat.snapshot()
+    flat.upsert("late", vecs[0], {"all": 1, "g": 0})  # invisible to the snapshot
+    paths = {
+        "flat snapshot": _hits(flat.search(query, k=10, snapshot=snap)),
+        "flat filter, indexed": _hits(flat.search(query, k=10, filter={"all": 1})),
+        "flat filter, $or": _hits(
+            flat.search(query, k=10, filter={"$or": [{"g": 0}, {"g": {"$gt": 0}}]})
+        ),
+        "hnsw": _hits(graph.search(query, k=10, ef=400)),
+        "hnsw filter": _hits(graph.search(query, k=10, ef=400, filter={"all": 1})),
+    }
+    snap.close()
+    for name, got in paths.items():
+        assert got == want, name
+    db.close()
+
+
+def test_hnsw_and_flat_scores_are_the_canonical_distance(tmp_path):
+    rng = np.random.default_rng(5)
+    vecs = rng.normal(size=(60, 12)).astype(np.float32)
+    query = rng.normal(size=12).astype(np.float32)
+    db = Database(tmp_path / "db")
+    for kind in ("flat", "hnsw"):
+        col = db.create_collection(kind, dim=12, metric="l2", index=kind)
+        for i, v in enumerate(vecs):
+            col.upsert(f"d{i}", v)
+        res = col.search(query, k=5, ef=200)
+        for hit in res.hits:
+            want = canon_ref(vecs[int(hit.id[1:])], query, Metric.L2)
+            assert float(hit.score).hex() == float(-want).hex()
+    db.close()
+
+
+def test_pq_rerank_returns_canonical_distances_ordered_by_key_on_ties(tmp_path):
+    rng = np.random.default_rng(9)
+    base = rng.normal(size=16).astype(np.float32)
+    db = Database(tmp_path / "db")
+    col = db.create_collection(
+        "pq",
+        dim=16,
+        metric="l2",
+        index="hnsw_pq",
+        pq=PQConfig(subvectors=4, bits=4, train_sample=256),
+    )
+    rows = np.vstack([np.tile(base, (6, 1)), rng.normal(size=(300, 16)).astype(np.float32)])
+    for i, v in enumerate(rows):
+        col.upsert(f"d{i:03d}", v)
+    res = col.search(base + 0.0, k=6, ef=300)
+    assert [h.id for h in res.hits] == [f"d{i:03d}" for i in range(6)]  # six identical rows: keys
+    assert {float(h.score).hex() for h in res.hits} == {(-0.0).hex()}
+    db.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# 5. backend independence
+# ---------------------------------------------------------------------------------------------
+_SCRIPT = r"""
+import hashlib, sys
+if sys.argv[1] == "numpy":
+    sys.modules["annex_kernel"] = None  # makes `import annex_kernel` fail: the NumPy fallback
+import numpy as np, tempfile
+from annex import Database, kernel
+from annex.config import PQConfig
+assert kernel.HAS_NATIVE == (sys.argv[1] == "native"), kernel.info()
+rng = np.random.default_rng(2024)
+N, DIM, HNSW_N = 3000, 64, 1000
+vecs = rng.normal(size=(N, DIM)).astype(np.float32)
+queries = rng.normal(size=(100, DIM)).astype(np.float32)
+h = hashlib.sha256()
+for metric in ("l2", "cosine", "dot"):
+    db = Database(tempfile.mkdtemp())
+    flat = db.create_collection("f", dim=DIM, metric=metric, index="flat")
+    graph = db.create_collection("g", dim=DIM, metric=metric, index="hnsw")
+    for col, n in ((flat, N), (graph, HNSW_N)):
+        col.upsert_many(
+            {"id": f"d{i}", "vector": vecs[i], "metadata": {"g": i % 10, "p": float(i)},
+             "text": f"w{i % 37} w{i % 11} w{i % 5}"}
+            for i in range(n)
+        )
+    for q in queries:
+        for res in (
+            flat.search(q, k=10),
+            flat.search(q, k=10, filter={"g": 3}),
+            flat.search(q, k=10, filter={"$or": [{"g": 3}, {"p": {"$lt": 100}}]}),
+            flat.search(q, k=10, text="w3 w7"),
+            graph.search(q, k=10),
+        ):
+            for hit in res.hits:
+                h.update(f"{hit.id}|{float(hit.score).hex()}|".encode())
+            h.update(b"#")
+    db.close()
+print(h.hexdigest())
+"""
+
+
+def _run_script(mode: str, native_path: str | None) -> str:
+    env = dict(os.environ)
+    if native_path:
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [native_path, env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _SCRIPT, mode], env=env, capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    return out.stdout.strip()
+
+
+def test_results_do_not_depend_on_the_installed_backend():
+    """A fixed workload, once with the NumPy fallback and once with the native extension: the
+    digest of every (id, score bits) must be equal.  Set ``ANNEX_KERNEL_TEST_PATH`` to a directory
+    holding a built ``annex_kernel`` when it is not installed in this environment."""
+    path = os.environ.get("ANNEX_KERNEL_TEST_PATH")
+    if not kernel.HAS_NATIVE and not (path and Path(path).is_dir()):
+        pytest.skip("annex-kernel not available")
+    assert _run_script("numpy", None) == _run_script("native", path)
+
+
+# ---------------------------------------------------------------------------------------------
+# 7. thread safety
+# ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("metric", METRICS)
+def test_concurrent_exact_topk_gives_the_serial_answers(metric):
+    rows, _ = random_case(4000, 48)
+    space = build_space(rows, metric)
+    rng = np.random.default_rng(3)
+    queries = [rng.normal(size=48).astype(np.float32) for _ in range(16)]
+    keys = np.arange(0, 4000, 3, dtype=np.int64)
+    serial = [
+        (as_hex(space.exact_topk(q, 10)), as_hex(space.exact_topk(q, 10, keys))) for q in queries
+    ]
+    failures: list[str] = []
+    deadline = time.monotonic() + 1.0
+
+    def work(seed: int) -> None:
+        i = seed
+        while time.monotonic() < deadline:
+            i = (i + 1) % len(queries)
+            q = queries[i]
+            if (as_hex(space.exact_topk(q, 10)), as_hex(space.exact_topk(q, 10, keys))) != serial[
+                i
+            ]:
+                failures.append(f"query {i}")
+                return
+
+    threads = [threading.Thread(target=work, args=(s * 4,)) for s in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not failures
