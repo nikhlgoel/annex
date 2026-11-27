@@ -37,6 +37,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +72,19 @@ _PRINCIPAL_KEYS = {
     "cluster",
     "collections",
     "limits",
+    "sources",
 }
-_DOC_KEYS = {"id", "vector", "metadata", "text", "if_version", "scope"}
+_DOC_KEYS = {"id", "vector", "metadata", "text", "if_version", "scope", "source", "time"}
+# R22: what a record is, as the writer asserts it. "observed": the agent perceived it directly
+# (tool output). "told": a user stated it. "inferred": a model concluded it. "summarised": derived by
+# consolidation. The class is stored with the record and never upgraded by promotion.
+SOURCES = ("observed", "told", "inferred", "summarised")
+# An unlabelled write is "inferred", never "told": a claim nobody marked as user-stated must not
+# come back looking like one.
+DEFAULT_SOURCE = "inferred"
+# What a principal may write when its file says nothing. "told" and "summarised" are granted only
+# by name, admins included: whoever can write a user's statement as the user's is a trust decision.
+DEFAULT_SOURCES = ("observed", "inferred")
 MAX_PRINCIPALS = 10_000
 
 
@@ -122,12 +134,16 @@ class Principal:
     cluster: bool = False  # speak Raft
     collections: tuple[str, ...] = ("*",)
     limits: Limits = Limits()
+    sources: tuple[str, ...] = DEFAULT_SOURCES  # the R22 classes it may write
 
     def can_read(self, scope: str) -> bool:
         return self.admin or _covers(self.read, scope)
 
     def can_write(self, scope: str) -> bool:
         return _covers(self.write, scope)
+
+    def can_assert(self, source: str) -> bool:
+        return source in self.sources
 
     def can_remove(self, scope: str) -> bool:
         """Delete or erase. An administrator may in every scope (an operator must be able to
@@ -155,6 +171,20 @@ def _patterns(entry: dict, key: str, who: str) -> tuple[str, ...]:
         isinstance(x, str) and _PATTERN.fullmatch(x) for x in raw
     ):
         raise ConfigError(f"principal {who!r}: {key!r} must be a list of scopes or prefix patterns")
+    return tuple(raw)
+
+
+def _source_classes(entry: dict, who: str) -> tuple[str, ...]:
+    if "sources" not in entry:
+        return DEFAULT_SOURCES
+    raw = entry["sources"]
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise ConfigError(f"principal {who!r}: 'sources' must be a list of source classes")
+    unknown = sorted(set(raw) - set(SOURCES))
+    if unknown:
+        raise ConfigError(f"principal {who!r}: unknown source classes {unknown}")
+    if len(set(raw)) != len(raw):
+        raise ConfigError(f"principal {who!r}: 'sources' lists a class twice")
     return tuple(raw)
 
 
@@ -237,6 +267,7 @@ class Authority:
                         cluster=entry.get("cluster", False),
                         collections=_patterns(entry, "collections", who) or ("*",),
                         limits=limits,
+                        sources=_source_classes(entry, who),
                     ),
                     entry["key_sha256"],
                 )
@@ -329,6 +360,90 @@ def _check_client_id(doc_id: Any) -> str:
     if any(part in (".", "..") for part in doc_id.split("/")):
         raise SchemaError(f"document id {doc_id!r} has a '.' or '..' path segment")
     return doc_id
+
+
+def _check_source(source: Any) -> str:
+    if source is None:
+        return DEFAULT_SOURCE
+    if not isinstance(source, str) or source not in SOURCES:
+        raise SchemaError(f"source {source!r} must be one of {', '.join(SOURCES)}")
+    return source
+
+
+# R24: event time. Only strings with an explicit offset are accepted: a naive time would make the
+# engine guess a timezone, and two engines guessing differently would disagree about what "last
+# week" holds. Digits are [0-9] on purpose, since \d also matches other scripts' digits.
+_TIME = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.([0-9]{1,6}))?([Zz]|[+-][0-9]{2}:[0-9]{2})"
+)
+_EPOCH = datetime(1970, 1, 1)  # naive on purpose: every instant is compared after UTC conversion
+_TIME_HINT = "a time such as 2026-01-02T03:04:05Z or 2026-01-02T08:34:05.5+05:30"
+
+
+def parse_time(value: Any) -> int:
+    """An RFC 3339 / ISO 8601 instant as integer microseconds since the Unix epoch, in UTC.
+
+    Integer arithmetic throughout: a float seconds value would lose microseconds for dates far
+    from the epoch, and two equal instants written with different offsets must compare equal.
+    Leap seconds (second 60) and more than six fractional digits are refused rather than rounded.
+    """
+    if not isinstance(value, str) or len(value) > 64:
+        raise SchemaError(f"time must be {_TIME_HINT}")
+    m = _TIME.fullmatch(value)
+    if m is None:
+        raise SchemaError(f"time {value[:40]!r} is not {_TIME_HINT}")
+    year, month, day, hour, minute, second = (int(g) for g in m.groups()[:6])
+    micro = int(m.group(7).ljust(6, "0")) if m.group(7) else 0
+    zone = m.group(8)
+    if zone in ("Z", "z"):
+        offset = timedelta(0)
+    else:
+        hours, minutes = int(zone[1:3]), int(zone[4:6])
+        if hours > 23 or minutes > 59:
+            raise SchemaError(f"time {value[:40]!r} has an offset outside +-23:59")
+        offset = timedelta(hours=hours, minutes=minutes) * (-1 if zone[0] == "-" else 1)
+    try:
+        local = datetime(year, month, day, hour, minute, second, micro)
+    except ValueError as exc:  # no such date (February 30), no such time (second 60)
+        raise SchemaError(f"time {value[:40]!r} is not a real date and time: {exc}") from None
+    try:
+        utc = local - offset
+    except OverflowError:  # the year-1 and year-9999 edges, once the offset is applied
+        raise SchemaError(f"time {value[:40]!r} falls outside years 1 to 9999 in UTC") from None
+    return (utc - _EPOCH) // timedelta(microseconds=1)  # exact: integer microseconds
+
+
+def format_time(micros: int) -> str:
+    """The canonical UTC form of a stored time: always six fractional digits and a ``Z``, so
+    string comparison of two canonical times is the same as comparing the instants."""
+    t = _EPOCH + timedelta(microseconds=micros)
+    return (
+        f"{t.year:04d}-{t.month:02d}-{t.day:02d}T{t.hour:02d}:{t.minute:02d}:{t.second:02d}"
+        f".{t.microsecond:06d}Z"
+    )
+
+
+def _source_clause(sources: Sequence[str]) -> dict:
+    if not sources:
+        raise SchemaError("sources must not be empty")
+    for source in sources:
+        _check_source(source)
+    return {"_source": {"$in": sorted(set(sources))}}
+
+
+def _time_clause(time_from: Any, time_to: Any) -> dict:
+    """The half-open interval [time_from, time_to); records without a time never match."""
+    lo = None if time_from is None else parse_time(time_from)
+    hi = None if time_to is None else parse_time(time_to)
+    if lo is not None and hi is not None and lo >= hi:
+        raise SchemaError("time_from must be earlier than time_to (the range is half-open)")
+    bounds: dict[str, int] = {}
+    if lo is not None:
+        bounds["$gte"] = lo
+    if hi is not None:
+        bounds["$lt"] = hi
+    return {"_time": bounds}
 
 
 @dataclass(slots=True)
@@ -449,17 +564,24 @@ class ScopedCollection:
                     f"a document has the keys {sorted(_DOC_KEYS)}; got {sorted(doc)!r:.120}"
                 )
             scope = self._write_scope(doc.get("scope"))
+            # checked before any record is looked up, so a refusal says nothing about what exists
+            source = _check_source(doc.get("source"))
+            if not self.principal.can_assert(source):
+                raise AuthorizationError(f"{self.principal.id!r} may not write {source!r} records")
             meta = doc.get("metadata") or {}
             if not isinstance(meta, dict):
                 raise SchemaError("metadata must be a JSON object")
             bad = [k for k in meta if isinstance(k, str) and k.startswith(RESERVED)]
             if bad:
                 raise SchemaError(f"metadata keys starting with {RESERVED!r} are reserved: {bad}")
+            reserved = {"_scope": scope, "_by": self.principal.id, "_source": source}
+            if doc.get("time") is not None:
+                reserved["_time"] = parse_time(doc["time"])
             staged.append(
                 {
                     "id": compose_id(scope, _check_client_id(doc.get("id"))),
                     "vector": doc.get("vector"),
-                    "metadata": {**meta, "_scope": scope, "_by": self.principal.id},
+                    "metadata": {**meta, **reserved},
                     "text": doc.get("text"),
                     "if_version": doc.get("if_version"),
                 }
@@ -567,16 +689,24 @@ class ScopedCollection:
         k: int = 10,
         filter: dict | None = None,  # noqa: A002 - mirrors the query DSL name
         scopes: Sequence[str] | None = None,
+        sources: Sequence[str] | None = None,
+        time_from: str | None = None,
+        time_to: str | None = None,
         **options: Any,
     ) -> ScopedResult:
-        """Search the scopes the caller may read (or the subset ``scopes``). The scope clause is
-        ANDed with the caller's filter outside it, so no filter can widen the search."""
+        """Search the scopes the caller may read (or the subset ``scopes``), optionally only some
+        source classes and an event-time range. Every restriction is ANDed with the caller's filter
+        outside it, so no filter can widen the search."""
         clause, visible = self._read_clause(scopes)
         if filter is not None and not isinstance(filter, dict):
             raise SchemaError("filter must be a JSON object")
-        combined = (
-            clause if not filter else (filter if clause is None else {"$and": [filter, clause]})
-        )
+        restrictions = [] if clause is None else [clause]
+        if sources is not None:
+            restrictions.append(_source_clause(sources))
+        if time_from is not None or time_to is not None:
+            restrictions.append(_time_clause(time_from, time_to))
+        parts = ([filter] if filter else []) + restrictions
+        combined = None if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
         result = self.collection.search(
             vector, text=text, k=k, filter=combined, scope_visible=visible, **options
         )
@@ -603,6 +733,9 @@ class ScopedCollection:
                 "by": m.get("_by"),
                 "promoted_by": m.get("_promoted_by"),
                 "promoted_from": m.get("_promoted_from"),
+                # None for records written before R22 and R24 existed
+                "source": m.get("_source"),
+                "time": None if m.get("_time") is None else format_time(m["_time"]),
             },
         )
 

@@ -229,14 +229,14 @@ def test_serve_survives_every_kind_of_bad_line(db):
 
 
 # ---------------------------------------------------------------- 3. descriptors
-GOLDEN_VERSION = 1
+GOLDEN_VERSION = 2
 # Changing any descriptor changes this digest. Do it on purpose: bump DESCRIPTOR_VERSION and
 # update both literals, so clients that pinned the old digest notice.
-GOLDEN_DIGEST = "b40780b702870f86fa770088d3dbb0da8c26fc813252030645bad6cee20b4ecf"
+GOLDEN_DIGEST = "e83d3e11848a7b878539868dcd8e525bbfb67ce2642753d37087e51400109e85"
 
 
 def test_descriptor_digest_is_pinned():
-    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 1
+    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 2
     assert DESCRIPTOR_DIGEST == GOLDEN_DIGEST
     again = hashlib.sha256(
         json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
@@ -308,6 +308,8 @@ def test_a_principal_reads_only_its_scopes(db):
         "by": "alice",
         "promoted_by": None,
         "promoted_from": None,
+        "source": "inferred",
+        "time": None,
     }
     assert "_scope" not in hit["metadata"] and "_by" not in hit["metadata"]
     got = call(m, "memory_get", {"collection": "m", "id": "note", "scope": "user:alice"})
@@ -389,6 +391,8 @@ def test_promotion_needs_authority_and_records_both_names(db):
         "by": "alice",
         "promoted_by": "curator",
         "promoted_from": "user:alice",
+        "source": "inferred",
+        "time": None,
     }
     assert rec["text"] == "use flat index" and rec["metadata"] == {"topic": "idx"}
     assert ids(find(a, vector=vec(1), scopes=["shared"])) == ["tip"]  # alice reads shared
