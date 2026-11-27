@@ -28,6 +28,7 @@ import numpy as np
 
 from ..config import HNSWConfig
 from ..errors import IndexError_
+from ..kernel import rank_canonical
 from ..types import Metric
 from .base import Predicate, VectorIndex
 from .space import PQSpace, VectorSpace
@@ -131,7 +132,7 @@ class HNSWIndex(VectorIndex):
                 if len(nb_links) > m_at(lv):
                     pruned = self._select_neighbors(
                         nb,
-                        [(self._dist_pair(nb, o), o) for o in nb_links],
+                        self._dists_from(nb, nb_links),
                         m_at(lv),
                     )
                     self._links[lv][nb] = list(pruned)
@@ -184,7 +185,7 @@ class HNSWIndex(VectorIndex):
                     continue
                 pool = {c for c in (*links, *via) if c != key and c != node and c in layer}
                 layer[node] = self._select_neighbors(
-                    node, [(self._dist_pair(node, c), c) for c in pool], limit
+                    node, self._dists_from(node, sorted(pool)), limit
                 )
         del self._levels[key]
         self._deleted.discard(key)
@@ -198,9 +199,12 @@ class HNSWIndex(VectorIndex):
     # ------------------------------------------------------------------
     # search
     # ------------------------------------------------------------------
-    def _dist_pair(self, a: int, b: int) -> float:
-        self._distance_calls += 1
-        return self.space.distance_between(a, b)
+    def _dists_from(self, a: int, keys: list[int]) -> list[tuple[float, int]]:
+        """``(distance(a, key), key)`` for each of ``keys``, computed in one batch."""
+        if not keys:
+            return []
+        self._distance_calls += len(keys)
+        return list(zip(self.space.distances_among(a, keys).tolist(), keys, strict=True))
 
     def _greedy_descend(self, ctx, ep: int, ep_dist: float, level: int) -> tuple[int, float]:
         """Single-entry greedy walk used on the upper (sparse) layers."""
@@ -374,12 +378,7 @@ class HNSWIndex(VectorIndex):
         for dist, cand in pool:
             if len(selected) >= m:
                 break
-            keep = True
-            for chosen in selected:
-                if self._dist_pair(cand, chosen) < dist:
-                    keep = False
-                    break
-            if keep:
+            if not selected or all(d >= dist for d, _ in self._dists_from(cand, selected)):
                 selected.append(cand)
             else:
                 discarded.append(cand)
@@ -426,9 +425,8 @@ class HNSWIndex(VectorIndex):
 
         if isinstance(self.space, PQSpace) and found:
             keys = np.array([kk for _, kk in found], dtype=np.int64)
-            exact = self.space.exact_distances(query, keys)
-            order = np.argsort(exact, kind="stable")[:k]
-            return [(int(keys[i]), float(exact[i])) for i in order]
+            ranked, exact = rank_canonical(keys, self.space.exact_distances(query, keys), k)
+            return list(zip(ranked.tolist(), exact.tolist(), strict=True))
         return [(kk, float(d)) for d, kk in found[:k]]
 
     # ------------------------------------------------------------------

@@ -49,7 +49,6 @@ from .errors import (
 from .index import build_index
 from .index.space import PQSpace
 from .kernel import info as kernel_info
-from .kernel import select as kernel_select
 from .mvcc import INF, Snapshot, SnapshotRegistry, Version
 from .query.diagnostics import FieldStats
 from .query.filter import Filter, compile_filter
@@ -854,17 +853,11 @@ class Collection:
         return keys
 
     def _exact_search(self, query: np.ndarray, k: int, keys: np.ndarray) -> list[tuple[int, float]]:
+        """The ``k`` nearest of ``keys`` (ascending, distinct: ``_live_keys``) as
+        ``(key, canonical float64 distance)`` by ``(distance, key)``."""
         if keys.size == 0:
             return []
-        space = self._index.space
-        # ``keys`` is ascending and distinct (``_live_keys``), so ending at ``size - 1`` means it
-        # is 0..size-1: every row is live, and a view replaces the fancy-index copy
-        if int(keys[-1]) == keys.size - 1:
-            dists = space.exact_distances_head(query, keys.size)
-        else:
-            dists = space.exact_distances(query, keys)
-        order, values = kernel_select(dists, k)
-        return [(int(keys[i]), float(v)) for i, v in zip(order, values, strict=True)]
+        return self._index.space.exact_topk(query, k, keys)
 
     def search(
         self,
