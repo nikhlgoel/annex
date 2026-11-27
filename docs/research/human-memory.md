@@ -69,7 +69,17 @@ Method note. PubMed was blocked (cookie wall), so journal abstracts were read vi
 (d) Engineering reading. Already implemented in spirit: a vector DB is a content-addressable store, and attention-as-retrieval is exactly [31]. The useful design lesson is indexing theory: keep a small index layer (IDs, entities, graph links) pointing at full records, and use index-first retrieval with graph spreading (HippoRAG: up to 20% better on multi-hop QA, 10-30x cheaper than iterative retrieval, per its abstract) [42]. Metric: multi-hop recall. Risk: do not claim biological validity for ANN indexes.
 
 ## 12. Brain capacity and efficiency
-Only primary basis found: Bartol et al. 2015 estimate at least 26 distinguishable synaptic strengths (4.7 bits per synapse) in rat hippocampal tissue, with the needed averaging "over several minutes" [35]. The Scientific American piece frames the implication as "around a quadrillion bytes" (1 PB), attributes no figure of 2.5 PB, and quotes an outside researcher (Reber) who was not an author [36]. The "2.5 petabytes" number: I found no primary source; a search summary attributed 3-5 PB to Reber's own comment, not to the study. Rejected as an engineering input. Energy figures: no primary source opened; not covered. Capacity of synapses does not equal usable episodic memory capacity.
+Only primary basis found: Bartol et al. 2015 estimate at least 26 distinguishable synaptic strengths (4.7 bits per synapse) in rat hippocampal tissue, with the needed averaging "over several minutes" [35]. The Scientific American piece frames the implication as "around a quadrillion bytes" (1 PB), attributes no figure of 2.5 PB, and quotes an outside researcher (Reber) who was not an author [36]. The "2.5 petabytes" number: I found no primary source; a search summary attributed 3-5 PB to Reber's own comment, not to the study. Rejected as an engineering input.
+
+Follow-up (round 14). The 2.5 PB figure traces to Paul Reber, "Ask the Brains", *Scientific American
+Mind* 21(2):70, May 2010, doi:10.1038/scientificamericanmind0510-70, a reader Q&A column, not a
+paper (https://www.scientificamerican.com/article/what-is-the-memory-capacity/, opened). Its inputs
+are "about one billion neurons" with "about 1,000 connections" each; it gives no bits per connection
+and no arithmetic leading to 2.5 PB, and says itself that "we do not know how to measure the size of
+a memory." Its neuron count is far below the commonly cited figure of about 86 billion (Azevedo et
+al. 2009, J Comp Neurol; not opened here). Verdict: an unexplained popular estimate. No design rule
+in PROVE-M depends on brain capacity, so none is derived; the engine's capacity is measured in
+bytes per record on real hardware. Energy figures: no primary source opened; not covered. Capacity of synapses does not equal usable episodic memory capacity.
 
 ## 13. Prior art in agent memory (full texts read)
 - Generative Agents [37]: score = recency (0.995 per game hour) + importance (LLM rating 1-10) + relevance (cosine), min-max scaled, all weights 1; reflection builds higher-level memories. Evaluation was believability of behaviour in a sandbox, not retrieval accuracy.
