@@ -8,7 +8,13 @@ answer shows up as a mismatch between two runs::
     python benchmarks/experiments/perf/engine_bench.py --out benchmarks/experiments/perf/engine-bench-after.json
     python benchmarks/experiments/perf/engine_bench.py --compare engine-bench-before.json engine-bench-after.json
 
-``--compare`` exits 1 when any digest differs.
+``--compare`` exits 1 when any digest differs.  Scores are canonical float64 values, so the same
+workload must give the same digest whether or not the native kernel is installed; that is how the
+two backends are compared (the extension is picked up from ``PYTHONPATH``)::
+
+    python .../engine_bench.py --out .../engine-bench-canonical-numpy.json
+    PYTHONPATH=<dir with annex_kernel> python .../engine_bench.py --out .../engine-bench-canonical-native.json
+    python .../engine_bench.py --compare .../engine-bench-canonical-numpy.json .../engine-bench-canonical-native.json
 """
 
 from __future__ import annotations
@@ -148,7 +154,13 @@ def run_kind(kind: str, n: int, d: int, metric: str, seed: int) -> dict:
 def compare(a_path: str, b_path: str, partial: bool = False) -> int:
     a, b = json.loads(Path(a_path).read_text()), json.loads(Path(b_path).read_text())
     bad = 0
-    print(f"{'index':<6}{'case':<26}{'before us':>11}{'after us':>11}{'speedup':>9}  digest")
+    for label, doc in (("A", a), ("B", b)):
+        info = doc.get("kernel")
+        if info:
+            print(
+                f"{label}: backend {info['backend']} (isa {info['isa']}), {' '.join(doc['label'])}"
+            )
+    print(f"{'index':<6}{'case':<26}{'A us':>11}{'B us':>11}{'A/B':>9}  digest")
     for kind in a["cases"]:
         if partial and kind not in b["cases"]:
             continue
@@ -189,7 +201,14 @@ def main() -> int:
         cases[kind] = run_kind(
             kind, args.n if kind == "flat" else args.hnsw_n, args.d, args.metric, args.seed
         )
-    doc = {"label": sys.argv[1:], "cases": cases}
+    from annex import kernel
+
+    info = kernel.info()
+    doc = {
+        "label": sys.argv[1:],
+        "kernel": {key: info[key] for key in ("backend", "native_version", "isa")},
+        "cases": cases,
+    }
     text = json.dumps(doc, indent=2)
     if args.out:
         args.out.write_text(text + "\n")

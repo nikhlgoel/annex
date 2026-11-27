@@ -75,12 +75,15 @@ pub fn canon_distance(query: &[f32], row: &[f32], metric: Metric) -> f64 {
     }
 }
 
-/// Four canonical sums at once. Each lane is its own strictly sequential chain, so the values are
-/// bit-identical to four calls of the scalar function; interleaving only hides the latency of the
-/// dependent additions.
+/// Rows interleaved by [`canon_lanes`].
+const LANES: usize = 8;
+
+/// `LANES` canonical sums at once. Each lane is its own strictly sequential chain, so the values
+/// are bit-identical to `LANES` calls of the scalar function; interleaving only hides the latency
+/// of the dependent additions.
 #[inline]
-fn canon_x4(rows: [&[f32]; 4], q: &[f32], l2: bool) -> [f64; 4] {
-    let mut s = [0.0f64; 4];
+fn canon_lanes(rows: [&[f32]; LANES], q: &[f32], l2: bool) -> [f64; LANES] {
+    let mut s = [0.0f64; LANES];
     for (j, &qj) in q.iter().enumerate() {
         let qj = qj as f64;
         for (acc, row) in s.iter_mut().zip(rows.iter()) {
@@ -162,15 +165,15 @@ pub fn canon_gather(
     check_keys(keys, row_count(data, dim))?;
     let row = |k: u32| &data[k as usize * dim..(k as usize + 1) * dim];
     let l2 = metric == Metric::L2;
-    let mut quads = keys.chunks_exact(4);
-    let mut slots = out.chunks_exact_mut(4);
-    for (ks, slot) in (&mut quads).zip(&mut slots) {
-        let sums = canon_x4([row(ks[0]), row(ks[1]), row(ks[2]), row(ks[3])], query, l2);
+    let mut groups = keys.chunks_exact(LANES);
+    let mut slots = out.chunks_exact_mut(LANES);
+    for (ks, slot) in (&mut groups).zip(&mut slots) {
+        let sums = canon_lanes(std::array::from_fn(|i| row(ks[i])), query, l2);
         for (o, s) in slot.iter_mut().zip(sums) {
             *o = finish(s, metric);
         }
     }
-    for (&k, o) in quads.remainder().iter().zip(slots.into_remainder()) {
+    for (&k, o) in groups.remainder().iter().zip(slots.into_remainder()) {
         *o = canon_distance(query, row(k), metric);
     }
     Ok(())
@@ -345,9 +348,9 @@ mod tests {
     }
 
     #[test]
-    fn canon_gather_equals_the_scalar_definition_including_the_quad_remainder() {
+    fn canon_gather_equals_the_scalar_definition_including_the_lane_remainder() {
         let dim = 19;
-        let rows = 11;
+        let rows = 19;
         let data = vec_of(dim * rows, 7);
         let q = vec_of(dim, 8);
         for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {

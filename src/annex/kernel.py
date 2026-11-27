@@ -113,6 +113,13 @@ def _fast_rows(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.ndarra
         return (1.0 - inner) if metric is Metric.COSINE else -inner
 
 
+def _fast_scan_numpy(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
+    out = np.empty(data.shape[0], dtype=np.float32)
+    for lo in range(0, data.shape[0], FAST_BLOCK):
+        out[lo : lo + FAST_BLOCK] = _fast_rows(query, data[lo : lo + FAST_BLOCK], metric)
+    return out
+
+
 def fast_scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
     """Fast f32 distances from ``query`` to every row of the C-contiguous ``data``.
 
@@ -122,10 +129,7 @@ def fast_scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray
         return np.empty(0, dtype=np.float32)
     if HAS_NATIVE:
         return _native.fast_scan(data, query, metric_tag(metric))
-    out = np.empty(data.shape[0], dtype=np.float32)
-    for lo in range(0, data.shape[0], FAST_BLOCK):
-        out[lo : lo + FAST_BLOCK] = _fast_rows(query, data[lo : lo + FAST_BLOCK], metric)
-    return out
+    return _fast_scan_numpy(data, query, metric)
 
 
 def fast_gather(
