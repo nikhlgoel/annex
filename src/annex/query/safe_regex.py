@@ -19,6 +19,7 @@ flags, atomic groups, possessive quantifiers, and patterns whose automaton would
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from ..errors import QueryError
@@ -61,6 +62,10 @@ class _Set:
 
 # AST: ("set", _Set) | ("cat", [..]) | ("alt", [..]) | ("rep", node, lo, hi|None) | ("bol",) | ("eol",)
 _EMPTY = ("cat", [])
+
+
+def _ascii_digits(s: str) -> bool:
+    return s != "" and all("0" <= c <= "9" for c in s)
 
 
 class _Parser:
@@ -232,7 +237,9 @@ class _Parser:
             return None
         body = self.p[self.i + 1 : end]
         lo_s, sep, hi_s = body.partition(",")
-        if not (lo_s.isdigit() or lo_s == "") or not (hi_s.isdigit() or hi_s == ""):
+        # re reads only ASCII digits here; str.isdigit() also accepts "٣" and "²" (which int()
+        # then parses or rejects), so a{٣} must stay a literal, as it is for re
+        if not (_ascii_digits(lo_s) or lo_s == "") or not (_ascii_digits(hi_s) or hi_s == ""):
             return None
         if not sep and not lo_s:
             return None
@@ -294,6 +301,12 @@ class SafeRegex:
         if len(pattern) > MAX_PATTERN:
             raise QueryError(f"$regex longer than {MAX_PATTERN} characters")
         self.pattern = pattern
+        # whatever re rejects (bad or duplicate group names, ...) is refused here too, so the
+        # subset accepted is never larger than re's language; compiling does not backtrack
+        try:
+            re.compile(pattern)
+        except (re.error, RecursionError, OverflowError) as exc:
+            raise QueryError(f"invalid $regex: {exc}") from exc
         ast = _Parser(pattern).parse()
         self._nfa = _NFA()
         match = self._nfa.add(["match"])
