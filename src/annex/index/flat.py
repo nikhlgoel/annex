@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..kernel import select as kernel_select
 from ..types import Metric
 from .base import Predicate, VectorIndex
-from .space import ExactSpace, PQSpace, VectorSpace
+from .space import ExactSpace, VectorSpace
 
 
 class FlatIndex(VectorIndex):
@@ -51,13 +50,7 @@ class FlatIndex(VectorIndex):
         )
         if keys.size == 0:
             return []
-        query = np.ascontiguousarray(query, dtype=np.float32)
-        if isinstance(self.space, PQSpace) and self.space.is_trained:
-            dists = self.space.exact_distances(query, keys)
-        else:
-            dists = self.space.distances(query, keys)
-        order, values = kernel_select(dists, k)
-        return [(int(keys[i]), float(v)) for i, v in zip(order, values, strict=True)]
+        return self.space.exact_topk(np.ascontiguousarray(query, dtype=np.float32), k, keys)
 
     def stats(self) -> dict:
         return {

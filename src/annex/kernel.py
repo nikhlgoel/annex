@@ -103,11 +103,14 @@ def dot_bound(dim: int) -> tuple[float, float]:
 # ---------------------------------------------------------------------------------------------
 def _fast_rows(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.ndarray:
     """NumPy fast distances for a block of rows (f32, any summation order)."""
-    if metric is Metric.L2:
-        diff = rows - query
-        return np.einsum("ij,ij->i", diff, diff, dtype=np.float32)
-    inner = np.einsum("ij,j->i", rows, query)  # deliberately not ``rows @ query``: see module doc
-    return (1.0 - inner) if metric is Metric.COSINE else -inner
+    with np.errstate(
+        over="ignore", invalid="ignore"
+    ):  # overflow is handled: such rows are candidates
+        if metric is Metric.L2:
+            diff = rows - query
+            return np.einsum("ij,ij->i", diff, diff, dtype=np.float32)
+        inner = np.einsum("ij,j->i", rows, query)  # deliberately not ``rows @ query``
+        return (1.0 - inner) if metric is Metric.COSINE else -inner
 
 
 def fast_scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
@@ -154,16 +157,17 @@ def _canon_rows_numpy(rows: np.ndarray, query: np.ndarray, metric: Metric) -> np
     out = np.empty(n, dtype=np.float64)
     step = max(1, _CANON_BLOCK_ELEMS // max(dim, 1))
     for lo in range(0, n, step):
-        x = rows[lo : lo + step].astype(np.float64)
+        block = rows[lo : lo + step]
         if metric is Metric.L2:
-            x -= q64
+            x = np.subtract(block, q64, dtype=np.float64)
             np.multiply(x, x, out=x)
         else:
-            x *= q64
-        total = np.cumsum(x, axis=1)[:, -1] + 0.0
-        out[lo : lo + step] = (
-            total if metric is Metric.L2 else (1.0 - total if metric is Metric.COSINE else -total)
-        )
+            x = np.multiply(block, q64, dtype=np.float64)
+        total = x.cumsum(axis=1)[:, -1] + 0.0
+        if metric is Metric.L2:
+            out[lo : lo + step] = total
+        else:
+            out[lo : lo + step] = 1.0 - total if metric is Metric.COSINE else -total
     return out
 
 
@@ -318,35 +322,8 @@ def rank_canonical(keys: np.ndarray, dists: np.ndarray, k: int) -> tuple[np.ndar
 
 
 # ---------------------------------------------------------------------------------------------
-# legacy float32 helpers (until the engine moves to the canonical path)
+# selection and description
 # ---------------------------------------------------------------------------------------------
-NATIVE_GATHER_MAX = 0
-
-
-def gather(data: np.ndarray, keys: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """float32 distances to ``data[keys]`` (NumPy only)."""
-    if keys.size == 0:
-        return np.empty(0, dtype=np.float32)
-    return _numpy_distances(query, data[keys], metric)
-
-
-def scan(data: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """float32 distances to every row (NumPy only)."""
-    if data.shape[0] == 0:
-        return np.empty(0, dtype=np.float32)
-    return _numpy_distances(query, data, metric)
-
-
-def _numpy_distances(query: np.ndarray, rows: np.ndarray, metric: Metric) -> np.ndarray:
-    if metric is Metric.L2:
-        diff = rows - query
-        return np.einsum("ij,ij->i", diff, diff, dtype=np.float32)
-    inner = rows @ query
-    if metric is Metric.COSINE:
-        return (1.0 - inner).astype(np.float32, copy=False)
-    return (-inner).astype(np.float32, copy=False)
-
-
 def select(dists: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
     """The ``k`` smallest distances, ascending, as ``(positions, values)``; ties by position."""
     k = min(k, dists.size)

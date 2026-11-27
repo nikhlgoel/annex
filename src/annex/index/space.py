@@ -8,16 +8,14 @@ and the product-quantised variants.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 
 import numpy as np
 
+from .. import kernel
 from ..config import PQConfig
 from ..errors import IndexError_
-from ..kernel import HAS_NATIVE, NATIVE_GATHER_MAX
-from ..kernel import gather as kernel_gather
-from ..kernel import scan as kernel_scan
 from ..types import Metric
-from ..util.math import distance_matrix, distance_pair
 from .pq import ProductQuantizer
 
 _GROWTH = 1.6
@@ -60,6 +58,10 @@ class VectorSpace(ABC):
     def distance_between(self, a: int, b: int) -> float:
         """Distance between two stored vectors."""
 
+    def distances_among(self, a: int, keys: Sequence[int]) -> np.ndarray:
+        """``distance_between(a, key)`` for each of ``keys``, in one call where the space can."""
+        return np.array([self.distance_between(a, int(k)) for k in keys], dtype=np.float64)
+
     @abstractmethod
     def query_context(self, query: np.ndarray):
         """Return an opaque per-query object reused across ``distances_ctx``."""
@@ -74,11 +76,24 @@ class VectorSpace(ABC):
 
     @abstractmethod
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
-        """Full-precision distances, used by exact scans and the rerank stage."""
+        """Canonical (float64) distances to ``keys``: the value every returned score derives from."""
 
-    def exact_distances_head(self, query: np.ndarray, count: int) -> np.ndarray:
-        """``exact_distances`` for keys ``0..count-1``."""
-        return self.exact_distances(query, np.arange(count, dtype=np.int64))
+    def exact_topk(
+        self,
+        query: np.ndarray,
+        k: int,
+        keys: np.ndarray | None = None,
+        count: int | None = None,
+    ) -> list[tuple[int, float]]:
+        """The ``k`` nearest of ``keys`` (strictly ascending; ``None``: rows ``0..count-1``) as
+        ``(key, canonical distance)`` ordered by ``(distance, key)``."""
+        if keys is None:
+            keys = np.arange(self._count if count is None else count, dtype=np.int64)
+        if keys.size == 0 or k <= 0:
+            return []
+        query = np.ascontiguousarray(query, dtype=np.float32)
+        ranked, dists = kernel.rank_canonical(keys, self.exact_distances(query, keys), k)
+        return list(zip(ranked.tolist(), dists.tolist(), strict=True))
 
     @abstractmethod
     def wipe(self, key: int) -> None:
@@ -89,16 +104,25 @@ class VectorSpace(ABC):
 
 
 class ExactSpace(VectorSpace):
-    """Full-precision ``float32`` storage; distances are exact."""
+    """Full-precision ``float32`` storage; every returned distance is the canonical one.
+
+    Next to the matrix lives one canonical float64 norm per row (``+inf`` where unknown), written
+    with the row, zeroed on erasure and carried into every rebuilt space: the dot-product error
+    bound of :mod:`annex.kernel` needs it to decide which rows the fast pass may discard.
+    """
 
     def __init__(self, dim: int, metric: Metric, capacity: int = 1024) -> None:
         super().__init__(dim, metric, capacity)
         self._data = np.zeros((self._capacity, dim), dtype=np.float32)
+        self._norms = np.full(self._capacity, np.inf, dtype=np.float64)
 
     def _grow(self, new_cap: int) -> None:
         buf = np.zeros((new_cap, self.dim), dtype=np.float32)
         buf[: self._data.shape[0]] = self._data
         self._data = buf
+        norms = np.full(new_cap, np.inf, dtype=np.float64)
+        norms[: self._norms.shape[0]] = self._norms
+        self._norms = norms
 
     @property
     def data(self) -> np.ndarray:
@@ -107,6 +131,7 @@ class ExactSpace(VectorSpace):
     def set(self, key: int, vector: np.ndarray) -> None:
         self._ensure(key)
         self._data[key] = vector
+        self._norms[key] = kernel.row_norms(self._data[key : key + 1])[0]
 
     def get(self, key: int) -> np.ndarray:
         return self._data[key]
@@ -114,28 +139,51 @@ class ExactSpace(VectorSpace):
     def wipe(self, key: int) -> None:
         if key < self._data.shape[0]:
             self._data[key] = 0.0
+            self._norms[key] = 0.0
 
     def distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
-        """Distances to a scattered set of rows.
+        """Canonical distances to a scattered set of rows.
 
-        Routed through :mod:`annex.kernel`, which uses the native gather for the
-        small neighbour sets an HNSW expansion produces and NumPy (BLAS) for the
-        large ones.  Results are identical either way.
+        Graph traversal uses these too (not the fast pass): the walk, and so the graph an index
+        builds, then cannot depend on the CPU or on whether the extension is installed.
         """
-        return kernel_gather(self._data, keys, query, self.metric)
+        return kernel.canon_gather(self._data, keys, query, self.metric)
 
     def distance_between(self, a: int, b: int) -> float:
-        return distance_pair(self._data[a], self._data[b], self.metric)
+        return kernel.canon_pair(self._data[a], self._data[b], self.metric)
+
+    def distances_among(self, a: int, keys: Sequence[int]) -> np.ndarray:
+        return kernel.canon_gather(
+            self._data, np.asarray(keys, dtype=np.int64), self._data[a], self.metric
+        )
 
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         return self.distances(query, keys)
 
-    def exact_distances_head(self, query: np.ndarray, count: int) -> np.ndarray:
-        """Rows ``0..count-1`` as a view: no copy of the matrix, the same arithmetic on the same
-        values as ``data[arange(count)]`` (the native gather takes small sets, as in ``gather``)."""
-        if HAS_NATIVE and count <= NATIVE_GATHER_MAX:
-            return self.exact_distances(query, np.arange(count, dtype=np.int64))
-        return kernel_scan(self._data[:count], query, self.metric)
+    def exact_topk(
+        self,
+        query: np.ndarray,
+        k: int,
+        keys: np.ndarray | None = None,
+        count: int | None = None,
+    ) -> list[tuple[int, float]]:
+        """Two-stage exact top-k (see :func:`annex.kernel.exact_topk`).
+
+        ``keys`` must be strictly ascending: ending at ``size - 1`` then means it is exactly
+        ``0..size-1``, so every row is searched and a view replaces the fancy-index copy.
+        """
+        if keys is not None and keys.size and int(keys[-1]) == keys.size - 1:
+            keys, count = None, int(keys.size)
+        ranked, dists = kernel.exact_topk(
+            self._data,
+            self._norms,
+            query,
+            self.metric,
+            k,
+            keys,
+            self._count if count is None else count,
+        )
+        return list(zip(ranked.tolist(), dists.tolist(), strict=True))
 
     def query_context(self, query: np.ndarray):
         return np.ascontiguousarray(query, dtype=np.float32)
@@ -144,7 +192,7 @@ class ExactSpace(VectorSpace):
         return self.distances(ctx, keys)
 
     def memory_bytes(self) -> int:
-        return int(self._data.nbytes)
+        return int(self._data.nbytes + self._norms.nbytes)
 
 
 class PQSpace(VectorSpace):
@@ -221,18 +269,18 @@ class PQSpace(VectorSpace):
         if ctx[0] == "exact":
             if self._raw is None:
                 raise IndexError_("PQ space is untrained and keeps no originals")
-            return distance_matrix(ctx[1], self._raw[keys], self.metric)
+            return kernel.canon_rows(self._raw[keys], ctx[1], self.metric)
         return self.pq.adc(ctx[1], ctx[2], self._codes[keys])
 
     def distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         return self.distances_ctx(self.query_context(query), keys)
 
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
-        """Full-precision distances used by the rerank stage."""
-        if self._raw is None:
-            recon = self.pq.decode(self._codes[keys])
-            return distance_matrix(query, recon, self.metric)
-        return distance_matrix(query, self._raw[keys], self.metric)
+        """Canonical distances to the stored (or, without originals, reconstructed) vectors: the
+        rerank stage and every score the index returns."""
+        query = np.ascontiguousarray(query, dtype=np.float32)
+        rows = self.pq.decode(self._codes[keys]) if self._raw is None else self._raw[keys]
+        return kernel.canon_rows(rows, query, self.metric)
 
     def get(self, key: int) -> np.ndarray:
         if self._raw is not None:
@@ -241,10 +289,17 @@ class PQSpace(VectorSpace):
 
     def distance_between(self, a: int, b: int) -> float:
         if self._raw is not None:
-            return distance_pair(self._raw[a], self._raw[b], self.metric)
+            return kernel.canon_pair(self._raw[a], self._raw[b], self.metric)
         if not self.pq.is_trained:
             raise IndexError_("cannot compare codes before training")
         return self.pq.sdc(self._codes[a], self._codes[b])
+
+    def distances_among(self, a: int, keys: Sequence[int]) -> np.ndarray:
+        if self._raw is None:
+            return super().distances_among(a, keys)
+        return kernel.canon_rows(
+            self._raw[np.asarray(keys, dtype=np.int64)], self._raw[a], self.metric
+        )
 
     def memory_bytes(self) -> int:
         total = int(self._codes.nbytes)

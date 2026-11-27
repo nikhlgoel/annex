@@ -245,11 +245,14 @@ def brute_search(coll, query, k, spec, snap):
     if keys.size == 0:
         return []
     rows = coll._index.space._data[keys]  # the old fancy-index copy
-    dists = kernel._numpy_distances(coll._prepare(query), rows, coll.metric)
-    order, values = kernel.select(dists, k)
+    dists = kernel.canon_rows(rows, coll._prepare(query), coll.metric)
+    order = np.lexsort((keys, dists))[:k]
     return [
-        (coll._versions[int(keys[i])].doc_id, float(score_from_distance(v, coll.metric)).hex())
-        for i, v in zip(order, values, strict=True)
+        (
+            coll._versions[int(keys[i])].doc_id,
+            float(score_from_distance(dists[i], coll.metric)).hex(),
+        )
+        for i in order
     ]
 
 
