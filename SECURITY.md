@@ -105,8 +105,9 @@ so a misspelt field cannot silently change what a principal may do.
 What a scope confines:
 
 * **Writes** go only to scopes the principal may write. A batch is checked before
-  anything is written. The metadata keys `_scope`, `_by`, `_promoted_by`,
-  `_promoted_from` and `_origin` are reserved and refused if a client sends them.
+  anything is written. Metadata keys starting with an underscore are reserved
+  and refused if a client sends them (the engine uses `_scope`, `_by`,
+  `_promoted_by`, `_promoted_from`, `_origin`, `_source` and `_time`).
 * **Reads** are the caller's own filter AND a clause naming the scopes it may
   read. No filter can widen that clause. Every hit carries its provenance
   (scope, author, promoter), and hits never show reserved fields.
@@ -122,6 +123,27 @@ What a scope confines:
 * **Promotion** copies a record into a shared scope under the promoter's
   authority, keeps the original author, and never overwrites. Erasing the
   original also erases its promoted copies, and the receipt counts them.
+* **Source classes** (PROVE-M rule R22, `docs/framework/MEMORY.md`) record who
+  stands behind a claim. Every record is `observed` (an agent perceived it, such
+  as tool output), `told` (a user stated it), `inferred` (a model concluded it) or
+  `summarised` (derived). The writer states the class and its principal must be
+  allowed to write it: with no `sources` entry in the principals file that is
+  `observed` and `inferred`, and `told` and `summarised` must be granted by name
+  (`annex principal new --sources`), administrators included, because whoever may
+  write a user's statement as the user's holds a trust decision. A write with no
+  class is `inferred`, never `told`. The class is stored under a reserved key,
+  shown in every hit's provenance, never upgraded by promotion, and a search can
+  be limited to some classes; that limit is ANDed with the scope clause and the
+  caller's filter, so it can only narrow. This is part of the trust model, not a
+  lock: a principal granted `told` can still write a false `told` record, and a
+  reader that ignores the class gets no protection from it. What it does give is
+  that an injected or model-inferred claim cannot arrive labelled as a user's
+  statement or an observation without a principal that was granted that class.
+  In a seeded misinformation suite, 0 inferred or injected records came back as
+  `told` or `observed` through the library, HTTP and MCP (RESULTS R14).
+* **Event time** (R24) is optional on a write and searchable as a half-open
+  range. Only RFC 3339 times with an explicit offset are accepted. It is data the
+  writer states, not a clock the engine trusts.
 * **Administrators** manage collections, read every scope and may delete or erase
   anywhere (an operator must be able to carry out an erasure). They cannot create
   a record without a write scope.
@@ -190,7 +212,8 @@ Trust model:
   where other users' `ps` would show it. Every call goes through the same scope
   checks as the HTTP server.
 * **The tool list cannot change under the client.** Descriptors are constants in
-  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` and a pinned SHA-256 digest. The
+  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` (now 2, since the tools gained
+  source-class and time arguments) and a pinned SHA-256 digest. The
   list is byte-identical for every principal, in read-only mode and whatever the
   database holds, and a golden test fails if a descriptor changes without a
   version bump. A stored record therefore cannot poison a tool description, and a
@@ -226,6 +249,27 @@ is nested deeper than 32 levels, exceeds 1 MiB as JSON, or holds NaN/Infinity
 (strict JSON only), when text exceeds 1 Mi characters, or when an id exceeds 4,096
 characters or contains `.`/`..` path segments. Validation errors never echo the
 offending input. `/health` reveals only status and version.
+
+### The `$regex` filter
+
+`$regex` does not run Python's backtracking `re`. A linear-time matcher with a
+per-query work budget runs it, so a hostile pattern cannot hold a request for
+hours. Its accepted language must never be larger than `re`'s and it must agree
+with `re` wherever it accepts. A differential campaign (40,000 random patterns,
+284,856 pattern-text comparisons, 0 mismatches) found no disagreement, but a
+review of the parser then found three defects the generator could not reach:
+
+* `a{٣}` (an Arabic-Indic digit) was read as `a{3}`, while `re` reads it as
+  literal text.
+* `a{²}` (a superscript digit) passed the digit check and then made the filter
+  compiler raise `ValueError`. **Through the HTTP API this was an uncaught error
+  and a 500 response**, reachable by any caller allowed to search, instead of a
+  400 that names the pattern.
+* Invalid and duplicate group names were accepted.
+
+Fixed: repeat counts are ASCII digits only, and every pattern is compiled by
+`re` first, so whatever `re` rejects is refused with a 400. Evidence:
+`benchmarks/experiments/RESULTS.md`, R15.
 
 ## Dependency hygiene
 

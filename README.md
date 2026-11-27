@@ -65,7 +65,7 @@ Two things black boxes hide hardest are first-class API here:
 | **Lexical search** | Incremental BM25 inverted index with deletes and a deterministic analyzer | [`text/bm25.py`](src/annex/text/bm25.py) |
 | **Query layer** | Filter DSL compiled to a closure, reciprocal rank fusion, and a **cost-based planner** that chooses between exact scan, graph traversal and hybrid | [`query/`](src/annex/query) |
 | **Distribution** | Raft — election, log matching, the leader-completeness commit rule, `InstallSnapshot` compaction, one-at-a-time membership changes — as a *pure, tick-driven* state machine, plus in-process and HTTP transports | [`cluster/`](src/annex/cluster) |
-| **Native kernel** | Rust + PyO3: allocation-free gather and bounded top-k. Optional; NumPy fallback is required to be numerically identical | [`kernel/`](kernel) |
+| **Native kernel** | Rust + PyO3: a SIMD fast pass (AVX-512, AVX2, scalar; NEON untested) with a proven error bound, and canonical float64 scores. Optional, and every score is bit-identical with and without it. **Recommended in production**: about 1.7x faster HNSW and 1.8x faster flat search than NumPy alone (`benchmarks/experiments/perf/engine-bench-canonical-*.json`) | [`kernel/`](kernel) |
 | **Serving** | FastAPI HTTP API, Typer CLI, Dockerfile, benchmark harness | [`server/`](src/annex/server), [`cli.py`](src/annex/cli.py), [`bench/`](src/annex/bench) |
 
 ## Install
@@ -73,12 +73,15 @@ Two things black boxes hide hardest are first-class API here:
 ```bash
 git clone https://github.com/nikhlgoel/pythonPJ && cd pythonPJ
 make install          # .venv + annex[all], editable
-make test             # 249 tests, ~85 seconds
+make test             # 1,295 tests
 make bench            # recall / latency, measured against exact ground truth
 make kernel           # optional: build the Rust extension, then re-run make bench
 ```
 
-Rust is optional. `python -c "from annex import kernel; print(kernel.info())"`
+Rust is optional for correctness and recommended for speed: scores are
+identical with and without it, but without it HNSW search is about 1.5 to 1.65
+times slower than before round 14, and flat search about 1.8 times slower than
+with the kernel. `python -c "from annex import kernel; print(kernel.info())"`
 reports which backend is active.
 
 ## Try it without installing anything
@@ -195,15 +198,19 @@ Three results worth reading twice:
    because it never allocates the temporary. So the kernel takes gathers under
    48 keys and top-k, and leaves the scan to BLAS — **+37% queries/second at
    `ef=128`, recall unchanged** ([ADR-0007](docs/adr/0007-rust-kernel-scope.md)).
+   This was measured before round 14. Since then every score is one canonical
+   float64 value and the kernel's SIMD pass only picks candidates for it, so the
+   split described here no longer applies; see
+   [`RESULTS.md`](benchmarks/experiments/RESULTS.md), R17.
 
 ## The tests are the specification
 
 ```console
 $ make test
-823 passed, 27 skipped in 227.98s
+1272 passed, 23 skipped
 
 $ make kernel-test
-running 15 tests ... test result: ok. 15 passed; 0 failed
+running 21 tests ... test result: ok. 21 passed; 0 failed
 ```
 
 Correctness claims here are executable. "HNSW recall is high" is a test that
