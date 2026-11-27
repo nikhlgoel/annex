@@ -889,7 +889,7 @@ noise on this machine is about +-15%, so differences under that are not a result
 | hnsw, range `p < 2000` | 3,643 | 3,768 | 0.97x (neutral) |
 
 The other eight cases (lexical, `get`, the remaining hnsw cases) moved by 0% to 31% and are in the files.
-The unindexed `$or` filter stays slow because every version still meets the predicate; it is open.
+The unindexed `$or` filter stays slow because every version still meets the predicate. (Closed in R16.)
 
 **A defect found in review: stored metadata was aliased.** The engine kept the caller's dict. A caller that
 changed its dict after a write changed nested values of the stored record in memory. Worse, changing the
@@ -899,14 +899,282 @@ was untouched, so memory and disk disagreed until the next restart. **Fix:** the
 write (the JSON round trip that recovery would read) and returns copies. Regression test in
 `tests/test_fast_paths.py` (`test_stored_metadata_is_not_aliased_with_callers_or_hits`).
 
-**Two measurements that motivate the next step** (findings, work in progress, no result claimed):
+**Two measurements that motivated the next step** (findings at the time of round 13, work in progress,
+no result claimed; the first was later corrected, see the note below and R17):
 - NumPy's matrix-vector product through OpenBLAS with all cores took **7,881 us** for 20,000 x 128 on a
-  4-core machine with one busy core, against **205-369 us** with one or two BLAS threads.
+  4-core machine with one busy core, against **205-369 us** with one or two BLAS threads. *Correction
+  (round 14, R17): this measured contention, not BLAS. See "Correction to R13" in R17.*
 - With the optional Rust kernel installed, the same query and vector gave **different float32 score bits**
   depending on the code path: 14 of 40 L2 scores and 31 of 40 cosine scores, because small candidate sets
-  used Rust and large ones NumPy. Scores that differ in the last bits can reorder near ties.
+  used Rust and large ones NumPy. Scores that differ in the last bits can reorder near ties. (Fixed in R17.)
 
-The planned fix is one canonical score definition (float64, index order) with the fast pass used only as a
-bound, as in the proof-scan prototype. In progress.
+The planned fix was one canonical score definition (float64, index order) with the fast pass used only as
+a bound, as in the proof-scan prototype. That is R17.
 
-Full suite after these rounds: 823 passed, 27 skipped.
+Full suite after round 13: 823 passed, 27 skipped.
+
+## R14: human-memory research, and memory rules R22 and R24 (`docs/research/human-memory.md`, `docs/framework/MEMORY.md`, `src/annex/authority.py`, `tests/test_memory_rules.py`)
+
+**Question.** Which parts of human memory are worth copying into an agent memory, and which are
+failures to design against? Commits 84962f2 and 9f90cb3 hold the research and the rules; 1f967fb
+implements two of them.
+
+**Method and its limits** (from the method note in `docs/research/human-memory.md`). 47 sources were
+opened. PubMed was blocked by a cookie wall, so most journal papers were read as abstracts through
+Europe PMC, not as full texts; the arXiv papers on agent memory were read in full. 7 items could not be
+opened and are marked UNVERIFIED in the note (Diekelmann and Born 2010, fuzzy-trace theory, Hupbach 2007,
+Tulving and Thomson 1973, the DRM original, Foster and Wilson on replay, Kanerva's 1988 book). No rule
+depends on one of them.
+
+**The principle** (`MEMORY.md`): memory mechanisms may change ranking and derived views, never the
+record. Human memory is good at deciding what comes to mind and bad at keeping what happened: it
+forgets, rewrites, and loses the source of a memory. The engine takes the first and refuses the second.
+Rules R22-R27 each name the test that decides them. Only R22 and R24 are built.
+
+**Claims that were checked and dropped** (full list at the end of the research note):
+
+| Claim | What was found | Verdict |
+|---|---|---|
+| The brain stores 2.5 petabytes | Traced to Paul Reber, "Ask the Brains", *Scientific American Mind* 21(2):70, May 2010: a reader Q&A column. It gives about one billion neurons with about 1,000 connections each, no bits per connection and no arithmetic leading to 2.5 PB. The usual neuron count is about 86 billion (Azevedo et al. 2009, not opened here) | Unexplained popular estimate; no rule depends on it |
+| Memories are rewritten each time they are read, so a database should mutate on read | Strong in rats (Nader et al. 2000). A registered replication in humans found "no persistent attenuation of fear memories" (Chalkia et al. 2020); a replication of an episodic version did not support its key assumption (Klingmuller et al. 2017) | Contested in humans; R23 keeps reads free of side effects on content |
+| Matching the learning context helps recall (Godden and Baddeley, divers) | The only replication before 2021 was Murre 2021, 16 divers, which found no same-context advantage; a meta-analysis (Smith and Vela 2001) finds the effect fragile | Context is a ranking signal at most |
+| Capacity is seven items, or exactly four | Miller 1956 called seven rough; Cowan 2001 argues about four chunks; they agree only that capacity is limited in chunks | No capacity constant is copied |
+| Forgetting is exponential with a fixed half-life | A replication of Ebbinghaus (Murre and Dros 2015, one subject) fits a power function better | Decay, if used, is a ranking prior fitted to the engine's own use data |
+| LoCoMo scores can compare memory vendors | An audit reports 99 of 1,540 answers (6.4%) wrong and a judge that accepted 62.81% of deliberately wrong answers; the vendor rebuttal is an interested party too | LongMemEval plus seeded suites written here |
+
+**Implemented: R22, source classes.** Every record in a scoped collection carries one of `observed`
+(the agent perceived it, tool output), `told` (a user stated it), `inferred` (a model concluded it) or
+`summarised` (derived by consolidation). Behaviour, read from `src/annex/authority.py`:
+- An unlabelled write is `inferred`, never `told`.
+- A principal may write only the classes its principals-file entry grants. With no `sources` entry that is
+  `observed` and `inferred`. `told` and `summarised` must be granted by name, administrators included.
+  `annex principal new --sources` sets it.
+- The class is stored in a reserved metadata key, appears in every hit's provenance, and a search can
+  restrict to some classes. The restriction is ANDed with the scope clause and the caller's own filter, so
+  it can only narrow.
+- Promotion copies the class and never upgrades it.
+- Not built: the rule also asks that derived classes carry the ids they were derived from. Nothing writes
+  those back-pointers yet; they belong to R27.
+
+**Implemented: R24, event time.** A write may carry a `time` and a search a half-open range
+`[time_from, time_to)`. Only RFC 3339 strings with an explicit offset are accepted (a time without one
+would make the engine guess a zone). The value is stored as integer microseconds since the epoch in UTC, so
+two spellings of one instant compare equal, with no float rounding. Leap seconds, more than six fractional
+digits and non-ASCII digits are refused. A record without a time never matches a range. Relative phrases
+such as "last week" are the client's job.
+
+**Result.** `tests/test_memory_rules.py` has 170 tests (counted with `pytest --collect-only`). The seeded
+misinformation suite, the acceptance test for R22, runs through the library, HTTP and MCP
+(`test_seeded_misinformation_suite_engine`, `_http`, `_mcp`): **0 inferred or injected records were returned
+as `told` or `observed`**. The MCP tool descriptors moved to `DESCRIPTOR_VERSION = 2` because the tools
+gained arguments; the new `DESCRIPTOR_DIGEST` is `e83d3e11848a7b878539868dcd8e525bbfb67ce2642753d37087e51400109e85`,
+pinned by the golden test (R11).
+
+**Not done.** R23 (supersede, never overwrite), R25 (activation as a prior), R26 (neighbour expansion) and
+R27 (consolidation) are designs only. No LongMemEval run has been made, so nothing here says whether these
+rules improve answers; R22 and R24 are guarantees about the record, not retrieval gains.
+
+## R15: regex differential campaign, and three parser defects (`benchmarks/experiments/security/regex_campaign.py`, `regex-campaign-results.json`, `src/annex/query/safe_regex.py`, `tests/test_safe_regex.py`)
+
+R8 replaced Python's backtracking `re` with a linear-time matcher (a lazy DFA) for `$regex` (`SafeRegex`), so a hostile
+pattern cannot run for hours. A replacement must accept a language no larger than `re`'s and agree with it
+on every text. Nothing had tested that against `re` directly.
+
+**Campaign** (commits 044980b, 69a2e20). Random patterns are built as syntax trees over the supported
+subset and compared on 8 texts each, 60 characters long. Where `re` rejects a pattern, `SafeRegex` must
+refuse; where `re` accepts it, `SafeRegex` may refuse only for a state, work or length limit; where it
+accepts, its yes or no must equal `re.search(...) is not None`. One pattern in ten uses a construct outside
+the subset (backreference, lookahead, `\b`, inline flag, `\A`, `\Z`), which must be refused. Each pattern
+runs in a worker process because `re` can backtrack for minutes; after 2 seconds the comparison is skipped.
+
+| | Seed 11 | Seed 12 | Total |
+|---|---|---|---|
+| Patterns | 20,000 | 20,000 | 40,000 |
+| Pattern-text comparisons | 142,480 | 142,376 | 284,856 |
+| **Mismatches** | **0** | **0** | **0** |
+| Both engines refused | 119 | 153 | 272 |
+| Outside the subset, refused | 1,992 | 1,986 | 3,978 |
+| Outside the subset, accepted | 0 | 0 | 0 |
+| Refused for a limit | 52 | 47 | 99 |
+| `re` timed out (skipped) | 27 | 17 | 44 |
+
+Source: `security/regex-campaign-results.json`. Slowest `SafeRegex` pattern: 3.19 ms (seed 11).
+
+**What the campaign could not see: a review of the parser found three defects** (commit a6757bc). A
+generator that writes only ASCII counts cannot produce them.
+1. `a{٣}` (an Arabic-Indic digit) was read as `a{3}`. `re` treats it as literal text, so the engines
+   disagreed. The parser used `str.isdigit()`, which accepts digits of other scripts.
+2. `a{²}` (superscript two) passed `isdigit()` and then failed in `int()`, so the filter compiler raised
+   `ValueError`. Through the HTTP API that was a 500, not a 400.
+3. Invalid and duplicate group names were accepted, where `re` rejects them.
+
+**Fix.** Repeat counts are ASCII digits only, and every pattern is compiled by `re` first, so whatever `re`
+rejects is refused with the same `QueryError` and the accepted language can never exceed `re`'s. Compiling
+does not backtrack. 27 lines of tests were added to `tests/test_safe_regex.py` (the file now has 39 tests).
+
+**Not shown.** The campaign covers the subset with counts up to 12 and depth up to 6, over a small
+alphabet; 44 patterns were skipped because `re` itself timed out. Zero mismatches in 40,000 patterns is
+the result for that generator, not a proof.
+
+## R16: boolean filters answered from the index (`src/annex/query/index_plan.py`, `src/annex/query/filter.py`, `tests/test_index_plan.py`, `perf/engine-bench-boolean-before.json`, `-after.json`)
+
+R13 left the `$or` filter at about 32 ms, because the payload index answered only an AND of equality or
+range clauses. `$or` and `$not` fell back to the Python predicate on every version.
+
+**Change** (commits 4e50f12, bc4b245, 79ae6ab). The compiled filter now also keeps a tree of its
+`and` / `or` / `not` nodes over `eq`, `range` and opaque leaves. `index_set` evaluates the tree with set
+operations on the index's answers and returns a candidate set with a flag saying whether it is exact:
+- a leaf from the index is a superset of its matches, and exact when the field's values allow it;
+- `and` is an intersection, `or` a union; each is exact when every child is;
+- any clause the index cannot answer gives no information and leaves the predicate in charge.
+
+**The key rule.** A complement is taken only of an exact set. The complement of a superset is a subset, so
+complementing an inexact answer would silently drop records that match. Example: the index says "g = 1"
+might be keys {1, 2, 3} while only {1, 2} truly match; `not (g = 1)` computed as everything minus {1, 2, 3}
+would lose key 3, which does match. Test: `test_a_complement_of_inexact_sets_is_caught` replaces the rule
+with a version that ignores exactness and requires the property test to fail, and it does
+(`tests/test_index_plan.py`, 21 tests; the property test compares the index answer with the predicate on
+random boolean trees).
+
+**Result.** Median microseconds per query, 20,000 records, from `perf/engine-bench-boolean-before.json` and
+`-after.json`:
+
+| Case | Before | After | Change |
+|---|---|---|---|
+| flat, `$or` filter | 25,466 | 640 | 39.8x faster |
+| hnsw, `$or` filter | 8,088 | 325 | 24.9x faster |
+
+**Same answers.** 16 of the 18 digests are equal in the two files. The two that differ are the `$or`
+cases, and they should: the digest covers the plan, and the plan reports how many candidates the index
+left. Per commit cfccab4, the hits (ids and score bits) were identical with and without the change for 300
+boolean-filter queries; that comparison is not stored in a result file.
+
+**Noise, stated.** The other 16 cases ran the same code in both files and still moved: for example flat
+hybrid 1,878 to 3,034 and hnsw `g == 3` 176 to 288 microseconds (the slower run is up to about 1.6x the faster).
+Single-block timings on this shared 4-core machine are not reliable at that size, so `engine_bench.py` now
+interleaves the variants. The two `$or` changes, 25x and 40x, are far outside that noise; no smaller
+difference in these files should be read as a result.
+
+## R17: canonical scores, the same on every backend (`src/annex/kernel.py`, `src/annex/index/space.py`, `kernel/src/`, `tests/test_canonical_scores.py`, `perf/engine-bench-canonical-*.json`, `perf/kernel-bench-results.json`)
+
+**Problem** (from R13). With the Rust kernel installed, the same query and vector gave different float32
+score bits by code path and backend: 14 of 40 L2 scores and 31 of 40 cosine scores differed. A last-bit
+difference can swap two near-tied results, so the answer depended on the machine's configuration.
+
+**Design** (commits 8c94dc0, 07ec7e0), the one the proof-scan prototype already used:
+1. **One canonical score.** float64, summed in index order, no fused multiply-add. The same bits on every
+   CPU, instruction set and thread count, with or without the native kernel.
+2. **A fast pass that only picks candidates.** A SIMD pass (AVX-512, AVX2 or scalar, chosen at run time;
+   NEON is compiled but not tested) estimates every distance in float32, in any summation order. Each
+   estimate comes with a proven error bound (twice the textbook bound).
+3. **Canonical distances on the candidates only.** Every vector whose estimate could still be in the top k,
+   given the bound, is re-scored canonically. Ties are broken by key.
+
+The fast pass can be wrong by up to its bound and nothing it computes is ever returned, so it cannot
+change an answer. HNSW graph traversal now uses canonical distances too (needed so the graph, and so the
+results, are the same on every backend).
+
+**Result 1: digests.** In `perf/engine-bench-canonical-numpy.json` (NumPy backend) and
+`engine-bench-canonical-native.json` (`annex-kernel` 0.2.0, AVX-512), **all 18 case digests are
+identical** (ids, score bits, order, plan). The test file `tests/test_canonical_scores.py` (183 tests)
+compares score bits with `float.hex()` across flat scans, index-answered filters, snapshots, scattered
+gathers, HNSW walks, concurrent searches and PQ reranking.
+
+**Result 2: the bound holds.** The test `test_the_fast_pass_never_exceeds_its_bound` measures the largest
+`|fast - canonical| / bound` over 200 generated cases per metric (dimensions 1 to 257, seven adversarial families and plain random data). Observed maxima on the NumPy backend: **0.4473 (L2), 0.4832 (cosine), 0.4737 (dot)**. A ratio of 1
+would be a violation; the bound used is twice the textbook one, so about 0.5 is where the textbook bound
+itself would break. The test fails above 0.5.
+
+**Result 3: time.** Median microseconds per query, flat and hnsw, 20,000 x 128, from the two canonical
+files. For reference, the "R13 after" column is the same case from `perf/engine-bench-after.json`, a
+different run on the same machine (noise about 15% or more, see R16).
+
+| Case | NumPy | Native (AVX-512) | R13 after |
+|---|---|---|---|
+| flat, vector | 1,569 | 858 | 1,901 |
+| flat, filter `g == 3` | 642 | 474 | 656 |
+| flat, range `p < 2000` | 486 | 426 | 446 |
+| flat, `$or` filter | 652 | 619 | 31,511 |
+| flat, hybrid | 1,729 | 746 | 2,096 |
+| flat, lexical | 162 | 161 | 164 |
+| flat, `get` | 2.1 | 2.1 | 0.9 |
+| flat, vector at an old snapshot | 2,730 | 556 | 1,928 |
+| flat, vector, 50% deleted | 2,628 | 448 | 1,424 |
+| hnsw, vector | 1,773 | 1,043 | 1,180 |
+| hnsw, filter `g == 3` | 226 | 157 | 168 |
+| hnsw, range `p < 2000` | 4,817 | 3,241 | 3,768 |
+| hnsw, `$or` filter | 371 | 272 | 9,641 |
+| hnsw, hybrid | 1,884 | 991 | 1,288 |
+| hnsw, lexical | 75 | 108 | 67 |
+| hnsw, `get` | 2.1 | 4.0 | 0.9 |
+| hnsw, vector at an old snapshot | 2,488 | 1,228 | 1,511 |
+| hnsw, vector, 50% deleted | 4,377 | 2,262 | 2,694 |
+
+Reading it, with the costs:
+- **With the native kernel**, hnsw plain vector search is 1,043 against 1,180 before (about the old level)
+  and flat plain vector search is 858 against 1,901 (2.2x faster; 3.2 to 3.5x at an old snapshot or with
+  half the records deleted).
+- **In NumPy mode HNSW is slower than before**: 1,773 against 1,180 for plain vector search (1.5x), 2,488
+  against 1,511 at an old snapshot (1.65x), 4,377 against 2,694 with half deleted (1.6x). Graph traversal
+  now computes canonical distances, which NumPy computes with a cumulative sum (`canon[numpy]` below: 599 ns per row against 67 for Rust). This is the price of a
+  graph, and so results, that are the same on every backend.
+- NumPy flat search is not slower: 1,569 against 1,901 for plain vector search.
+- The `$or` rows are R16, not R17. `get` and lexical rows are noise-sized.
+- **Recommendation: install the native kernel in production.** It costs nothing in correctness (every
+  digest equal) and makes HNSW as fast as it was and flat search about twice as fast.
+
+**Kernel timings**, `perf/kernel-bench-results.json` (nanoseconds per vector, median of 7 interleaved
+rounds, 4 vCPU x86-64 with AVX-512; `blas[old]` is what the engine ran before: `data @ query` for dot, a
+difference and `einsum` for L2; `numpy` is the blocked `einsum` the engine now uses for the fast pass):
+
+| Metric, n x d | scalar | AVX2 | AVX-512 | numpy | old |
+|---|---|---|---|---|---|
+| L2, 20,000 x 128 | 61.9 | 37.6 | 29.4 | 93.1 | 100.9 |
+| dot, 20,000 x 128 | 52.7 | 23.6 | 22.5 | 28.6 | 6.6 |
+| L2, 200,000 x 128 | 250.6 | 45.8 | 53.1 | 126.1 | 202.7 |
+| dot, 200,000 x 128 | 164.5 | 43.6 | 53.1 | 51.4 | 9.7 |
+| L2, 20,000 x 768 | 1,298 | 210.8 | 195.5 | 513.9 | 910.3 |
+| dot, 20,000 x 768 | 786.6 | 126.6 | 148.8 | 217.7 | 41.9 |
+| L2, 20,000 x 1536 | 2,107 | 353.3 | 476.5 | 996.1 | 1,714 |
+| dot, 20,000 x 1536 | 1,564 | 337.5 | 413.5 | 384.4 | 64.7 |
+
+Canonical re-scoring and the whole two-stage search (k = 10), same file:
+
+| Metric, n x d | canonical gather, Rust | canonical gather, NumPy | two-stage, Rust | two-stage, NumPy |
+|---|---|---|---|---|
+| L2, 20,000 x 128 | 67.2 | 599.0 | 30.4 | 98.4 |
+| dot, 20,000 x 128 | 60.6 | 542.0 | 31.2 | 38.6 |
+| L2, 200,000 x 128 | 78.1 | 660.9 | 52.8 | 129.8 |
+| dot, 200,000 x 128 | 81.2 | 595.3 | 62.3 | 61.4 |
+| L2, 20,000 x 768 | 345.5 | 3,350 | 181.8 | 548.1 |
+| dot, 20,000 x 768 | 312.2 | 2,816 | 141.7 | 221.0 |
+| L2, 20,000 x 1536 | 661.8 | 6,515 | 490.8 | 962.8 |
+| dot, 20,000 x 1536 | 608.3 | 5,739 | 421.6 | 397.4 |
+
+The canonical gather is per gathered row (2,000 random rows); the two-stage search is per vector of the
+whole scan. Three things to read off these tables: the SIMD fast pass is 1.6 to 6 times faster than scalar;
+AVX-512 is not faster than AVX2 at large d on this machine (L2 at 1,536: 476.5 against 353.3); and on an
+idle machine the old `data @ query` for dot is faster than every fast pass here (6.6 ns against 22.5 at
+20,000 x 128). The next section explains why that did not decide the design.
+
+**Correction to R13.** R13 reported NumPy's matrix-vector product through OpenBLAS at 7,881 us for
+20,000 x 128 against 205-369 us with one or two threads, and the book's chapter 12 repeated it. That read
+as "BLAS is slow". It is not. On an idle machine `rows @ query` ran at 6.58 ns per vector (`blas[old]`, dot,
+20,000 x 128 in `kernel-bench-results.json`), about 130 us for the whole pass: faster than both the
+`einsum` and the SIMD fast passes. The 7.9 ms figure was contention. OpenBLAS starts one thread per core on
+every call, and when the cores are busy (other jobs were running that day) those threads oversubscribe
+them and wait on each other. The engine now uses `einsum` for the fast pass: one thread, predictable
+under load, and slower than BLAS on an idle machine. Whether a server should use BLAS pinned to one thread
+instead is open. The R13 text above is kept, with a pointer here, so the history stays visible.
+
+**Suite.** 1,295 tests are collected; 1272 passed and 23 skipped without the native kernel (counted
+after the round; the run output is not stored in a file).
+
+**Open.**
+- The NEON kernel is compiled but untested: there is no aarch64 toolchain on this machine.
+- PQ training and ADC traversal are not bit-reproducible. Scores are canonical after the rerank, but the
+  candidate set may vary with the thread count.
+- Cosine vectors are normalised at insert in float32 NumPy. That is the same on both backends, but it has
+  not been shown to be independent of the CPU.
+- AVX-512 is not faster than AVX2 at large d on this machine (above).
+- Whether to use single-thread BLAS for the fast pass on servers.
