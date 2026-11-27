@@ -1,0 +1,50 @@
+{
+  "runs": [
+    {
+      "seed": 11,
+      "trials": 20000,
+      "compared": 142480,
+      "failure_count": 0,
+      "failures": [],
+      "both_refused": 119,
+      "unsupported_refused_ok": 1992,
+      "unsupported_accepted": 0,
+      "limit_refusals": 52,
+      "re_timeouts": 27,
+      "re_errors": 0,
+      "supported_trials": 18008,
+      "unsupported_trials": 1992,
+      "slowest_ms": 3.192,
+      "slowest_pattern": "(?:b{0,}c+?a*(aé{0,3}|\\S{2,8}){8})*?(?:c*?|b){,10}$",
+      "wall_s": 64.57
+    },
+    {
+      "seed": 12,
+      "trials": 20000,
+      "compared": 142376,
+      "failure_count": 0,
+      "failures": [],
+      "both_refused": 153,
+      "unsupported_refused_ok": 1986,
+      "unsupported_accepted": 0,
+      "limit_refusals": 47,
+      "re_timeouts": 17,
+      "re_errors": 0,
+      "supported_trials": 18014,
+      "unsupported_trials": 1986,
+      "slowest_ms": 3.175,
+      "slowest_pattern": "[^ab]+?(?:(?P<g0>\\s+?a{11}a|((.|b)\\.+?|\\D{5}[^ab]?b\\n|(?P<g1>c|\\n+b*)*?.a*\\D){,10})\\.{,11}b{12,}|[a-c]{12}\\n)*\\n{2,2}^|c.c",
+      "wall_s": 49.94
+    }
+  ],
+  "total": {
+    "trials": 40000,
+    "compared": 284856,
+    "failure_count": 0,
+    "both_refused": 272,
+    "unsupported_refused_ok": 3978,
+    "unsupported_accepted": 0,
+    "limit_refusals": 99,
+    "re_timeouts": 44
+  }
+}
