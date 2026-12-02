@@ -44,6 +44,7 @@ from typing import Any
 
 import numpy as np
 
+from . import activation
 from .db import Collection, Database, record_owner
 from .errors import (
     AuthorizationError,
@@ -458,6 +459,11 @@ class ScopedHit:
     vector: np.ndarray | None = None
     version: int | None = None
     provenance: dict[str, Any] = field(default_factory=dict)
+    #: R25, set only when the search ranked with ``prior_weight > 0``: ``score`` is then the
+    #: combined score, ``similarity`` the search's own score, ``prior`` the caller's activation
+    #: prior of the record (None if the caller never used it)
+    similarity: float | None = None
+    prior: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -467,6 +473,9 @@ class ScopedHit:
             "text": self.text,
             "provenance": self.provenance,
         }
+        if self.similarity is not None:
+            out["similarity"] = float(self.similarity)
+            out["prior"] = self.prior
         if self.version is not None:
             out["version"] = self.version
         return out
@@ -701,9 +710,11 @@ class ScopedCollection:
         self, doc_id: str, *, scope: str | None = None, if_version: int | None = None
     ) -> bool:
         scope = self._remove_scope(scope)
-        return self.collection.delete(
-            compose_id(scope, _check_client_id(doc_id)), if_version=if_version
-        )
+        engine_id = compose_id(scope, _check_client_id(doc_id))
+        done = self.collection.delete(engine_id, if_version=if_version)
+        if done:  # R25: uses of a deleted record go with it
+            activation.log_for(self.collection).purge([engine_id])
+        return done
 
     def erase(
         self, doc_ids: Iterable[str], *, scope: str | None = None, refit_models: bool = True
@@ -818,6 +829,37 @@ class ScopedCollection:
             after.append(cur)
         return [self._hit(h) for h in [*reversed(before), start, *after]]
 
+    def mark_used(self, ids: Iterable[str], *, session: str, scope: str | None = None) -> int:
+        """Record that the caller used these records of one scope in ``session`` (R25); returns how
+        many uses were newly counted.
+
+        A use is a retrieval the client confirms it actually used. It counts at most once per
+        (caller, record, session), so repeating a record inside a session adds nothing and the
+        call is idempotent. Activation is per caller: only the caller's own uses ever affect the
+        caller's ranking (see :mod:`annex.activation`). At most 100 ids, ``session`` is 1-128
+        printable characters. Every id must be a record the caller can read now; otherwise nothing
+        is recorded and the call fails as a read of that id would (AuthorizationError for a scope
+        the caller may not read, NotFoundError for a record that does not exist), so it tells a
+        caller nothing that ``get`` would not.
+        """
+        session = activation.check_session(session)
+        if not isinstance(ids, (list, tuple)):
+            raise SchemaError("ids must be a list of document ids")
+        client_ids = list(dict.fromkeys(_check_client_id(i) for i in ids))
+        if not client_ids:
+            raise SchemaError("ids must not be empty")
+        if len(client_ids) > activation.MAX_IDS:
+            raise SchemaError(f"at most {activation.MAX_IDS} ids per call")
+        scope = self._read_scope(scope)
+        engine_ids = [compose_id(scope, i) for i in client_ids]
+        # one hold of the write lock makes check-then-record a single step, so an erasure cannot
+        # commit in between and leave entries for a record that is already gone
+        with self.collection.write_lock:
+            for engine_id, client_id in zip(engine_ids, client_ids, strict=True):
+                if self.collection.get(engine_id) is None:
+                    raise NotFoundError(f"no such document: {client_id!r} in scope {scope!r}")
+            return activation.log_for(self.collection).mark(self.principal.id, engine_ids, session)
+
     def promote(self, doc_id: str, *, from_scope: str, to_scope: str) -> ScopedHit:
         """Copy a record the caller may read into a scope the caller may promote into. The
         original author stays on the record, the promoter is added, and nothing is overwritten."""
@@ -886,6 +928,7 @@ class ScopedCollection:
         time_to: str | None = None,
         as_of: str | None = None,
         include_superseded: bool = False,
+        prior_weight: float = 0.0,
         **options: Any,
     ) -> ScopedResult:
         """Search the scopes the caller may read (or the subset ``scopes``), optionally only some
@@ -898,7 +941,18 @@ class ScopedCollection:
         records recorded at or before it that were not yet superseded then. Records written before
         R23 have no ``_recorded`` and are never part of an ``as_of`` view. The view is rebuilt from
         what is still stored: a record deleted or erased since T is gone from it (deletion is not
-        history)."""
+        history).
+
+        R25: ``prior_weight`` w, 0 <= w <= 1 (else SchemaError). At 0 (the default) the search is
+        exactly the one without the parameter. At w > 0 the top ``max(4k, 50)`` hits (at most 1000,
+        never fewer than k) are fetched by the normal search and reranked by
+        ``score + w * prior``, where ``prior = 1 / (1 + exp(-B))`` is the caller's own activation
+        of the record (0 for a record the caller never used), ties keeping the search's order; the
+        top k are returned. **This deliberately departs from the exact similarity top-k**: a
+        record outside the pool never appears, and one inside it can rise above a closer one. Each
+        hit then reports ``similarity`` (the search's score), ``prior`` and ``score`` (combined).
+        Only the caller's own uses are consulted."""
+        w = activation.check_prior_weight(prior_weight)
         clause, visible = self._read_clause(scopes)
         if filter is not None and not isinstance(filter, dict):
             raise SchemaError("filter must be a JSON object")
@@ -912,16 +966,42 @@ class ScopedCollection:
             restrictions.append(view)
         parts = ([filter] if filter else []) + restrictions
         combined = None if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
+        pool = k
+        if w > 0.0 and isinstance(k, int) and not isinstance(k, bool) and k >= 1:
+            pool = max(k, min(1000, max(4 * k, 50)))
         result = self.collection.search(
-            vector, text=text, k=k, filter=combined, scope_visible=visible, **options
+            vector, text=text, k=pool, filter=combined, scope_visible=visible, **options
         )
         hits = [self._hit(h) for h in result.hits]
+        if w > 0.0:
+            hits = self._rerank(hits, result.hits, w, k)
         if self.principal.admin:
-            plan, scanned = result.plan, result.candidates_scanned
+            plan, scanned = dict(result.plan), result.candidates_scanned
         else:  # counts and selectivity describe the whole collection, which is not theirs
             plan = {key: result.plan[key] for key in _PLAN_PUBLIC if key in result.plan}
             scanned = len(hits)
+        if w > 0.0:
+            plan["prior_weight"], plan["pool"] = w, pool
         return ScopedResult(hits, result.took_ms, scanned, plan)
+
+    def _rerank(self, hits: list[ScopedHit], raw: list[Hit], w: float, k: int) -> list[ScopedHit]:
+        """The R25 combination: ``score + w * prior`` over the pool, stable, top ``k``."""
+        priors = activation.log_for(self.collection).priors(
+            self.principal.id,
+            [h.id for h in raw],
+            activation._now_us(),  # noqa: SLF001
+        )
+        scored = []
+        for hit, base in zip(hits, raw, strict=True):
+            found = priors[base.id]
+            prior = None if found is None else found[1]
+            scored.append((base.score + w * (prior or 0.0), hit, prior))
+        scored.sort(key=lambda x: -x[0])  # sorted() is stable: ties keep the search's order
+        out = []
+        for combined, hit, prior in scored[:k]:
+            hit.similarity, hit.prior, hit.score = hit.score, prior, combined
+            out.append(hit)
+        return out
 
     def _hit(self, hit: Hit) -> ScopedHit:
         scope, doc_id = split_id(hit.id)

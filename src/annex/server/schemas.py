@@ -72,6 +72,13 @@ class SupersedeRequest(BaseModel):
     document: DocumentIn
 
 
+class UsedRequest(BaseModel):
+    #: R25: records of one scope that the caller used, and the session they were used in
+    ids: list[str] = Field(..., min_length=1, max_length=100)
+    session: str = Field(..., min_length=1, max_length=128)
+    scope: str | None = Field(None, max_length=128)
+
+
 class UpsertResponse(BaseModel):
     upserted: int
     seq: int
@@ -93,6 +100,9 @@ class SearchRequest(BaseModel):
     as_of: str | None = Field(None, max_length=40)
     #: R23 (authority mode): also search superseded versions
     include_superseded: bool = False
+    #: R25 (authority mode): weight of the caller's own activation prior in the ranking, 0 to 1;
+    #: 0 is the exact similarity ranking
+    prior_weight: float = Field(0.0, ge=0.0, le=1.0, allow_inf_nan=False)
     ef: int | None = Field(None, ge=1, le=4096)
     weights: list[FiniteFloat] = Field(
         default_factory=lambda: [1.0, 1.0], min_length=2, max_length=2
@@ -118,6 +128,10 @@ class HitOut(BaseModel):
     version: int | None = None
     #: authority mode: who wrote it, where, and who promoted it
     provenance: dict[str, Any] | None = None
+    #: R25, present when the search used prior_weight > 0: the search's own score, and the
+    #: caller's activation prior of the record (null if never used); ``score`` is then combined
+    similarity: float | None = None
+    prior: float | None = None
 
 
 class SearchResponse(BaseModel):

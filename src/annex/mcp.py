@@ -46,7 +46,7 @@ from .text.tokenizer import Tokenizer
 log = logging.getLogger("annex.mcp")
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-DESCRIPTOR_VERSION = 3
+DESCRIPTOR_VERSION = 4
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 _ID = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -88,7 +88,9 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "as_of (a time with a UTC offset or Z) searches the memory as it stood at that instant, "
         "and include_superseded searches every stored version. Returns hits with their text, "
         "metadata and provenance (scope, author, promoter, source class, event time, recorded "
-        "time, supersession links).",
+        "time, supersession links). prior_weight (0 to 1, default 0) adds the caller's own use "
+        "history to the ranking: hits then also carry similarity and prior, and the result is "
+        "no longer the exact similarity order.",
         {
             "collection": _NAME,
             "text": {"type": "string", "maxLength": 65536},
@@ -101,6 +103,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "time_to": _TIME,
             "as_of": _TIME,
             "include_superseded": {"type": "boolean"},
+            "prior_weight": {"type": "number", "minimum": 0, "maximum": 1},
         },
         ["collection"],
         read_only=True,
@@ -197,8 +200,27 @@ TOOLS: tuple[dict[str, Any], ...] = (
         destructive=False,
         idempotent=True,
     ),
+    _tool(
+        "memory_mark_used",
+        "Mark memory records as used",
+        "Record that the caller used these records (up to 100 ids, one scope) in a session. A "
+        "record counts once per session. Only the caller's own later searches with prior_weight "
+        "are affected; nothing is removed or hidden.",
+        {
+            "collection": _NAME,
+            "ids": {"type": "array", "items": _ID, "maxItems": 100},
+            "session": {"type": "string", "minLength": 1, "maxLength": 128},
+            "scope": _SCOPE,
+        },
+        ["collection", "ids", "session"],
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+    ),
 )
-_MUTATING = frozenset({"memory_write", "memory_delete", "memory_promote", "memory_supersede"})
+_MUTATING = frozenset(
+    {"memory_write", "memory_delete", "memory_promote", "memory_supersede", "memory_mark_used"}
+)
 
 DESCRIPTOR_DIGEST = hashlib.sha256(
     json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
@@ -438,6 +460,7 @@ class McpServer:
             "memory_promote": self._promote,
             "memory_supersede": self._supersede,
             "memory_history": self._history,
+            "memory_mark_used": self._mark_used,
         }
         self._schemas = {t["name"]: t["inputSchema"] for t in TOOLS}
 
@@ -615,6 +638,7 @@ class McpServer:
             time_to=a.get("time_to"),
             as_of=a.get("as_of"),
             include_superseded=a.get("include_superseded", False),
+            prior_weight=a.get("prior_weight", 0),
         )
         payload: dict[str, Any] = {"hits": [h.as_dict() for h in result.hits]}
         if "diagnostics" in result.plan:
@@ -695,3 +719,9 @@ class McpServer:
     def _history(self, a: dict[str, Any]) -> dict[str, Any]:
         chain = self._open(a["collection"]).history(a["id"], scope=a.get("scope"))
         return {"history": [h.as_dict() for h in chain]}
+
+    def _mark_used(self, a: dict[str, Any]) -> dict[str, Any]:
+        counted = self._open(a["collection"]).mark_used(
+            a["ids"], session=a["session"], scope=a.get("scope")
+        )
+        return {"counted": counted}

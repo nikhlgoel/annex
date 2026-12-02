@@ -302,6 +302,7 @@ class Collection:
             Seq
         ] = []  # sequence numbers of erasures, reported to older snapshots
         self._next_key = 0
+        self._erase_listeners: list[Callable[[list[DocId]], None]] = []
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
 
@@ -1161,7 +1162,7 @@ class Collection:
                         "stale: trained on data that included the erased documents"
                     )
             self._visible_seq = self._store.seq
-        return ErasureReceipt(
+        receipt = ErasureReceipt(
             seq=seq,
             documents=len(traced),
             versions=len(keys) + len(retired),
@@ -1174,6 +1175,23 @@ class Collection:
             residual=self._erasure_residual(),
             residual_files=tuple(report["residual_files"]),
         )
+        failure: BaseException | None = None
+        for listener in list(self._erase_listeners):
+            try:
+                listener(list(ids))
+            except Exception as exc:  # noqa: BLE001 - the others must still run
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+        return receipt
+
+    def add_erase_listener(self, fn: Callable[[list[DocId]], None]) -> None:
+        """Register ``fn(ids)``, called with the engine ids of every :meth:`erase_many` after its
+        erasure has committed and been verified, outside the collection lock. Data kept beside the
+        engine (an activation log, a cache) uses it to drop what it holds about those ids. Every
+        listener runs even if another raises; the first exception is then re-raised, and the
+        erasure itself stays committed. Listeners are not persisted: register them on each open."""
+        self._erase_listeners.append(fn)
 
     def _traced_ids(self) -> set[DocId]:
         """Every id with a version, a retired index row or a stored record (tombstones included)."""

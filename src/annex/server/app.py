@@ -55,6 +55,7 @@ from .schemas import (
     SupersedeRequest,
     UpsertRequest,
     UpsertResponse,
+    UsedRequest,
 )
 
 log = logging.getLogger("annex.server")
@@ -516,6 +517,17 @@ def create_app(
             .as_dict()
         )
 
+    @app.post("/v1/collections/{name}/used", tags=["documents"], dependencies=auth)
+    def used(
+        name: str, body: UsedRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, int]:
+        """Record that the caller used these records in a session (R25; authority mode only). Only
+        the caller's own ranking is ever affected."""
+        if principal is None:
+            raise HTTPException(status_code=400, detail="marking uses needs a principals file")
+        view = scoped(name, principal)
+        return {"counted": view.mark_used(body.ids, session=body.session, scope=body.scope)}
+
     @app.post("/v1/collections/{name}/supersede", tags=["documents"], dependencies=auth)
     def supersede(
         name: str, body: SupersedeRequest, principal: Principal | None = Depends(require_auth)
@@ -573,6 +585,7 @@ def create_app(
                 time_to=body.time_to,
                 as_of=body.as_of,
                 include_superseded=body.include_superseded,
+                prior_weight=body.prior_weight,
                 **options,
             )
             hits = [
@@ -584,6 +597,8 @@ def create_app(
                     vector=None if h.vector is None else h.vector.tolist(),
                     version=h.version,
                     provenance=h.provenance,
+                    similarity=h.similarity,
+                    prior=h.prior,
                 )
                 for h in result.hits
             ]
@@ -595,6 +610,7 @@ def create_app(
             refuse_authority_field("time_to", body.time_to)
             refuse_authority_field("as_of", body.as_of)
             refuse_authority_field("include_superseded", True if body.include_superseded else None)
+            refuse_authority_field("prior_weight", body.prior_weight or None)
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(
