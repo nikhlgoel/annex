@@ -1,0 +1,18 @@
+{
+  "seed": 11,
+  "trials": 20000,
+  "compared": 142480,
+  "failure_count": 0,
+  "failures": [],
+  "both_refused": 119,
+  "unsupported_refused_ok": 1992,
+  "unsupported_accepted": 0,
+  "limit_refusals": 52,
+  "re_timeouts": 27,
+  "re_errors": 0,
+  "supported_trials": 18008,
+  "unsupported_trials": 1992,
+  "slowest_ms": 3.192,
+  "slowest_pattern": "(?:b{0,}c+?a*(a\u00e9{0,3}|\\S{2,8}){8})*?(?:c*?|b){,10}$",
+  "wall_s": 64.57
+}

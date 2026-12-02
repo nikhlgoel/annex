@@ -1,0 +1,18 @@
+{
+  "seed": 3,
+  "trials": 2000,
+  "compared": 14304,
+  "failure_count": 0,
+  "failures": [],
+  "both_refused": 8,
+  "unsupported_refused_ok": 197,
+  "unsupported_accepted": 0,
+  "limit_refusals": 3,
+  "re_timeouts": 4,
+  "re_errors": 0,
+  "supported_trials": 1803,
+  "unsupported_trials": 197,
+  "slowest_ms": 2.204,
+  "slowest_pattern": "(?P<g0>c{5,8}(\\x41??\\tcb|\\d{5,}c{0})a(?:aa)|c*?\\.*?(?P<g1>((?P<g2>b)*?c??(a\\n|\\x41[^ab]*){,11})*?)?){10,10}\\.(?:(?:\\.*?){6,6}c){11,12}(^|\\t{9}(?:\\..aa*?|c\\n\\s(?:c{5}cb(?:\\.|a{4,}b+c)))){,12}|c(?P<g3>b{,10}a+?(?P<g4>[a-c]{,12}a\\.+a)a|\\x41c?\\s(?:\\.))",
+  "wall_s": 10.46
+}

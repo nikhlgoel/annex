@@ -1,0 +1,18 @@
+{
+  "seed": 1,
+  "trials": 300,
+  "compared": 2184,
+  "failure_count": 0,
+  "failures": [],
+  "both_refused": 1,
+  "unsupported_refused_ok": 25,
+  "unsupported_accepted": 0,
+  "limit_refusals": 1,
+  "re_timeouts": 0,
+  "re_errors": 0,
+  "supported_trials": 275,
+  "unsupported_trials": 25,
+  "slowest_ms": 0.292,
+  "slowest_pattern": "(?P<g0>\\D{7,9}b|b[a-c].)a{9}",
+  "wall_s": 0.11
+}
