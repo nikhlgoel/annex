@@ -17,6 +17,10 @@ concurrency:
 
 jobs:
   deploy:
+    # Pages is not available to a private repository on this plan; without this guard every push to
+    # main that touches site/ shows a failed run. It starts working when the repository is public
+    # and Pages is set to "GitHub Actions" in the settings.
+    if: ${{ github.event.repository.private == false }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

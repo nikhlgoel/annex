@@ -1302,10 +1302,10 @@ coll.search(q, filter={"g": 1})
 <table>
 <tr><th>Rule</th><th>In one line</th><th>Status</th></tr>
 <tr><td>R22</td><td>Every record says who stands behind it: observed, told, inferred or summarised</td><td><b>built, tested</b></td></tr>
-<tr><td>R23</td><td>A correction is a new version; the old one stays</td><td>designed</td></tr>
+<tr><td>R23</td><td>A correction is a new version; the old one stays</td><td><b>built, tested</b></td></tr>
 <tr><td>R24</td><td>Time of the event is something you can search by</td><td><b>built, tested</b></td></tr>
-<tr><td>R25</td><td>How often and how recently a record was used is a ranking hint, never a deletion</td><td>designed</td></tr>
-<tr><td>R26</td><td>Neighbouring records in a session can arrive together</td><td>designed</td></tr>
+<tr><td>R25</td><td>How often and how recently a record was used is a ranking hint, never a deletion</td><td><b>built, tested</b></td></tr>
+<tr><td>R26</td><td>Neighbouring records in a session can arrive together</td><td>measured: not a default</td></tr>
 <tr><td>R27</td><td>Summaries are derived, point to sources and vanish with them</td><td>designed</td></tr>
 </table>
 <p>R22 and R24 live in <code>src/annex/authority.py</code> and are tested by <code>tests/test_memory_rules.py</code> (170 tests). No retrieval benchmark has been run, so these rules are guarantees about the record, not proven gains in answers.</p>
