@@ -9,14 +9,25 @@ from pathlib import Path
 
 import pytest
 
-_PATH = (
-    Path(__file__).parent.parent / "benchmarks" / "experiments" / "longmemeval" / "lme.py"
-)
+_PATH = Path(__file__).parent.parent / "benchmarks" / "experiments" / "longmemeval" / "lme.py"
 _spec = importlib.util.spec_from_file_location("lme", _PATH)
 lme = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lme)
 
-FILLER = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu".split()
+FILLER = [
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+]
 
 
 # ------------------------------------------------------------------ metrics, by hand
@@ -77,7 +88,9 @@ def _instance(i: int, *, decoy: bool = False, abstention: bool = False) -> dict:
         turns = []
         for t in range(3):
             words = [FILLER[(i + s * 3 + t + j) % len(FILLER)] for j in range(8)]
-            turns.append({"role": "user" if t % 2 == 0 else "assistant", "content": " ".join(words)})
+            turns.append(
+                {"role": "user" if t % 2 == 0 else "assistant", "content": " ".join(words)}
+            )
         sessions.append(turns)
         ids.append(f"s{i}x{s}")
         dates.append(f"2023/05/{10 + s:02d} (Mon) 09:00")
@@ -155,8 +168,12 @@ def test_expansion_returns_neighbours_forward_and_back_in_session_order_at_a_fix
     assert fwd == ["a_3", "a_4", "a_5", "b_1", "b_2"]  # clipped at the session's end, then cut
     both = lme.expand_ranking(ranked, order, position, 1, 1, 6)
     assert both == ["a_2", "a_3", "a_4", "b_0", "b_1", "b_2"]
-    assert all(len(lme.expand_ranking(ranked, order, position, f, b, n)) <= n
-               for f in (0, 2) for b in (0, 1) for n in (1, 2, 7))
+    assert all(
+        len(lme.expand_ranking(ranked, order, position, f, b, n)) <= n
+        for f in (0, 2)
+        for b in (0, 1)
+        for n in (1, 2, 7)
+    )
 
 
 def test_expansion_never_repeats_a_unit_and_never_crosses_a_session():
@@ -190,7 +207,10 @@ def test_the_expansion_evaluation_runs_and_is_reproducible():
     b = lme.evaluate_expansion(data, lme.HashEmbedder(), budgets=(2, 4), shapes=((0, 0), (1, 0)))
     assert a == b
     assert {(r["forward"], r["backward"], r["budget"]) for r in a["results"]} == {
-        (0, 0, 2), (0, 0, 4), (1, 0, 2), (1, 0, 4)
+        (0, 0, 2),
+        (0, 0, 4),
+        (1, 0, 2),
+        (1, 0, 4),
     }
     assert all(r["words"] > 0 for r in a["results"])
 
