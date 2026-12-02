@@ -2,7 +2,7 @@
 
 Every piece of work has an id `Tnnn`. Commits for a task start with its id, for example
 `T033: supersede a record atomically`, so `git log --grep '^T033'` lists everything done for it.
-`T000` is project housekeeping. Work committed before this register existed is mapped below by its
+`T000` is project housekeeping. Handover for a new session: `docs/HANDOVER.md`. Work committed before this register existed is mapped below by its
 key commits.
 
 Status: **done**, **active**, **next**, **open** (planned, not started), **blocked** (waiting on
@@ -46,7 +46,7 @@ something outside the project).
 | T032 | R22 source classes and R24 event time | done | `1f967fb` |
 | T033 | R23 supersede, never overwrite | done | `30c9725`, `98d566d`, `3ac42f8` |
 | T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | done | `26498c1`, `b9b3771`, `2a90507`, `845d7c9` |
-| T035 | R25 activation as a per-principal ranking prior | active | `4532824`, `8450b8c`; prior rescaled within the pool (scale-free in time) in progress |
+| T035 | R25 activation as a per-principal ranking prior | done | `4532824`, `8450b8c`, `cb16a0e` |
 | T036 | R26 neighbours arrive together (session expansion, capped groups) | open | |
 | T037 | R27 revocable consolidation | open | |
 | T038 | Fast-pass choice under load: BLAS threads versus single-threaded kernels | open | RESULTS R13 correction |
@@ -55,4 +55,4 @@ something outside the project).
 | T041 | Per-scope version sequences (closes the write-volume side channel) | open | PROVE hazard register |
 | T042 | Full texts of unverified research sources | active | four read (`5329efc`, `cb8bbb1`); the rest wait on files from the user |
 | T043 | LongMemEval harness: measure memory rules on a public benchmark | open | |
-| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | open | found in T035 review |
+| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | active | found in T035 review |
