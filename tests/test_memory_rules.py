@@ -13,6 +13,7 @@ import itertools
 import json
 import random
 from datetime import datetime, timedelta
+from unittest.mock import ANY
 
 import numpy as np
 import pytest
@@ -1040,4 +1041,8 @@ def test_mcp_write_defaults_to_inferred_and_carries_time(db):
         "promoted_from": None,
         "source": "inferred",
         "time": "2026-01-02T03:04:05.000000Z",
+        "recorded": ANY,
+        "supersedes": None,
+        "superseded_by": None,
+        "superseded_at": None,
     }

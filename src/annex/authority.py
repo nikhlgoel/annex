@@ -35,6 +35,7 @@ import re
 import secrets
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta
@@ -482,6 +483,73 @@ class ScopedResult:
 _PLAN_PUBLIC = ("k", "diagnostics")
 
 
+def _now_us() -> int:
+    """The wall clock in microseconds since the epoch; tests replace this function."""
+    return time.time_ns() // 1000
+
+
+class _Recorder:
+    """The last ``_recorded`` stamp handed out for one collection (R23).
+
+    It is shared by every :class:`ScopedCollection` view of the same :class:`Collection` through
+    a weak map keyed by the collection, and used only while holding the collection's write lock,
+    so stamps are strictly increasing per collection even if the clock stalls or steps back. It is
+    initialised lazily from the stored records: only a record stamped at or after "now" can
+    matter (``max(now, last + 1)``), so the first stamp looks for exactly those through the index.
+    """
+
+    __slots__ = ("last",)
+
+    def __init__(self) -> None:
+        self.last: int | None = None
+
+    def next(self, collection: Collection) -> int:
+        now = _now_us()
+        if self.last is None:
+            self.last = 0
+            ahead = collection.ids_where("_recorded", {"$gte": now})
+            for engine_id in ahead:
+                hit = collection.get(engine_id)
+                stamp = None if hit is None else hit.metadata.get("_recorded")
+                if isinstance(stamp, int) and stamp > self.last:
+                    self.last = stamp
+        self.last = max(now, self.last + 1)
+        return self.last
+
+
+_RECORDERS: weakref.WeakKeyDictionary[Collection, _Recorder] = weakref.WeakKeyDictionary()
+_RECORDERS_LOCK = threading.Lock()
+
+
+def _recorder(collection: Collection) -> _Recorder:
+    with _RECORDERS_LOCK:
+        rec = _RECORDERS.get(collection)
+        if rec is None:
+            rec = _RECORDERS[collection] = _Recorder()
+        return rec
+
+
+_CURRENT = {"$not": {"_superseded": True}}  # also keeps records that predate R23
+_LINKS = ("_supersedes", "_superseded_at", "_superseded_by")
+MAX_HISTORY = 10_000
+
+
+def _view_clause(as_of: Any, include_superseded: bool) -> dict | None:
+    """The restriction that picks a view of the memory: the current one (default), everything
+    stored, or what it held at an instant."""
+    if as_of is not None:
+        if include_superseded:
+            raise SchemaError("as_of and include_superseded cannot be combined")
+        t = parse_time(as_of)
+        return {
+            "$and": [
+                {"_recorded": {"$lte": t}},
+                {"$or": [_CURRENT, {"_superseded_at": {"$gt": t}}]},
+            ]
+        }
+    return None if include_superseded else _CURRENT
+
+
 class ScopedCollection:
     """A collection as one principal may use it."""
 
@@ -555,47 +623,66 @@ class ScopedCollection:
         return clause, p.can_read
 
     # -- writes ----------------------------------------------------------------------------
-    def upsert_many(self, docs: Iterable[dict]) -> int:
-        """Write documents, each into one scope. All are checked before any is written."""
-        staged = []
-        for doc in docs:
-            if not isinstance(doc, dict) or not (set(doc) <= _DOC_KEYS):
-                raise SchemaError(
-                    f"a document has the keys {sorted(_DOC_KEYS)}; got {sorted(doc)!r:.120}"
-                )
-            scope = self._write_scope(doc.get("scope"))
-            # checked before any record is looked up, so a refusal says nothing about what exists
-            source = _check_source(doc.get("source"))
-            if not self.principal.can_assert(source):
-                raise AuthorizationError(f"{self.principal.id!r} may not write {source!r} records")
-            meta = doc.get("metadata") or {}
-            if not isinstance(meta, dict):
-                raise SchemaError("metadata must be a JSON object")
-            bad = [k for k in meta if isinstance(k, str) and k.startswith(RESERVED)]
-            if bad:
-                raise SchemaError(f"metadata keys starting with {RESERVED!r} are reserved: {bad}")
-            reserved = {"_scope": scope, "_by": self.principal.id, "_source": source}
-            if doc.get("time") is not None:
-                reserved["_time"] = parse_time(doc["time"])
-            staged.append(
-                {
-                    "id": compose_id(scope, _check_client_id(doc.get("id"))),
-                    "vector": doc.get("vector"),
-                    "metadata": {**meta, **reserved},
-                    "text": doc.get("text"),
-                    "if_version": doc.get("if_version"),
-                }
+    def _stage(self, doc: Any, scope: str | None = None) -> dict:
+        """Check one document against the caller's authority and shape it for the engine (without
+        the R23 stamps, which are taken under the write lock)."""
+        if not isinstance(doc, dict) or not (set(doc) <= _DOC_KEYS):
+            raise SchemaError(
+                f"a document has the keys {sorted(_DOC_KEYS)}; got {sorted(doc)!r:.120}"
             )
+        scope = self._write_scope(doc.get("scope") if scope is None else scope)
+        # checked before any record is looked up, so a refusal says nothing about what exists
+        source = _check_source(doc.get("source"))
+        if not self.principal.can_assert(source):
+            raise AuthorizationError(f"{self.principal.id!r} may not write {source!r} records")
+        meta = doc.get("metadata") or {}
+        if not isinstance(meta, dict):
+            raise SchemaError("metadata must be a JSON object")
+        bad = [k for k in meta if isinstance(k, str) and k.startswith(RESERVED)]
+        if bad:
+            raise SchemaError(f"metadata keys starting with {RESERVED!r} are reserved: {bad}")
+        reserved = {"_scope": scope, "_by": self.principal.id, "_source": source}
+        if doc.get("time") is not None:
+            reserved["_time"] = parse_time(doc["time"])
+        return {
+            "id": compose_id(scope, _check_client_id(doc.get("id"))),
+            "vector": doc.get("vector"),
+            "metadata": {**meta, **reserved},
+            "text": doc.get("text"),
+            "if_version": doc.get("if_version"),
+        }
+
+    def _stamp(self) -> int:
+        return _recorder(self.collection).next(self.collection)
+
+    def upsert_many(self, docs: Iterable[dict]) -> int:
+        """Write documents, each into one scope. All are checked before any is written. Every
+        record is stamped ``_recorded`` (R23); in an immutable collection an id that exists is a
+        conflict (correct it with :meth:`supersede`)."""
+        staged = [self._stage(doc) for doc in docs]
         limit = self.principal.limits.max_records
-        if limit is None:
-            return self.collection.upsert_many(staged)
+        immutable = self.collection.config.immutable
         # one hold of the collection's re-entrant write lock makes count-then-write a single step,
-        # so concurrent writers of one principal cannot both pass the check
+        # so concurrent writers of one principal cannot both pass the check, and stamps follow
+        # the order in which writes are applied
         with self.collection.write_lock:
-            # a record someone else owns changes hands on overwrite (``_by`` is replaced), so it
-            # counts as new for the writer just as a record that does not exist does
-            new = sum(1 for i in {d["id"] for d in staged} if not self._owns(i))
-            self._check_quota(limit, new)
+            if immutable:
+                seen: set[str] = set()
+                for d in staged:
+                    if d["id"] in seen or self.collection.get(d["id"]) is not None:
+                        raise ConflictError(
+                            f"{split_id(d['id'])[1]!r} already exists and this collection is "
+                            "immutable: use supersede to correct it"
+                        )
+                    seen.add(d["id"])
+            if limit is not None:
+                # a record someone else owns changes hands on overwrite (``_by`` is replaced), so
+                # it counts as new for the writer just as a record that does not exist does
+                new = sum(1 for i in {d["id"] for d in staged} if not self._owns(i))
+                self._check_quota(limit, new)
+            for d in staged:
+                d["metadata"]["_recorded"] = self._stamp()
+                d["metadata"]["_superseded"] = False
             return self.collection.upsert_many(staged)
 
     def _owns(self, engine_id: str) -> bool:
@@ -634,6 +721,103 @@ class ScopedCollection:
         receipt["documents"] -= len(copies)  # as requested: the caller's own ids with a trace
         return receipt
 
+    def supersede(self, old_id: str, doc: dict, *, old_scope: str | None = None) -> ScopedHit:
+        """Replace a record by a correction without losing it (R23).
+
+        ``doc`` is an upsert document whose id is NEW. The caller must read and write the old
+        record's scope; the correction is written into that same scope (a different ``scope`` in
+        ``doc`` is a SchemaError), with the source-class rules of any write. In one engine
+        transaction the new record is stored (``_supersedes`` = ``old_id``) and the old one is
+        rewritten with the same vector, text and client metadata, and the reserved marks
+        ``_superseded``, ``_superseded_at`` (the new record's ``_recorded``) and ``_superseded_by``;
+        its ``_by``, ``_source``, ``_time`` and ``_recorded`` are untouched. The old record must
+        exist and not already be superseded (ConflictError, so of several concurrent corrections
+        exactly one wins). The new record counts +1 against the caller's quota.
+        """
+        if not isinstance(doc, dict) or not (set(doc) <= _DOC_KEYS):
+            raise SchemaError(
+                f"a document has the keys {sorted(_DOC_KEYS)}; got {sorted(doc)!r:.120}"
+            )
+        if doc.get("if_version") is not None:
+            raise SchemaError("a correction is a new record: if_version does not apply")
+        scopes = {x for x in (old_scope, doc.get("scope")) if x is not None}
+        if len(scopes) > 1:
+            raise SchemaError("a correction is written into the scope of the record it replaces")
+        scope = self._write_scope(next(iter(scopes), None))
+        self._read_scope(scope)
+        old_client = _check_client_id(old_id)
+        staged = self._stage(doc, scope)
+        new_client = split_id(staged["id"])[1]
+        old_engine = compose_id(scope, old_client)
+        limit = self.principal.limits.max_records
+        with self.collection.write_lock:
+            old = self.collection.get(old_engine, include_vector=True)
+            if old is None:
+                raise NotFoundError(f"no such document: {old_id!r} in scope {scope!r}")
+            if old.metadata.get("_superseded") is True:
+                raise ConflictError(
+                    f"{old_id!r} is already superseded by {old.metadata.get('_superseded_by')!r}"
+                )
+            if self.collection.get(staged["id"]) is not None:
+                raise ConflictError(f"{new_client!r} already exists in scope {scope!r}")
+            if limit is not None:
+                self._check_quota(limit, 1)
+            recorded = self._stamp()
+            new_meta = {**staged["metadata"], "_recorded": recorded, "_superseded": False}
+            new_meta["_supersedes"] = old_client
+            old_meta = copy.deepcopy(old.metadata)
+            old_meta.update(_superseded=True, _superseded_at=recorded, _superseded_by=new_client)
+            txn = self.collection.transaction()
+            try:
+                # the read below makes the commit fail if the old record changed in between
+                txn.get(old_engine)
+                txn.upsert(staged["id"], staged["vector"], new_meta, staged["text"])
+                txn.upsert(old_engine, old.vector, old_meta, old.text)
+                txn.commit()
+            except BaseException:
+                if not txn._done:  # noqa: SLF001 - release the snapshot on a failed staging
+                    txn.rollback()
+                raise
+        hit = self.collection.get(staged["id"])
+        assert hit is not None
+        return self._hit(hit)
+
+    def history(self, doc_id: str, *, scope: str | None = None) -> list[ScopedHit]:
+        """The versions of a fact, oldest first: ``doc_id`` with the records it supersedes (found
+        through ``_supersedes``, backwards) and those that supersede it (``_superseded_by``,
+        forwards). Only the one scope the caller reads is looked in, since a correction always
+        stays in its scope. A record that no longer exists (deleted, erased) is skipped and ends the
+        walk in that direction; erasure does not cascade along these links, and the surviving
+        record keeps the link it was written with. NotFoundError if ``doc_id`` itself is gone."""
+        scope = self._read_scope(scope)
+        start = self.collection.get(compose_id(scope, _check_client_id(doc_id)))
+        if start is None:
+            raise NotFoundError(f"no such document: {doc_id!r} in scope {scope!r}")
+        seen = {doc_id}
+        before: list[Hit] = []
+        cur = start
+        while len(before) < MAX_HISTORY:
+            prev = cur.metadata.get("_supersedes")
+            if not isinstance(prev, str) or prev in seen:
+                break
+            seen.add(prev)
+            cur = self.collection.get(compose_id(scope, prev))
+            if cur is None:
+                break
+            before.append(cur)
+        after: list[Hit] = []
+        cur = start
+        while len(after) < MAX_HISTORY:
+            nxt = cur.metadata.get("_superseded_by")
+            if not isinstance(nxt, str) or nxt in seen:
+                break
+            seen.add(nxt)
+            cur = self.collection.get(compose_id(scope, nxt))
+            if cur is None:
+                break
+            after.append(cur)
+        return [self._hit(h) for h in [*reversed(before), start, *after]]
+
     def promote(self, doc_id: str, *, from_scope: str, to_scope: str) -> ScopedHit:
         """Copy a record the caller may read into a scope the caller may promote into. The
         original author stays on the record, the promoter is added, and nothing is overwritten."""
@@ -649,7 +833,13 @@ class ScopedCollection:
         )
         if source is None:
             raise NotFoundError(f"no such document: {doc_id!r} in scope {from_scope!r}")
+        if source.metadata.get("_superseded") is True:
+            raise ConflictError(
+                f"{doc_id!r} in scope {from_scope!r} is superseded; promote its correction"
+            )
         meta = copy.deepcopy(source.metadata)
+        for key in _LINKS:  # the links name records of the source scope, not of the copy's
+            meta.pop(key, None)
         meta.update(
             _scope=to_scope,
             _promoted_by=self.principal.id,
@@ -657,6 +847,7 @@ class ScopedCollection:
             # the record this is ultimately a copy of, kept through chains of promotions, so
             # that erasing the original reaches every copy (R19)
             _origin=source.metadata.get("_origin", compose_id(from_scope, doc_id)),
+            _superseded=False,
         )
         new_id = compose_id(to_scope, doc_id)
         limit = self.principal.limits.max_records
@@ -664,6 +855,7 @@ class ScopedCollection:
             with self.collection.write_lock:  # check and write as one step, as in upsert_many
                 if limit is not None:
                     self._check_quota(limit, 1)  # if_version=0 below: it is always a new record
+                meta["_recorded"] = self._stamp()  # the copy is a new record: its own time
                 self.collection.upsert(new_id, source.vector, meta, source.text, if_version=0)
         except ConflictError as exc:
             raise ConflictError(f"{doc_id!r} already exists in scope {to_scope!r}") from exc
@@ -692,11 +884,21 @@ class ScopedCollection:
         sources: Sequence[str] | None = None,
         time_from: str | None = None,
         time_to: str | None = None,
+        as_of: str | None = None,
+        include_superseded: bool = False,
         **options: Any,
     ) -> ScopedResult:
         """Search the scopes the caller may read (or the subset ``scopes``), optionally only some
         source classes and an event-time range. Every restriction is ANDed with the caller's filter
-        outside it, so no filter can widen the search."""
+        outside it, so no filter can widen the search.
+
+        R23 views: by default only current records (not superseded) are searched.
+        ``include_superseded=True`` searches every stored version. ``as_of`` (RFC 3339 with an
+        explicit offset, as for event times) searches the memory as it stood at that instant:
+        records recorded at or before it that were not yet superseded then. Records written before
+        R23 have no ``_recorded`` and are never part of an ``as_of`` view. The view is rebuilt from
+        what is still stored: a record deleted or erased since T is gone from it (deletion is not
+        history)."""
         clause, visible = self._read_clause(scopes)
         if filter is not None and not isinstance(filter, dict):
             raise SchemaError("filter must be a JSON object")
@@ -705,6 +907,9 @@ class ScopedCollection:
             restrictions.append(_source_clause(sources))
         if time_from is not None or time_to is not None:
             restrictions.append(_time_clause(time_from, time_to))
+        view = _view_clause(as_of, include_superseded)
+        if view is not None:
+            restrictions.append(view)
         parts = ([filter] if filter else []) + restrictions
         combined = None if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
         result = self.collection.search(
@@ -736,6 +941,13 @@ class ScopedCollection:
                 # None for records written before R22 and R24 existed
                 "source": m.get("_source"),
                 "time": None if m.get("_time") is None else format_time(m["_time"]),
+                # R23: None for records written before it existed
+                "recorded": None if m.get("_recorded") is None else format_time(m["_recorded"]),
+                "supersedes": m.get("_supersedes"),
+                "superseded_by": m.get("_superseded_by"),
+                "superseded_at": (
+                    None if m.get("_superseded_at") is None else format_time(m["_superseded_at"])
+                ),
             },
         )
 

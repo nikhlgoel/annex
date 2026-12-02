@@ -12,6 +12,7 @@ import os
 import random
 import subprocess
 import sys
+from unittest.mock import ANY
 
 import numpy as np
 import pytest
@@ -310,6 +311,10 @@ def test_a_principal_reads_only_its_scopes(db):
         "promoted_from": None,
         "source": "inferred",
         "time": None,
+        "recorded": ANY,
+        "supersedes": None,
+        "superseded_by": None,
+        "superseded_at": None,
     }
     assert "_scope" not in hit["metadata"] and "_by" not in hit["metadata"]
     got = call(m, "memory_get", {"collection": "m", "id": "note", "scope": "user:alice"})
@@ -393,6 +398,10 @@ def test_promotion_needs_authority_and_records_both_names(db):
         "promoted_from": "user:alice",
         "source": "inferred",
         "time": None,
+        "recorded": ANY,
+        "supersedes": None,
+        "superseded_by": None,
+        "superseded_at": None,
     }
     assert rec["text"] == "use flat index" and rec["metadata"] == {"topic": "idx"}
     assert ids(find(a, vector=vec(1), scopes=["shared"])) == ["tip"]  # alice reads shared

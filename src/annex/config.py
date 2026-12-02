@@ -120,6 +120,8 @@ class CollectionConfig:
     #: server, so scoped callers may trust ``_scope``. Collections without it may hold records
     #: whose reserved fields a client wrote, and are for administrators only in authority mode.
     scoped: bool = False
+    #: R23: in a scoped collection an existing id cannot be overwritten, only superseded
+    immutable: bool = False
 
     def __post_init__(self) -> None:
         check_name(self.name)
@@ -151,4 +153,5 @@ class CollectionConfig:
             enable_text_index=bool(d.get("enable_text_index", True)),
             dtype=d.get("dtype", "float32"),
             scoped=bool(d.get("scoped", False)),
+            immutable=bool(d.get("immutable", False)),
         )

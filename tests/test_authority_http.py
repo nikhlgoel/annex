@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from unittest.mock import ANY
 
 import pytest
 
@@ -234,6 +235,10 @@ def test_get_returns_provenance_and_no_reserved_metadata(env):
         "promoted_from": None,
         "source": "inferred",
         "time": None,
+        "recorded": ANY,
+        "supersedes": None,
+        "superseded_by": None,
+        "superseded_at": None,
     }
     assert body["metadata"] == {"tag": "x"}
     assert not any(k.startswith("_") for k in body["metadata"])
@@ -305,6 +310,10 @@ def test_promotion(env):
         "promoted_from": "user:alice",
         "source": "inferred",
         "time": None,
+        "recorded": ANY,
+        "supersedes": None,
+        "superseded_by": None,
+        "superseded_at": None,
     }
     assert r.json()["metadata"] == {"k": "v"}
     found = search(env, "mallory")
