@@ -1,8 +1,8 @@
 # Workbench
 
 The `workbench` branch holds material that is useful for continuing the work but is not product:
-raw run outputs, scratch tools and a pinned tool binary. Real work goes on the main development
-branch `claude/professional-python-project-ho7f2h`; merge it into this branch when needed.
+raw run outputs, scratch tools and a pinned tool binary. Real work goes on the `main` branch (the
+default, which is what new people see); merge it into this branch when needed.
 
 | Path | What | Where it came from |
 |---|---|---|
