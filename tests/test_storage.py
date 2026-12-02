@@ -149,6 +149,26 @@ def test_automatic_flush_on_full_memtable(tmp_path):
     assert len(LSMStore(tmp_path, 2)) == 20
 
 
+def test_segments_written_in_the_same_millisecond_never_share_a_name(tmp_path, monkeypatch):
+    """A segment's file name carried only a millisecond timestamp. On a fast machine two compactions
+    of the same segment count landed in one millisecond, the second wrote the file the first had
+    listed, and then freed the old list: the live segment was deleted and the manifest named a
+    missing file (found on a 16-core machine running Python 3.14)."""
+    import annex.storage.lsm as lsm
+
+    monkeypatch.setattr(lsm.time, "time", lambda: 1_800_000_000.0)  # the clock never advances
+    store = LSMStore(tmp_path, 2, StorageConfig(memtable_max_records=5, compaction_trigger=2))
+    for i in range(60):
+        store.put(f"d{i}", np.full(2, i, "float32"))
+    names = list(store._segments)
+    assert len(names) == len(set(names))
+    store.close()
+    reopened = LSMStore(tmp_path, 2)
+    assert len(reopened) == 60
+    assert reopened.get("d59") is not None
+    reopened.close()
+
+
 def test_compaction_merges_and_drops_tombstones(tmp_path):
     store = LSMStore(tmp_path, 2, StorageConfig(memtable_max_records=1000, compaction_trigger=99))
     for i in range(10):

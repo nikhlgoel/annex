@@ -36,7 +36,7 @@ CHILD = textwrap.dedent(
             os._exit(17)
     os.fsync = fsync
     coll.erase("victim")
-    print(calls[0])
+    print(calls[0], flush=True)
     os._exit(0)
     """
 )
