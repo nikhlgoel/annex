@@ -69,7 +69,7 @@ def test_full_lifecycle(tmp_path):
     stats = coll.stats()
     assert stats["documents"] == 4
     assert stats["storage"]["segments"] >= 1
-    coll.close()
+    db.close()  # releases the directory lock before the reopen below
 
     # simulate a crash: append garbage to the WAL, then reopen
     wal_path = tmp_path / "db" / "kb" / "data" / "wal.log"

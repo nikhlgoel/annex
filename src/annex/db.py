@@ -24,12 +24,17 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import itertools
 import json
 import math
+import os
 import random
 import shutil
+import socket
+import sys
 import threading
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
@@ -41,6 +46,7 @@ from .config import CollectionConfig, StorageConfig, check_name
 from .errors import (
     ConflictError,
     CorruptionError,
+    DatabaseLockedError,
     NotFoundError,
     QueryError,
     SchemaError,
@@ -73,7 +79,15 @@ from .types import (
 from .util.math import l2_normalize, score_from_distance, validate_vector
 from .util.timing import Stopwatch
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 CONFIG_FILE = "collection.json"
+#: the directory lock. It lives in the database root, never in a collection directory, and it is
+#: never deleted: removing a lock file that a holder has open lets a second holder lock a new inode.
+LOCK_FILE = "annex.lock"
 MAX_ID_CHARS = 4096
 #: limits that keep every stored record readable back over JSON: deeper nesting breaks encoders
 #: (a 500-deep document made every read that returned it fail), and one record must not be able to
@@ -1292,20 +1306,102 @@ class Collection:
         return f"<Collection {self.name!r} docs={len(self)} dim={self.config.dim}>"
 
 
+def _try_lock(fd: int) -> bool:
+    """Take the exclusive, non-blocking lock on the whole lock file. ``False``: someone holds it."""
+    if sys.platform == "win32":
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:  # byte 0 is held by another descriptor
+            if exc.errno in (errno.EACCES, errno.EDEADLOCK):
+                return False
+            raise
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _acquire_directory_lock(path: Path) -> int:
+    """Open ``<path>/annex.lock``, lock it and record the holder; return the descriptor.
+
+    Any failure after the descriptor is opened closes it, so a refused or broken open never leaves
+    the directory locked. The PID and hostname written here are informational only: the decision
+    is made by the OS lock, never by reading this file back.
+    """
+    lock_path = path / LOCK_FILE
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)  # no O_TRUNC: a holder's file is kept
+    try:
+        if not _try_lock(fd):
+            raise DatabaseLockedError(
+                f"database {str(path)!r} is already open: another process or Database object "
+                f"holds its lock ({LOCK_FILE}); close that one first"
+            )
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"pid={os.getpid()} host={socket.gethostname()}\n".encode())
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release_lock_fd(fd: int) -> None:
+    """Unlock and close a descriptor from :func:`_acquire_directory_lock`. Runs once."""
+    try:
+        if sys.platform == "win32":
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the descriptor releases the lock regardless
+    finally:
+        os.close(fd)
+
+
 class Database:
-    """A directory of collections."""
+    """A directory of collections.
+
+    A database directory is opened by at most one ``Database`` object at a time. Opening it takes an
+    exclusive OS lock on ``<path>/annex.lock`` and holds it until :meth:`close` (or the ``with``
+    block exits, or the object is garbage collected, or the process dies). A second open, in this
+    process or another, raises :class:`DatabaseLockedError`; the lock is never broken.
+
+    NFS caveat: ``flock`` is advisory, and on network filesystems it may be unsupported or emulated
+    (NFSv3 without lockd, some SMB mounts). There the refusal is only as reliable as the filesystem's
+    locking. Keep each database on a local filesystem, or on one that honours ``flock``/``LockFileEx``.
+    """
 
     def __init__(self, path: str | Path = ".annex-data") -> None:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._collections: dict[str, Collection] = {}
+        self._lock_release: weakref.finalize | None = None
+        # The lock is the last step: nothing may follow it without releasing it on failure.
+        self._hold_lock()
+
+    def _hold_lock(self) -> None:
+        """Take the directory lock unless this object already holds it (after :meth:`close`)."""
+        if self._lock_release is None:
+            fd = _acquire_directory_lock(self.path)
+            self._lock_release = weakref.finalize(self, _release_lock_fd, fd)
+
+    def _release_lock(self) -> None:
+        release, self._lock_release = self._lock_release, None
+        if release is not None:
+            release()
 
     # ------------------------------------------------------------------
     def _dir_for(self, name: str) -> Path:
         return self.path / check_name(name)
 
     def list_collections(self) -> list[str]:
-        return sorted(p.name for p in self.path.iterdir() if (p / CONFIG_FILE).exists())
+        return sorted(
+            p.name for p in self.path.iterdir() if p.is_dir() and (p / CONFIG_FILE).exists()
+        )
 
     def create_collection(
         self,
@@ -1318,6 +1414,7 @@ class Database:
         **kwargs: Any,
     ) -> Collection:
         """Create (or open, when ``exist_ok``) a collection."""
+        self._hold_lock()
         directory = self._dir_for(name)
         cfg_path = directory / CONFIG_FILE
         if cfg_path.exists():
@@ -1342,6 +1439,7 @@ class Database:
     def open_collection(self, name: str, *, erasures: dict[str, Seq] | None = None) -> Collection:
         """Open a collection; ``erasures`` (another copy's :meth:`Collection.erasure_journal`) are
         performed first, so a restored backup never serves data erased after it was taken."""
+        self._hold_lock()
         if name in self._collections:
             if erasures:
                 raise SchemaError("apply an erasure journal when opening a collection, not after")
@@ -1361,6 +1459,7 @@ class Database:
         return coll
 
     def drop_collection(self, name: str) -> None:
+        self._hold_lock()
         coll = self._collections.pop(name, None)
         if coll is not None:
             coll.close()
@@ -1376,9 +1475,13 @@ class Database:
         return iter(self.list_collections())
 
     def close(self) -> None:
-        for coll in self._collections.values():
-            coll.close()
-        self._collections.clear()
+        """Close every collection and release the directory lock. Safe to call twice."""
+        try:
+            for coll in self._collections.values():
+                coll.close()
+            self._collections.clear()
+        finally:
+            self._release_lock()
 
     def __enter__(self) -> Database:
         return self

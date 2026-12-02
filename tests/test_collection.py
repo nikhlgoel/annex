@@ -268,7 +268,7 @@ def test_reopen_preserves_data(tmp_path, vectors):
     coll = db.create_collection("c", dim=32)
     fill(coll, vectors[:60])
     coll.delete("d3")
-    coll.close()
+    db.close()  # the directory lock belongs to the Database object: close it before reopening
 
     reopened = Database(tmp_path / "db").open_collection("c")
     assert len(reopened) == 59
@@ -279,7 +279,8 @@ def test_reopen_preserves_data(tmp_path, vectors):
 
 def test_reopen_preserves_config(tmp_path):
     db = Database(tmp_path / "db")
-    db.create_collection("c", dim=8, metric=Metric.L2, index=IndexKind.FLAT).close()
+    db.create_collection("c", dim=8, metric=Metric.L2, index=IndexKind.FLAT)
+    db.close()  # one open Database per directory: close before the reopen below
     cfg = Database(tmp_path / "db").open_collection("c").config
     assert cfg.metric is Metric.L2 and cfg.index is IndexKind.FLAT
 

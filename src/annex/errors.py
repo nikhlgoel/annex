@@ -47,6 +47,12 @@ class TransactionError(AnnexError):
     """Illegal transaction lifecycle operation (e.g. use after commit)."""
 
 
+class DatabaseLockedError(ConflictError):
+    """The database directory is already open: another process or another :class:`Database` object
+    holds its lock. Two objects on one directory would each keep their own state and write the same
+    files, so the second open is refused; it is not retried or broken."""
+
+
 class CorruptionError(AnnexError):
     """On-disk state failed an integrity check (CRC, magic, version)."""
 
