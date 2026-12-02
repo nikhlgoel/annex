@@ -589,16 +589,16 @@ def test_http_history_validation_and_immutable(tmp_path, clock):
         clock.now += 1000
         api.supersede("a", "b", vec(1), "two")
         api.supersede("b", "c", vec(1), "three")
-        r = c.get("/v1/collections/m/documents/b/history", headers=api.h())
+        r = c.get("/v1/collections/m/history/b", headers=api.h())
         assert r.status_code == 200
         chain = r.json()["history"]
         assert [x["id"] for x in chain] == ["a", "b", "c"]
         assert chain[0]["provenance"]["superseded_by"] == "b"
         assert chain[2]["provenance"]["supersedes"] == "b"
         # ids with a slash still work; a missing id is 404; another tenant's scope is 403
-        assert c.get("/v1/collections/m/documents/zz/history", headers=api.h()).status_code == 404
+        assert c.get("/v1/collections/m/history/zz", headers=api.h()).status_code == 404
         r = c.get(
-            "/v1/collections/m/documents/a/history",
+            "/v1/collections/m/history/a",
             params={"scope": "user:alice"},
             headers=api.h("bob"),
         )
@@ -700,3 +700,16 @@ def test_mcp_validation_history_and_refusals(tmp_path, clock):
     ro.read_only = True
     res = api.raw("memory_supersede", old_id="b", id="y", vector=fl(vec(1)))
     assert res["isError"] and res["structuredContent"]["error"] == "ReadOnly"
+
+
+def test_an_id_ending_in_history_is_still_a_document(tmp_path, clock):
+    """Ids may contain '/': the history route must not shadow an id such as 'notes/history'."""
+    api = HttpApi(tmp_path)
+    try:
+        api.write("notes/history", vec(1), "kept")
+        r = api.c.get("/v1/collections/m/documents/notes/history", headers=api.h())
+        assert r.status_code == 200 and r.json()["id"] == "notes/history", r.text
+        r = api.c.get("/v1/collections/m/history/notes/history", headers=api.h())
+        assert r.status_code == 200 and [h["id"] for h in r.json()["history"]] == ["notes/history"]
+    finally:
+        api.close()

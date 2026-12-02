@@ -422,7 +422,7 @@ def create_app(
         return UpsertResponse(upserted=count, seq=coll.current_seq)
 
     @app.get(
-        "/v1/collections/{name}/documents/{doc_id:path}/history",
+        "/v1/collections/{name}/history/{doc_id:path}",
         tags=["documents"],
         dependencies=auth,
     )
@@ -432,8 +432,8 @@ def create_app(
         scope: str | None = None,
         principal: Principal | None = Depends(require_auth),
     ) -> dict[str, Any]:
-        """The versions of a fact, oldest first (R23; authority mode only). Registered before the
-        plain document route, so an id that ends in ``/history`` cannot be fetched by GET."""
+        """The versions of a fact, oldest first (R23; authority mode only). A route of its own:
+        ids may contain '/', so a ``/history`` suffix on the document route would shadow ids."""
         if principal is None:
             raise HTTPException(status_code=400, detail="history needs a principals file")
         chain = scoped(name, principal).history(doc_id, scope=scope)
