@@ -165,15 +165,15 @@ pub fn canon_gather(
     check_keys(keys, row_count(data, dim))?;
     let row = |k: u32| &data[k as usize * dim..(k as usize + 1) * dim];
     let l2 = metric == Metric::L2;
-    let mut groups = keys.chunks_exact(LANES);
-    let mut slots = out.chunks_exact_mut(LANES);
-    for (ks, slot) in (&mut groups).zip(&mut slots) {
+    let (groups, key_rest) = keys.as_chunks::<LANES>();
+    let (slots, slot_rest) = out.as_chunks_mut::<LANES>();
+    for (ks, slot) in groups.iter().zip(slots.iter_mut()) {
         let sums = canon_lanes(std::array::from_fn(|i| row(ks[i])), query, l2);
         for (o, s) in slot.iter_mut().zip(sums) {
             *o = finish(s, metric);
         }
     }
-    for (&k, o) in groups.remainder().iter().zip(slots.into_remainder()) {
+    for (&k, o) in key_rest.iter().zip(slot_rest.iter_mut()) {
         *o = canon_distance(query, row(k), metric);
     }
     Ok(())
