@@ -60,6 +60,10 @@ do.
   measured, not assumed — see `docs/BENCHMARKS.md`.
 
 ### Fixed
+- A compaction could delete the live segment. Segment files were named with a millisecond timestamp
+  only; two compactions of the same segment count in one millisecond (possible on a fast machine)
+  wrote the file the first had listed and then freed it, leaving the manifest naming a missing file.
+  Names now carry a random suffix (T045).
 - `$regex`: `a{٣}` (a non-ASCII digit) was read as `a{3}` where `re` treats it as literal text;
   `a{²}` made the filter compiler raise `ValueError`, which the HTTP API returned as a 500 instead of
   a 400; invalid and duplicate group names were accepted. Counts are now ASCII-only and every
@@ -94,5 +98,5 @@ First working engine. Phases 0 through 5 of the
 - **Surfaces**: FastAPI HTTP API, Typer CLI, Dockerfile, benchmark harness
   reporting recall@k against exact ground truth with p50/p95/p99 latency.
 
-[Unreleased]: https://github.com/nikhlgoel/pythonPJ/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/nikhlgoel/pythonPJ/releases/tag/v0.1.0
+[Unreleased]: https://github.com/nikhlgoel/annex/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/nikhlgoel/annex/releases/tag/v0.1.0

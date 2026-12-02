@@ -3,9 +3,9 @@
 ## Getting a working checkout
 
 ```bash
-git clone https://github.com/nikhlgoel/pythonPJ && cd pythonPJ
+git clone https://github.com/nikhlgoel/annex && cd annex
 make install        # creates .venv, installs annex[all] in editable mode
-make test           # ~90 seconds
+make test           # about 1,370 tests, 3 to 5 minutes
 ```
 
 Rust is optional. To build the native kernel:
@@ -16,6 +16,21 @@ make kernel         # maturin build --release, installed into .venv
 make kernel-test    # cargo fmt --check, clippy -D warnings, cargo test
 python -c "from annex import kernel; print(kernel.info())"
 ```
+
+## Platform and toolchain notes
+
+- **Platforms.** Linux, macOS, WSL2. Native Windows is not supported: `fsync_dir` opens a directory,
+  which Windows refuses, and its lock releases about a millisecond after a holder dies.
+- **WSL2.** Work on WSL's own disk, not under `/mnt/c` or `/mnt/d`. On Ubuntu:
+  `sudo apt install python3-venv build-essential nodejs default-jre`.
+- **Python 3.14.** The suite passes, but PyO3 0.23 caps the native kernel at 3.13: build it with
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make kernel`, or use Python 3.12 or 3.13.
+- **pytest.** `-q` is already in `addopts`; a second `-q` hides the summary line.
+- **The book check** (`node scripts/check_book.js`) needs `npm install --no-save playwright` and
+  `node node_modules/playwright/cli.js install chromium`. It depends on fonts, so run it where the
+  web fonts load.
+- **Branches.** `main` is the default and holds product work; `workbench` holds run outputs and
+  scratch tools. Commit messages start with a task id from `docs/TASKS.md`.
 
 ## Repository map
 
@@ -30,7 +45,7 @@ src/annex/          the engine
   bench/            datasets and the recall/latency harness
   kernel.py         native/NumPy backend dispatcher
 kernel/             the Rust crate (optional extension module)
-tests/              226 tests, one file per layer
+tests/              about 1,370 tests, one or more files per layer
 docs/               architecture, algorithms, storage format, ADRs
 site/               the project website (no build step)
 benchmarks/         committed benchmark results the docs cite

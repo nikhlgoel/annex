@@ -48,8 +48,8 @@ Rules the owner set (all still in force):
 - Commit and push at every checkpoint where the tests pass. Uncommitted work was lost twice in the
   cloud session (container resets); a usage-limit cut also stopped workers mid-task.
 - The GitHub repository moved: `https://github.com/nikhlgoel/pythonPJ` redirects to
-  `https://github.com/nikhlgoel/annex`. Pushes through the old URL still work; switch the remote when
-  convenient: `git remote set-url origin https://github.com/nikhlgoel/annex.git`.
+  `https://github.com/nikhlgoel/annex`, and this checkout's remote already points at the new URL. The
+  default branch is `main` (it was a working branch with a generated name until 2026-12-02).
 
 ## 3. How the owner wants the work done
 

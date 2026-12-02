@@ -7,17 +7,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nikhlgoel/pythonPJ/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nikhlgoel/pythonPJ/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-249%20python%20%2B%2015%20rust-0a6a67">
-  <img alt="coverage" src="https://img.shields.io/badge/coverage-90%25-0a6a67">
-  <img alt="mypy" src="https://img.shields.io/badge/mypy-clean-0a6a67">
+  <a href="https://github.com/nikhlgoel/annex/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nikhlgoel/annex/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="tests" src="https://img.shields.io/badge/tests-1372%20python%20%2B%2021%20rust-0a6a67">
+  <img alt="coverage" src="https://img.shields.io/badge/coverage-93%25-0a6a67">
   <img alt="python" src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue">
-  <img alt="rust" src="https://img.shields.io/badge/rust-1.74%2B-b7410e">
+  <img alt="rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e">
   <a href="LICENSE"><img alt="licence" src="https://img.shields.io/badge/licence-Apache--2.0-lightgrey"></a>
 </p>
 
 <p align="center">
-  <a href="https://nikhlgoel.github.io/pythonPJ/"><b>Live demo &amp; site</b></a> ·
+  <a href="https://nikhlgoel.github.io/annex/"><b>Live demo &amp; site</b></a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/ALGORITHMS.md">Algorithms</a> ·
   <a href="docs/BENCHMARKS.md">Benchmarks</a> ·
@@ -71,9 +70,9 @@ Two things black boxes hide hardest are first-class API here:
 ## Install
 
 ```bash
-git clone https://github.com/nikhlgoel/pythonPJ && cd pythonPJ
+git clone https://github.com/nikhlgoel/annex && cd annex
 make install          # .venv + annex[all], editable
-make test             # 1,295 tests
+make test             # about 1,370 tests, 3 to 5 minutes
 make bench            # recall / latency, measured against exact ground truth
 make kernel           # optional: build the Rust extension, then re-run make bench
 ```
@@ -84,9 +83,20 @@ times slower than before round 14, and flat search about 1.8 times slower than
 with the kernel. `python -c "from annex import kernel; print(kernel.info())"`
 reports which backend is active.
 
+**Platforms.** Linux, macOS and WSL2. Native Windows is not supported (the storage layer fsyncs
+directories, which Windows refuses). On Ubuntu, `make install` needs
+`sudo apt install python3-venv build-essential`.
+
+**Python.** CI runs 3.10, 3.11 and 3.12; the full suite also passes on 3.14. The native kernel's
+PyO3 (0.23) supports Python up to 3.13, so on 3.14 build it with
+`PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make kernel`, or use a 3.12 or 3.13 virtual environment.
+
+**Branches.** `main` is the default branch; `workbench` holds run outputs, scratch tools and the
+pinned TLA+ tools jar for people continuing the research (see [`docs/HANDOVER.md`](docs/HANDOVER.md)).
+
 ## Try it without installing anything
 
-The [project site](https://nikhlgoel.github.io/pythonPJ/) runs a faithful
+The [project site](https://nikhlgoel.github.io/annex/) runs a faithful
 browser port of the retrieval path — HNSW, BM25, rank fusion and the planner —
 over a corpus of 40 real papers, entirely client-side. The plan panel updates
 live, and ticking *pad the corpus* pushes the planner across its threshold so

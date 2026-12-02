@@ -34,8 +34,8 @@ all = ["annex[server,cli,dev]"]
 annex = "annex.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/nikhlgoel/pythonpj"
-Documentation = "https://github.com/nikhlgoel/pythonpj/tree/main/docs"
+Homepage = "https://github.com/nikhlgoel/annex"
+Documentation = "https://github.com/nikhlgoel/annex/tree/main/docs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/annex"]

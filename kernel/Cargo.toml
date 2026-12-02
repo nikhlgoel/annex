@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.89"
 description = "SIMD-friendly distance and selection kernels for the Annex vector search engine"
 license = "Apache-2.0"
-repository = "https://github.com/nikhlgoel/pythonPJ"
+repository = "https://github.com/nikhlgoel/annex"
 readme = "README.md"
 
 [lib]

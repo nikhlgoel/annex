@@ -117,7 +117,7 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
             f'<div class="top">{MARK}<span class="kicker">Vector search, from first principles</span></div>'
             f'<div class="mid"><h1>{TITLE}</h1><hr><p class="tag">{SUBTITLE}: how it works, how it was built, '
             "what went wrong, and what it measured.</p></div>"
-            '<div class="meta"><span>nikhlgoel / pythonPJ</span><span>Python · Rust · static site</span></div>'
+            '<div class="meta"><span>nikhlgoel / annex</span><span>Python · Rust · static site</span></div>'
         )
     elif cls == "colophon":
         inner = (

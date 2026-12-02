@@ -41,7 +41,7 @@ button.reset{background:none;border:1px solid var(--rule);color:var(--muted);bor
 <body>
 <header><div class="wrap">
   <h1>ANNEX: Setup and study guide</h1>
-  <nav><a href="index.html">the book</a><a href="../index.html">project site</a><a href="https://github.com/nikhlgoel/pythonPJ">repository</a><button class="reset" id="reset">reset ticks</button></nav>
+  <nav><a href="index.html">the book</a><a href="../index.html">project site</a><a href="https://github.com/nikhlgoel/annex">repository</a><button class="reset" id="reset">reset ticks</button></nav>
   <div class="bar"><i id="fill"></i></div><span id="count"></span>
 </div></header>
 
@@ -50,7 +50,7 @@ button.reset{background:none;border:1px solid var(--rule);color:var(--muted);bor
 <section>
 <h2><span class="n">1</span>What you need</h2>
 <p>Check each before starting. Rust is optional; everything except the native kernel works without it.</p>
-<div class="step"><input type="checkbox" data-k="py"><div>Python 3.10 or newer<pre>python3 --version</pre></div></div>
+<div class="step"><input type="checkbox" data-k="py"><div>Python 3.10 or newer (3.12 is what CI mostly uses; 3.14 works, but see the kernel step)<pre>python3 --version</pre><p class="expect"><b>On Ubuntu</b> also: <code>sudo apt install python3-venv build-essential</code></p></div></div>
 <div class="step"><input type="checkbox" data-k="git"><div>Git<pre>git --version</pre></div></div>
 <div class="step"><input type="checkbox" data-k="make"><div>GNU Make (on Windows use WSL, or run the commands in the Makefile by hand)<pre>make --version</pre></div></div>
 <div class="step"><input type="checkbox" data-k="rust"><div>Optional: Rust toolchain, for the native kernel<pre>rustup toolchain install stable</pre></div></div>
@@ -58,14 +58,14 @@ button.reset{background:none;border:1px solid var(--rule);color:var(--muted);bor
 
 <section>
 <h2><span class="n">2</span>Get the code and install</h2>
-<div class="step"><input type="checkbox" data-k="clone"><div>Clone and enter the repo<pre>git clone https://github.com/nikhlgoel/pythonPJ
-cd pythonPJ</pre></div></div>
+<div class="step"><input type="checkbox" data-k="clone"><div>Clone and enter the repo<pre>git clone https://github.com/nikhlgoel/annex
+cd annex</pre></div></div>
 <div class="step"><input type="checkbox" data-k="install"><div>Create the virtual environment and install everything (editable)<pre>make install</pre><p class="expect"><b>Expect:</b> a <code>.venv/</code> folder and no red error text. Editable means code edits take effect immediately.</p></div></div>
 </section>
 
 <section>
 <h2><span class="n">3</span>Prove it works</h2>
-<div class="step"><input type="checkbox" data-k="test"><div>Run the full test suite<pre>make test</pre><p class="expect"><b>Expect:</b> every test passes; it takes about 90 seconds. If something fails, nothing later will make sense, so stop here.</p></div></div>
+<div class="step"><input type="checkbox" data-k="test"><div>Run the full test suite<pre>make test</pre><p class="expect"><b>Expect:</b> every test passes; it takes about 3 to 5 minutes. If something fails, nothing later will make sense, so stop here.</p></div></div>
 <div class="step"><input type="checkbox" data-k="check"><div>Run the same gate CI runs: lint, types, tests<pre>make check</pre></div></div>
 </section>
 

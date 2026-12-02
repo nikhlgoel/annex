@@ -120,10 +120,10 @@ def units(inst: dict[str, Any]) -> list[dict[str, Any]]:
     """One unit per turn: id ``<session id>_<turn index>`` (the benchmark's convention), the turn's
     text, its session and the session's date. ``evidence`` is the dataset's ``has_answer`` label."""
     out = []
-    for sid, date, session in zip(
+    for sid, raw_date, session in zip(
         inst["haystack_session_ids"], inst["haystack_dates"], inst["haystack_sessions"], strict=True
     ):
-        when = parse_date(date)
+        when = parse_date(raw_date)
         for t, turn in enumerate(session):
             out.append(
                 {
@@ -147,7 +147,9 @@ def _dcg(rels: Sequence[float], k: int) -> float:
     return rels[0] + sum(r / math.log2(i + 2) for i, r in enumerate(rels[1:], start=0))
 
 
-def score_ranking(ranked_ids: Sequence[str], correct: Sequence[str], universe: Sequence[str], k: int):
+def score_ranking(
+    ranked_ids: Sequence[str], correct: Sequence[str], universe: Sequence[str], k: int
+):
     """(recall_any, recall_all, ndcg) at k over ids, as the benchmark defines them: recall_any is 1
     if any correct id is in the top k, recall_all if all are, ndcg is binary-relevance NDCG against
     the ideal ordering of the whole universe. An empty ``correct`` gives recall_all 1.0 (as there)."""
@@ -167,8 +169,12 @@ def session_of(unit_id: str) -> str:
     return "_".join(unit_id.split("_")[:-1])
 
 
-def score_sessions(ranked_units: Sequence[str], correct_sessions: Sequence[str],
-                   universe_units: Sequence[str], k: int):
+def score_sessions(
+    ranked_units: Sequence[str],
+    correct_sessions: Sequence[str],
+    universe_units: Sequence[str],
+    k: int,
+):
     """Turn rankings scored at session level by the benchmark's rule: strip the turn index, and
     widen the cut-off from k units until the top covers k distinct sessions (or the ranking ends)."""
     sess = [session_of(u) for u in ranked_units]
@@ -232,11 +238,16 @@ class SentenceTransformerEmbedder:
     def embed(self, texts: Sequence[str], *, query: bool = False) -> np.ndarray:
         texts = [(self.query_prefix + t) if query else t for t in texts]
         keys = [hashlib.sha1(t.encode()).hexdigest() for t in texts]
-        todo = [(k, t) for k, t in dict(zip(keys, texts, strict=True)).items() if k not in self.cache]
+        todo = [
+            (k, t) for k, t in dict(zip(keys, texts, strict=True)).items() if k not in self.cache
+        ]
         if todo:
             vecs = self.model.encode(
-                [t for _, t in todo], batch_size=64, normalize_embeddings=True,
-                convert_to_numpy=True, show_progress_bar=False,
+                [t for _, t in todo],
+                batch_size=64,
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+                show_progress_bar=False,
             )
             for (k, _), v in zip(todo, vecs, strict=True):
                 self.cache[k] = v.astype(np.float32)
@@ -286,14 +297,21 @@ def rank_question(
         elif variant == "hybrid":
             res = w.search(q, text=inst["question"], **kw)
         else:  # hybrid+until-question-day: only memories dated no later than the question's day
-            res = w.search(q, text=inst["question"], time_to=end_of_day(inst["question_date"]), **kw)
+            res = w.search(
+                q, text=inst["question"], time_to=end_of_day(inst["question_date"]), **kw
+            )
         return [h.id for h in res.hits]
     finally:
         db.close()
 
 
-def evaluate(instances: list[dict[str, Any]], embedder, variants: Sequence[str] = VARIANTS,
-             depth: int | None = None, limit: int | None = None) -> dict[str, Any]:
+def evaluate(
+    instances: list[dict[str, Any]],
+    embedder,
+    variants: Sequence[str] = VARIANTS,
+    depth: int | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
     """Run every variant over the non-abstention questions; metrics by question type and overall,
     plus a digest of every ranking so a run can be compared bit for bit with another."""
     todo = [i for i in instances if not is_abstention(i)]
@@ -320,11 +338,19 @@ def evaluate(instances: list[dict[str, Any]], embedder, variants: Sequence[str] 
             for k in KS:
                 if gold_turns:  # turn level exists only where the dataset labels turns
                     a, r, n = score_ranking(ranked, gold_turns, universe, k)
-                    for key, v in (("turn_recall_any", a), ("turn_recall_all", r), ("turn_ndcg", n)):
+                    for key, v in (
+                        ("turn_recall_any", a),
+                        ("turn_recall_all", r),
+                        ("turn_ndcg", n),
+                    ):
                         acc[inst["question_type"]][f"{key}@{k}"].append(v)
                         acc["ALL"][f"{key}@{k}"].append(v)
                 a, r, n = score_sessions(ranked, inst["answer_session_ids"], universe, k)
-                for key, v in (("session_recall_any", a), ("session_recall_all", r), ("session_ndcg", n)):
+                for key, v in (
+                    ("session_recall_any", a),
+                    ("session_recall_all", r),
+                    ("session_ndcg", n),
+                ):
                     acc[inst["question_type"]][f"{key}@{k}"].append(v)
                     acc["ALL"][f"{key}@{k}"].append(v)
         if hasattr(embedder, "save"):
@@ -431,14 +457,23 @@ def evaluate_expansion(
         if key[0] == "type":
             _, qtype, f, b, n = key
             out["by_type_recall_all"].append(
-                {"type": qtype, "forward": f, "backward": b, "budget": n,
-                 "recall_all": round(float(np.mean(ms["recall_all"])), 4)}
+                {
+                    "type": qtype,
+                    "forward": f,
+                    "backward": b,
+                    "budget": n,
+                    "recall_all": round(float(np.mean(ms["recall_all"])), 4),
+                }
             )
         else:
             f, b, n = key
             out["results"].append(
-                {"forward": f, "backward": b, "budget": n,
-                 **{m: round(float(np.mean(v)), 4) for m, v in sorted(ms.items())}}
+                {
+                    "forward": f,
+                    "backward": b,
+                    "budget": n,
+                    **{m: round(float(np.mean(v)), 4) for m, v in sorted(ms.items())},
+                }
             )
     return out
 
@@ -448,12 +483,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--data", required=True)
     p.add_argument("--embedder", choices=sorted(EMBEDDERS), default="hash")
     p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=VARIANTS)
-    p.add_argument("--depth", type=int, default=None, help="ranked units per question (default: all)")
+    p.add_argument(
+        "--depth", type=int, default=None, help="ranked units per question (default: all)"
+    )
     p.add_argument("--limit", type=int)
     p.add_argument("--out")
     p.add_argument("--cache", help="file for the embedding cache (reused between runs)")
     p.add_argument(
-        "--expansion", action="store_true",
+        "--expansion",
+        action="store_true",
         help="R26: compare neighbour groups with flat top-N at equal returned turns",
     )
     a = p.parse_args(argv)
