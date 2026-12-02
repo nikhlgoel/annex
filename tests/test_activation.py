@@ -84,10 +84,17 @@ def test_base_level_matches_hand_computed_values():
     three = [now - 100 * SEC, now - 400 * SEC, now - 10_000 * SEC]
     assert act.base_level(three, now) == pytest.approx(math.log(0.1 + 0.05 + 0.01))
     assert act.base_level([], now) is None
-    assert act.prior_of(None) is None
-    assert act.prior_of(0.0) == 0.5
-    assert act.prior_of(math.log(0.15)) == pytest.approx(0.15 / 1.15)
-    assert 0.0 < act.prior_of(-700.0) < 1e-300 or act.prior_of(-700.0) == 0.0
+    # shares of need over a pool: exp(B) normalised over the records that have uses
+    shares = act.pool_shares(
+        {"a": math.log(0.1), "b": math.log(0.06), "c": None, "d": math.log(0.02)}
+    )
+    assert shares["c"] is None
+    assert shares["a"] == pytest.approx(0.1 / 0.18) and shares["b"] == pytest.approx(0.06 / 0.18)
+    assert shares["d"] == pytest.approx(0.02 / 0.18)
+    assert act.pool_shares({"a": -900.0, "b": -901.0})["a"] == pytest.approx(1 / (1 + math.exp(-1)))
+    assert act.pool_shares({"a": 5.0}) == {"a": 1.0}
+    assert act.pool_shares({"a": None, "b": None}) == {"a": None, "b": None}
+    assert act.pool_shares({}) == {}
 
 
 def test_ages_under_a_second_are_floored_to_one_second():
@@ -98,19 +105,77 @@ def test_ages_under_a_second_are_floored_to_one_second():
     assert act.base_level([now - 4 * SEC], now) == pytest.approx(math.log(0.5))
 
 
+def mark_at(clock, v, rid, age_s, session):
+    clock.now = T0 - int(age_s * SEC)
+    assert v.mark_used([rid], session=session, scope="shared") == 1
+
+
 def test_the_library_applies_the_formula_to_recorded_uses(db, clock):
+    """Three pool records with uses of known ages: the priors are the hand-computed shares."""
     v = view(db)
-    fill(v, 3)
-    for session, at in (("s1", T0), ("s2", T0 + 300 * SEC), ("s3", T0 + 900 * SEC)):
-        clock.now = at
-        assert v.mark_used(["r0"], session=session, scope="shared") == 1
-    clock.now = T0 + 1000 * SEC  # ages 1000, 700, 100 s
-    res = v.search(vec(0), k=3, scopes=["shared"], prior_weight=0.5)
-    hit = next(h for h in res.hits if h.id == "r0")
-    b = math.log(1000**-0.5 + 700**-0.5 + 100**-0.5)
-    assert hit.prior == pytest.approx(1 / (1 + math.exp(-b)))
-    assert hit.score == pytest.approx(hit.similarity + 0.5 * hit.prior)
-    assert all(h.prior is None for h in res.hits if h.id != "r0")
+    fill(v, 4)  # r3 is never used
+    mark_at(clock, v, "r0", 100, "s1")  # sum 100**-0.5 = 0.1
+    mark_at(clock, v, "r1", 400, "s2")
+    mark_at(clock, v, "r1", 10_000, "s3")  # 0.05 + 0.01
+    mark_at(clock, v, "r2", 2500, "s4")  # 0.02
+    clock.now = T0
+    res = v.search(vec(0), k=4, scopes=["shared"], prior_weight=0.5)
+    by_id = {h.id: h for h in res.hits}
+    assert by_id["r0"].prior == pytest.approx(0.1 / 0.18, abs=1e-12)
+    assert by_id["r1"].prior == pytest.approx(0.06 / 0.18, abs=1e-12)
+    assert by_id["r2"].prior == pytest.approx(0.02 / 0.18, abs=1e-12)
+    assert by_id["r3"].prior is None
+    assert sum(h.prior for h in res.hits if h.prior is not None) == pytest.approx(1.0, abs=1e-12)
+    for h in res.hits:
+        assert h.score == pytest.approx(h.similarity + 0.5 * (h.prior or 0.0))
+
+
+def test_a_lone_used_record_has_prior_one_and_none_used_ranks_as_plain_search(db, clock):
+    v = view(db)
+    fill(v, 20)
+    plain = v.search(vec(0), k=5, scopes=["shared"])
+    none_used = v.search(vec(0), k=5, scopes=["shared"], prior_weight=1.0)
+    assert [h.id for h in none_used.hits] == [h.id for h in plain.hits]
+    assert all(h.prior is None for h in none_used.hits)
+    mark_at(clock, v, "r7", 3600, "s1")
+    clock.now = T0
+    res = v.search(vec(0), k=5, scopes=["shared"], prior_weight=1.0)
+    assert [h.prior for h in res.hits if h.id == "r7"] == [1.0]
+
+
+def test_the_prior_is_scale_free_in_time(tmp_path, clock):
+    """Multiplying every use age by c changes no prior and no ranking."""
+    ages = {"r0": [90, 400], "r1": [200], "r2": [1500, 9000, 30_000], "r5": [60], "r8": [7200]}
+
+    def run(c):
+        d = Database(tmp_path / f"db{c}")
+        d.create_collection("m", dim=DIM, index="flat", metric="cosine", scoped=True)
+        v = view(d)
+        fill(v, 12)
+        n = 0
+        for rid, rid_ages in ages.items():
+            for a in rid_ages:
+                n += 1
+                mark_at(clock, v, rid, a * c, f"s{n}")
+        clock.now = T0
+        out = []
+        for q in range(5):
+            res = v.search(vec(0, 0.2 + 0.1 * q), k=8, scopes=["shared"], prior_weight=1.0)
+            out.append([(h.id, h.prior, h.score) for h in res.hits])
+        d.close()
+        return out
+
+    base = run(1)
+    assert any(p is not None for hits in base for _, p, _ in hits)
+    for c in (60, 3600, 86400):
+        other = run(c)
+        for hits_a, hits_b in zip(base, other, strict=True):
+            assert [i for i, _, _ in hits_a] == [i for i, _, _ in hits_b]  # same ranking
+            for (_, pa, sa), (_, pb, sb) in zip(hits_a, hits_b, strict=True):
+                assert (pa is None) == (pb is None)
+                if pa is not None:
+                    assert pb == pytest.approx(pa, abs=1e-12)
+                    assert sb == pytest.approx(sa, abs=1e-12)
 
 
 def test_only_the_64_most_recent_uses_are_kept(db, clock):
@@ -169,11 +234,12 @@ def test_a_positive_weight_reports_both_scores_and_never_hides_a_record(db, cloc
     clock.now = T0
     far = v.search(vec(0), k=40, scopes=["shared"]).hits[10].id  # well outside the top 5
     v.mark_used([far], session="s1", scope="shared")
-    clock.now = T0 + SEC  # age 1 s: B = 0, prior 0.5
+    clock.now = T0 + SEC  # age 1 s; the only used record in the pool: share 1
     plain = v.search(vec(0), k=5, scopes=["shared"])
     res = v.search(vec(0), k=5, scopes=["shared"], prior_weight=1.0)
     assert res.plan["prior_weight"] == 1.0 and res.plan["pool"] == 50
     assert far in [h.id for h in res.hits] and far not in [h.id for h in plain.hits]
+    assert [h.prior for h in res.hits if h.id == far] == [1.0]
     for h in res.hits:
         assert h.score == pytest.approx(h.similarity + (h.prior or 0.0))
     assert res.hits[0].id == far
@@ -679,3 +745,6 @@ def test_activation_improves_held_out_ranking_on_the_synthetic_workload():
     base = single["w=0.0"]["mrr@10"]
     for w in ("w=0.25", "w=0.5", "w=1.0"):
         assert single[w]["mrr@10"] > base, (w, single)
+    # the baselines are reported for the same weights, and w = 0 is the search for every kind
+    for name in ("popularity-normalised", "popularity-unnormalised", "activation-logistic (old)"):
+        assert single[f"{name} w=0.0"]["mrr@10"] == base

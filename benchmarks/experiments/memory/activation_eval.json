@@ -6,7 +6,7 @@
       "per_topic": 10,
       "sessions": 300,
       "queries_per_session": 5,
-      "change_probability": 0.1,
+      "change": "p=0.1 per topic per session",
       "spacing_seconds": 3600,
       "topic_skew": null,
       "seed": 0,
@@ -21,66 +21,111 @@
         "queries": 1495
       },
       "w=0.25": {
-        "mrr@10": 0.3079,
-        "recall@1": 0.113,
+        "mrr@10": 0.3964,
+        "recall@1": 0.2241,
         "queries": 1495
       },
       "w=0.5": {
-        "mrr@10": 0.3169,
-        "recall@1": 0.1204,
+        "mrr@10": 0.4025,
+        "recall@1": 0.2375,
         "queries": 1495
       },
       "w=1.0": {
-        "mrr@10": 0.3451,
-        "recall@1": 0.1532,
+        "mrr@10": 0.4016,
+        "recall@1": 0.2401,
         "queries": 1495
       },
-      "popularity w=0.25": {
+      "popularity-normalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.25": {
+        "mrr@10": 0.3509,
+        "recall@1": 0.1565,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.5": {
+        "mrr@10": 0.354,
+        "recall@1": 0.1605,
+        "queries": 1495
+      },
+      "popularity-normalised w=1.0": {
+        "mrr@10": 0.356,
+        "recall@1": 0.1659,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.25": {
         "mrr@10": 0.3591,
         "recall@1": 0.1686,
         "queries": 1495
       },
-      "popularity w=0.5": {
+      "popularity-unnormalised w=0.5": {
         "mrr@10": 0.3581,
         "recall@1": 0.1672,
         "queries": 1495
       },
-      "popularity w=1.0": {
+      "popularity-unnormalised w=1.0": {
         "mrr@10": 0.2905,
         "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.25": {
+        "mrr@10": 0.3079,
+        "recall@1": 0.113,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.5": {
+        "mrr@10": 0.3169,
+        "recall@1": 0.1204,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=1.0": {
+        "mrr@10": 0.3451,
+        "recall@1": 0.1532,
         "queries": 1495
       },
       "_w0_equals_plain_search": true
     },
     "two_agents": {
       "per-principal w=0.25": {
-        "mrr@10": 0.299,
-        "recall@1": 0.103,
+        "mrr@10": 0.3947,
+        "recall@1": 0.2237,
         "queries": 2990
       },
       "shared w=0.25": {
-        "mrr@10": 0.2977,
-        "recall@1": 0.102,
+        "mrr@10": 0.3512,
+        "recall@1": 0.1548,
         "queries": 2990
       },
       "per-principal w=0.5": {
-        "mrr@10": 0.3138,
-        "recall@1": 0.1204,
+        "mrr@10": 0.4001,
+        "recall@1": 0.2324,
         "queries": 2990
       },
       "shared w=0.5": {
-        "mrr@10": 0.3094,
-        "recall@1": 0.1124,
+        "mrr@10": 0.3595,
+        "recall@1": 0.1639,
         "queries": 2990
       },
       "per-principal w=1.0": {
-        "mrr@10": 0.3386,
-        "recall@1": 0.1478,
+        "mrr@10": 0.3963,
+        "recall@1": 0.2294,
         "queries": 2990
       },
       "shared w=1.0": {
-        "mrr@10": 0.3303,
-        "recall@1": 0.1375,
+        "mrr@10": 0.358,
+        "recall@1": 0.1605,
         "queries": 2990
       },
       "similarity only": {
@@ -89,7 +134,63 @@
         "queries": 2990
       }
     },
-    "seconds": 29.4
+    "seconds": 31.4,
+    "previous_activation": {
+      "single_agent": {
+        "w=0.0": {
+          "mrr@10": 0.2968,
+          "recall@1": 0.1023,
+          "queries": 1495
+        },
+        "w=0.25": {
+          "mrr@10": 0.3079,
+          "recall@1": 0.113,
+          "queries": 1495
+        },
+        "w=0.5": {
+          "mrr@10": 0.3169,
+          "recall@1": 0.1204,
+          "queries": 1495
+        },
+        "w=1.0": {
+          "mrr@10": 0.3451,
+          "recall@1": 0.1532,
+          "queries": 1495
+        }
+      },
+      "two_agents": {
+        "per-principal w=0.25": {
+          "mrr@10": 0.299,
+          "recall@1": 0.103,
+          "queries": 2990
+        },
+        "shared w=0.25": {
+          "mrr@10": 0.2977,
+          "recall@1": 0.102,
+          "queries": 2990
+        },
+        "per-principal w=0.5": {
+          "mrr@10": 0.3138,
+          "recall@1": 0.1204,
+          "queries": 2990
+        },
+        "shared w=0.5": {
+          "mrr@10": 0.3094,
+          "recall@1": 0.1124,
+          "queries": 2990
+        },
+        "per-principal w=1.0": {
+          "mrr@10": 0.3386,
+          "recall@1": 0.1478,
+          "queries": 2990
+        },
+        "shared w=1.0": {
+          "mrr@10": 0.3303,
+          "recall@1": 0.1375,
+          "queries": 2990
+        }
+      }
+    }
   },
   "zipf_topics_1h": {
     "config": {
@@ -98,7 +199,7 @@
       "per_topic": 10,
       "sessions": 300,
       "queries_per_session": 5,
-      "change_probability": 0.1,
+      "change": "p=0.1 per topic per session",
       "spacing_seconds": 3600,
       "topic_skew": 1.0,
       "seed": 0,
@@ -113,66 +214,111 @@
         "queries": 1495
       },
       "w=0.25": {
-        "mrr@10": 0.365,
-        "recall@1": 0.1799,
+        "mrr@10": 0.4864,
+        "recall@1": 0.3224,
         "queries": 1495
       },
       "w=0.5": {
-        "mrr@10": 0.4098,
-        "recall@1": 0.2308,
+        "mrr@10": 0.4882,
+        "recall@1": 0.3224,
         "queries": 1495
       },
       "w=1.0": {
-        "mrr@10": 0.4437,
-        "recall@1": 0.2676,
+        "mrr@10": 0.483,
+        "recall@1": 0.3171,
         "queries": 1495
       },
-      "popularity w=0.25": {
+      "popularity-normalised w=0.0": {
+        "mrr@10": 0.298,
+        "recall@1": 0.1077,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.25": {
+        "mrr@10": 0.3918,
+        "recall@1": 0.2007,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.5": {
+        "mrr@10": 0.3975,
+        "recall@1": 0.2074,
+        "queries": 1495
+      },
+      "popularity-normalised w=1.0": {
+        "mrr@10": 0.3941,
+        "recall@1": 0.204,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.0": {
+        "mrr@10": 0.298,
+        "recall@1": 0.1077,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.25": {
         "mrr@10": 0.402,
         "recall@1": 0.212,
         "queries": 1495
       },
-      "popularity w=0.5": {
+      "popularity-unnormalised w=0.5": {
         "mrr@10": 0.3986,
         "recall@1": 0.2074,
         "queries": 1495
       },
-      "popularity w=1.0": {
+      "popularity-unnormalised w=1.0": {
         "mrr@10": 0.3604,
         "recall@1": 0.1973,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.0": {
+        "mrr@10": 0.298,
+        "recall@1": 0.1077,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.25": {
+        "mrr@10": 0.365,
+        "recall@1": 0.1799,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.5": {
+        "mrr@10": 0.4098,
+        "recall@1": 0.2308,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=1.0": {
+        "mrr@10": 0.4437,
+        "recall@1": 0.2676,
         "queries": 1495
       },
       "_w0_equals_plain_search": true
     },
     "two_agents": {
       "per-principal w=0.25": {
-        "mrr@10": 0.3681,
-        "recall@1": 0.1759,
+        "mrr@10": 0.4878,
+        "recall@1": 0.3151,
         "queries": 2990
       },
       "shared w=0.25": {
-        "mrr@10": 0.3498,
-        "recall@1": 0.1482,
+        "mrr@10": 0.4161,
+        "recall@1": 0.2127,
         "queries": 2990
       },
       "per-principal w=0.5": {
-        "mrr@10": 0.4072,
-        "recall@1": 0.2194,
+        "mrr@10": 0.4932,
+        "recall@1": 0.3211,
         "queries": 2990
       },
       "shared w=0.5": {
-        "mrr@10": 0.3776,
-        "recall@1": 0.1766,
+        "mrr@10": 0.4212,
+        "recall@1": 0.2134,
         "queries": 2990
       },
       "per-principal w=1.0": {
-        "mrr@10": 0.449,
-        "recall@1": 0.2676,
+        "mrr@10": 0.4886,
+        "recall@1": 0.3181,
         "queries": 2990
       },
       "shared w=1.0": {
-        "mrr@10": 0.4051,
-        "recall@1": 0.2054,
+        "mrr@10": 0.4214,
+        "recall@1": 0.2151,
         "queries": 2990
       },
       "similarity only": {
@@ -181,7 +327,63 @@
         "queries": 2990
       }
     },
-    "seconds": 30.9
+    "seconds": 31.6,
+    "previous_activation": {
+      "single_agent": {
+        "w=0.0": {
+          "mrr@10": 0.298,
+          "recall@1": 0.1077,
+          "queries": 1495
+        },
+        "w=0.25": {
+          "mrr@10": 0.365,
+          "recall@1": 0.1799,
+          "queries": 1495
+        },
+        "w=0.5": {
+          "mrr@10": 0.4098,
+          "recall@1": 0.2308,
+          "queries": 1495
+        },
+        "w=1.0": {
+          "mrr@10": 0.4437,
+          "recall@1": 0.2676,
+          "queries": 1495
+        }
+      },
+      "two_agents": {
+        "per-principal w=0.25": {
+          "mrr@10": 0.3681,
+          "recall@1": 0.1759,
+          "queries": 2990
+        },
+        "shared w=0.25": {
+          "mrr@10": 0.3498,
+          "recall@1": 0.1482,
+          "queries": 2990
+        },
+        "per-principal w=0.5": {
+          "mrr@10": 0.4072,
+          "recall@1": 0.2194,
+          "queries": 2990
+        },
+        "shared w=0.5": {
+          "mrr@10": 0.3776,
+          "recall@1": 0.1766,
+          "queries": 2990
+        },
+        "per-principal w=1.0": {
+          "mrr@10": 0.449,
+          "recall@1": 0.2676,
+          "queries": 2990
+        },
+        "shared w=1.0": {
+          "mrr@10": 0.4051,
+          "recall@1": 0.2054,
+          "queries": 2990
+        }
+      }
+    }
   },
   "uniform_topics_1min": {
     "config": {
@@ -190,7 +392,7 @@
       "per_topic": 10,
       "sessions": 300,
       "queries_per_session": 5,
-      "change_probability": 0.1,
+      "change": "p=0.1 per topic per session",
       "spacing_seconds": 60,
       "topic_skew": null,
       "seed": 0,
@@ -205,66 +407,111 @@
         "queries": 1495
       },
       "w=0.25": {
-        "mrr@10": 0.3774,
-        "recall@1": 0.1987,
+        "mrr@10": 0.3965,
+        "recall@1": 0.2247,
         "queries": 1495
       },
       "w=0.5": {
-        "mrr@10": 0.3967,
-        "recall@1": 0.2261,
+        "mrr@10": 0.4042,
+        "recall@1": 0.2401,
         "queries": 1495
       },
       "w=1.0": {
-        "mrr@10": 0.4029,
-        "recall@1": 0.2368,
+        "mrr@10": 0.3982,
+        "recall@1": 0.2355,
         "queries": 1495
       },
-      "popularity w=0.25": {
+      "popularity-normalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.25": {
+        "mrr@10": 0.3509,
+        "recall@1": 0.1565,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.5": {
+        "mrr@10": 0.354,
+        "recall@1": 0.1605,
+        "queries": 1495
+      },
+      "popularity-normalised w=1.0": {
+        "mrr@10": 0.356,
+        "recall@1": 0.1659,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.25": {
         "mrr@10": 0.3591,
         "recall@1": 0.1686,
         "queries": 1495
       },
-      "popularity w=0.5": {
+      "popularity-unnormalised w=0.5": {
         "mrr@10": 0.3581,
         "recall@1": 0.1672,
         "queries": 1495
       },
-      "popularity w=1.0": {
+      "popularity-unnormalised w=1.0": {
         "mrr@10": 0.2905,
         "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.25": {
+        "mrr@10": 0.3774,
+        "recall@1": 0.1987,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.5": {
+        "mrr@10": 0.3967,
+        "recall@1": 0.2261,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=1.0": {
+        "mrr@10": 0.4029,
+        "recall@1": 0.2368,
         "queries": 1495
       },
       "_w0_equals_plain_search": true
     },
     "two_agents": {
       "per-principal w=0.25": {
-        "mrr@10": 0.3695,
-        "recall@1": 0.1873,
+        "mrr@10": 0.3953,
+        "recall@1": 0.2247,
         "queries": 2990
       },
       "shared w=0.25": {
-        "mrr@10": 0.3487,
-        "recall@1": 0.1542,
+        "mrr@10": 0.352,
+        "recall@1": 0.1555,
         "queries": 2990
       },
       "per-principal w=0.5": {
-        "mrr@10": 0.3941,
-        "recall@1": 0.2231,
+        "mrr@10": 0.3999,
+        "recall@1": 0.2321,
         "queries": 2990
       },
       "shared w=0.5": {
-        "mrr@10": 0.357,
-        "recall@1": 0.1595,
+        "mrr@10": 0.3602,
+        "recall@1": 0.1649,
         "queries": 2990
       },
       "per-principal w=1.0": {
-        "mrr@10": 0.3986,
-        "recall@1": 0.2301,
+        "mrr@10": 0.3941,
+        "recall@1": 0.2274,
         "queries": 2990
       },
       "shared w=1.0": {
-        "mrr@10": 0.3595,
-        "recall@1": 0.1632,
+        "mrr@10": 0.3561,
+        "recall@1": 0.1579,
         "queries": 2990
       },
       "similarity only": {
@@ -273,7 +520,63 @@
         "queries": 2990
       }
     },
-    "seconds": 29.4
+    "seconds": 29.9,
+    "previous_activation": {
+      "single_agent": {
+        "w=0.0": {
+          "mrr@10": 0.2968,
+          "recall@1": 0.1023,
+          "queries": 1495
+        },
+        "w=0.25": {
+          "mrr@10": 0.3774,
+          "recall@1": 0.1987,
+          "queries": 1495
+        },
+        "w=0.5": {
+          "mrr@10": 0.3967,
+          "recall@1": 0.2261,
+          "queries": 1495
+        },
+        "w=1.0": {
+          "mrr@10": 0.4029,
+          "recall@1": 0.2368,
+          "queries": 1495
+        }
+      },
+      "two_agents": {
+        "per-principal w=0.25": {
+          "mrr@10": 0.3695,
+          "recall@1": 0.1873,
+          "queries": 2990
+        },
+        "shared w=0.25": {
+          "mrr@10": 0.3487,
+          "recall@1": 0.1542,
+          "queries": 2990
+        },
+        "per-principal w=0.5": {
+          "mrr@10": 0.3941,
+          "recall@1": 0.2231,
+          "queries": 2990
+        },
+        "shared w=0.5": {
+          "mrr@10": 0.357,
+          "recall@1": 0.1595,
+          "queries": 2990
+        },
+        "per-principal w=1.0": {
+          "mrr@10": 0.3986,
+          "recall@1": 0.2301,
+          "queries": 2990
+        },
+        "shared w=1.0": {
+          "mrr@10": 0.3595,
+          "recall@1": 0.1632,
+          "queries": 2990
+        }
+      }
+    }
   },
   "uniform_topics_1day": {
     "config": {
@@ -282,7 +585,7 @@
       "per_topic": 10,
       "sessions": 300,
       "queries_per_session": 5,
-      "change_probability": 0.1,
+      "change": "p=0.1 per topic per session",
       "spacing_seconds": 86400,
       "topic_skew": null,
       "seed": 0,
@@ -297,66 +600,111 @@
         "queries": 1495
       },
       "w=0.25": {
-        "mrr@10": 0.2994,
-        "recall@1": 0.105,
+        "mrr@10": 0.3964,
+        "recall@1": 0.2241,
         "queries": 1495
       },
       "w=0.5": {
-        "mrr@10": 0.3011,
-        "recall@1": 0.1057,
+        "mrr@10": 0.4025,
+        "recall@1": 0.2375,
         "queries": 1495
       },
       "w=1.0": {
-        "mrr@10": 0.3059,
-        "recall@1": 0.1117,
+        "mrr@10": 0.4016,
+        "recall@1": 0.2401,
         "queries": 1495
       },
-      "popularity w=0.25": {
+      "popularity-normalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.25": {
+        "mrr@10": 0.3509,
+        "recall@1": 0.1565,
+        "queries": 1495
+      },
+      "popularity-normalised w=0.5": {
+        "mrr@10": 0.354,
+        "recall@1": 0.1605,
+        "queries": 1495
+      },
+      "popularity-normalised w=1.0": {
+        "mrr@10": 0.356,
+        "recall@1": 0.1659,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "popularity-unnormalised w=0.25": {
         "mrr@10": 0.3591,
         "recall@1": 0.1686,
         "queries": 1495
       },
-      "popularity w=0.5": {
+      "popularity-unnormalised w=0.5": {
         "mrr@10": 0.3581,
         "recall@1": 0.1672,
         "queries": 1495
       },
-      "popularity w=1.0": {
+      "popularity-unnormalised w=1.0": {
         "mrr@10": 0.2905,
         "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.25": {
+        "mrr@10": 0.2994,
+        "recall@1": 0.105,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=0.5": {
+        "mrr@10": 0.3011,
+        "recall@1": 0.1057,
+        "queries": 1495
+      },
+      "activation-logistic (old) w=1.0": {
+        "mrr@10": 0.3059,
+        "recall@1": 0.1117,
         "queries": 1495
       },
       "_w0_equals_plain_search": true
     },
     "two_agents": {
       "per-principal w=0.25": {
-        "mrr@10": 0.2894,
-        "recall@1": 0.0943,
+        "mrr@10": 0.3948,
+        "recall@1": 0.2241,
         "queries": 2990
       },
       "shared w=0.25": {
-        "mrr@10": 0.2893,
-        "recall@1": 0.094,
+        "mrr@10": 0.3512,
+        "recall@1": 0.1548,
         "queries": 2990
       },
       "per-principal w=0.5": {
-        "mrr@10": 0.2925,
-        "recall@1": 0.098,
+        "mrr@10": 0.4001,
+        "recall@1": 0.2324,
         "queries": 2990
       },
       "shared w=0.5": {
-        "mrr@10": 0.2921,
-        "recall@1": 0.0973,
+        "mrr@10": 0.3595,
+        "recall@1": 0.1639,
         "queries": 2990
       },
       "per-principal w=1.0": {
-        "mrr@10": 0.2968,
-        "recall@1": 0.1013,
+        "mrr@10": 0.3963,
+        "recall@1": 0.2294,
         "queries": 2990
       },
       "shared w=1.0": {
-        "mrr@10": 0.2966,
-        "recall@1": 0.1007,
+        "mrr@10": 0.358,
+        "recall@1": 0.1605,
         "queries": 2990
       },
       "similarity only": {
@@ -365,6 +713,199 @@
         "queries": 2990
       }
     },
-    "seconds": 30.2
+    "seconds": 29.2,
+    "previous_activation": {
+      "single_agent": {
+        "w=0.0": {
+          "mrr@10": 0.2968,
+          "recall@1": 0.1023,
+          "queries": 1495
+        },
+        "w=0.25": {
+          "mrr@10": 0.2994,
+          "recall@1": 0.105,
+          "queries": 1495
+        },
+        "w=0.5": {
+          "mrr@10": 0.3011,
+          "recall@1": 0.1057,
+          "queries": 1495
+        },
+        "w=1.0": {
+          "mrr@10": 0.3059,
+          "recall@1": 0.1117,
+          "queries": 1495
+        }
+      },
+      "two_agents": {
+        "per-principal w=0.25": {
+          "mrr@10": 0.2894,
+          "recall@1": 0.0943,
+          "queries": 2990
+        },
+        "shared w=0.25": {
+          "mrr@10": 0.2893,
+          "recall@1": 0.094,
+          "queries": 2990
+        },
+        "per-principal w=0.5": {
+          "mrr@10": 0.2925,
+          "recall@1": 0.098,
+          "queries": 2990
+        },
+        "shared w=0.5": {
+          "mrr@10": 0.2921,
+          "recall@1": 0.0973,
+          "queries": 2990
+        },
+        "per-principal w=1.0": {
+          "mrr@10": 0.2968,
+          "recall@1": 0.1013,
+          "queries": 2990
+        },
+        "shared w=1.0": {
+          "mrr@10": 0.2966,
+          "recall@1": 0.1007,
+          "queries": 2990
+        }
+      }
+    }
+  },
+  "recency_topics_1h": {
+    "config": {
+      "records": 120,
+      "topics": 12,
+      "per_topic": 10,
+      "sessions": 300,
+      "queries_per_session": "2-3 topics every 2-3 sessions",
+      "change": "every 5 sessions",
+      "spacing_seconds": 3600,
+      "topic_skew": null,
+      "seed": 0,
+      "dim": 32,
+      "k": 10,
+      "pool": 50
+    },
+    "single_agent": {
+      "w=0.0": {
+        "mrr@10": 0.2985,
+        "recall@1": 0.1019,
+        "queries": 1492
+      },
+      "w=0.25": {
+        "mrr@10": 0.3511,
+        "recall@1": 0.1461,
+        "queries": 1492
+      },
+      "w=0.5": {
+        "mrr@10": 0.3799,
+        "recall@1": 0.1756,
+        "queries": 1492
+      },
+      "w=1.0": {
+        "mrr@10": 0.4038,
+        "recall@1": 0.1971,
+        "queries": 1492
+      },
+      "popularity-normalised w=0.0": {
+        "mrr@10": 0.2985,
+        "recall@1": 0.1019,
+        "queries": 1492
+      },
+      "popularity-normalised w=0.25": {
+        "mrr@10": 0.318,
+        "recall@1": 0.116,
+        "queries": 1492
+      },
+      "popularity-normalised w=0.5": {
+        "mrr@10": 0.3271,
+        "recall@1": 0.128,
+        "queries": 1492
+      },
+      "popularity-normalised w=1.0": {
+        "mrr@10": 0.3344,
+        "recall@1": 0.1354,
+        "queries": 1492
+      },
+      "popularity-unnormalised w=0.0": {
+        "mrr@10": 0.2985,
+        "recall@1": 0.1019,
+        "queries": 1492
+      },
+      "popularity-unnormalised w=0.25": {
+        "mrr@10": 0.3311,
+        "recall@1": 0.1347,
+        "queries": 1492
+      },
+      "popularity-unnormalised w=0.5": {
+        "mrr@10": 0.3376,
+        "recall@1": 0.1401,
+        "queries": 1492
+      },
+      "popularity-unnormalised w=1.0": {
+        "mrr@10": 0.3312,
+        "recall@1": 0.1387,
+        "queries": 1492
+      },
+      "activation-logistic (old) w=0.0": {
+        "mrr@10": 0.2985,
+        "recall@1": 0.1019,
+        "queries": 1492
+      },
+      "activation-logistic (old) w=0.25": {
+        "mrr@10": 0.3276,
+        "recall@1": 0.124,
+        "queries": 1492
+      },
+      "activation-logistic (old) w=0.5": {
+        "mrr@10": 0.3576,
+        "recall@1": 0.1568,
+        "queries": 1492
+      },
+      "activation-logistic (old) w=1.0": {
+        "mrr@10": 0.3879,
+        "recall@1": 0.1803,
+        "queries": 1492
+      },
+      "_w0_equals_plain_search": true
+    },
+    "two_agents": {
+      "per-principal w=0.25": {
+        "mrr@10": 0.3541,
+        "recall@1": 0.1542,
+        "queries": 2984
+      },
+      "shared w=0.25": {
+        "mrr@10": 0.3271,
+        "recall@1": 0.133,
+        "queries": 2984
+      },
+      "per-principal w=0.5": {
+        "mrr@10": 0.3832,
+        "recall@1": 0.1766,
+        "queries": 2984
+      },
+      "shared w=0.5": {
+        "mrr@10": 0.3449,
+        "recall@1": 0.1431,
+        "queries": 2984
+      },
+      "per-principal w=1.0": {
+        "mrr@10": 0.4076,
+        "recall@1": 0.2007,
+        "queries": 2984
+      },
+      "shared w=1.0": {
+        "mrr@10": 0.3611,
+        "recall@1": 0.1562,
+        "queries": 2984
+      },
+      "similarity only": {
+        "mrr@10": 0.2966,
+        "recall@1": 0.1046,
+        "queries": 2984
+      }
+    },
+    "seconds": 27.2
   }
 }

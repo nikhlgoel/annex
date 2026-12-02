@@ -6,8 +6,14 @@ record a base-level activation for the principal that used it, in the form of An
 
     B = ln( sum over the pair's uses of  max(age_seconds, 1) ** -d ),   d = 0.5
 
-and ``B`` enters a ranking only as a bounded, explicit prior (``prior = 1 / (1 + exp(-B))``).
-Nothing here removes or hides a record: no use means no prior, which ranks exactly as before.
+and ``B`` enters a ranking only as a bounded, explicit prior, the record's **share of need among
+the candidates being reranked**: the ACT-R need odds are proportional to ``exp(B)``, so over the
+pool's records that have uses ``prior_i = exp(B_i - Bmax) / sum_j exp(B_j - Bmax)`` (records without
+uses get 0; when no candidate has uses every prior is 0 and the ranking is the plain search's).
+Multiplying every age by a constant ``c`` shifts every ``B`` by the same ``-d ln c``, so the shares
+do not depend on the time unit. The share does depend on the pool, which is a property and not a
+bug: it answers "which of these candidates is most likely needed now", not "how active is this
+record in absolute terms". Nothing here removes or hides a record: no use means no prior.
 
 Rules the module keeps:
 
@@ -91,14 +97,17 @@ def base_level(use_times_us: list[int], now_us: int) -> float | None:
     return math.log(total)
 
 
-def prior_of(b: float | None) -> float | None:
-    """The logistic of the base level, in (0, 1); None for a record without uses."""
-    if b is None:
-        return None
-    if b >= 0:
-        return 1.0 / (1.0 + math.exp(-b))
-    e = math.exp(b)
-    return e / (1.0 + e)
+def pool_shares(bs: dict[str, float | None]) -> dict[str, float | None]:
+    """Each record's share of need within the pool: ``exp(B - Bmax) / sum exp(B_j - Bmax)`` over
+    the records that have a base level (the shares sum to 1); None for a record without uses, and
+    every value None when no record in the pool has uses."""
+    known = [b for b in bs.values() if b is not None]
+    if not known:
+        return dict.fromkeys(bs)
+    top = max(known)
+    weights = {k: None if b is None else math.exp(b - top) for k, b in bs.items()}
+    total = math.fsum(w for w in weights.values() if w is not None)
+    return {k: None if w is None else w / total for k, w in weights.items()}
 
 
 class ActivationLog:
@@ -238,21 +247,20 @@ class ActivationLog:
     def priors(
         self, principal: str, engine_ids: list[str], now_us: int | None = None
     ) -> dict[str, tuple[float, float] | None]:
-        """For each id ``(B, prior)``, or None where the principal has no use of it."""
+        """For each id ``(B, share)``, or None where the principal has no use of it; the share is
+        the id's :func:`pool_shares` entry, the pool being ``engine_ids``."""
         with self._lock:
             self._load()
             now = _now_us() if now_us is None else now_us
-            out: dict[str, tuple[float, float] | None] = {}
+            bs: dict[str, float | None] = {}
             for eid in engine_ids:
                 items = self._uses.get((principal, eid))
-                if not items:
-                    out[eid] = None
-                    continue
-                b = base_level([t for t, _ in items], now)
-                assert b is not None
-                prior = prior_of(b)
-                assert prior is not None
-                out[eid] = (b, prior)
+                bs[eid] = base_level([t for t, _ in items], now) if items else None
+            shares = pool_shares(bs)
+            out: dict[str, tuple[float, float] | None] = {}
+            for eid, b in bs.items():
+                share = shares[eid]
+                out[eid] = None if b is None or share is None else (b, share)
             return out
 
     def uses_of(self, principal: str, engine_id: str) -> list[tuple[int, str]]:

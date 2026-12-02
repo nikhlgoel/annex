@@ -460,8 +460,8 @@ class ScopedHit:
     version: int | None = None
     provenance: dict[str, Any] = field(default_factory=dict)
     #: R25, set only when the search ranked with ``prior_weight > 0``: ``score`` is then the
-    #: combined score, ``similarity`` the search's own score, ``prior`` the caller's activation
-    #: prior of the record (None if the caller never used it)
+    #: combined score, ``similarity`` the search's own score, ``prior`` the record's share of the
+    #: caller's need among the pool (None if the caller never used it)
     similarity: float | None = None
     prior: float | None = None
 
@@ -946,9 +946,13 @@ class ScopedCollection:
         R25: ``prior_weight`` w, 0 <= w <= 1 (else SchemaError). At 0 (the default) the search is
         exactly the one without the parameter. At w > 0 the top ``max(4k, 50)`` hits (at most 1000,
         never fewer than k) are fetched by the normal search and reranked by
-        ``score + w * prior``, where ``prior = 1 / (1 + exp(-B))`` is the caller's own activation
-        of the record (0 for a record the caller never used), ties keeping the search's order; the
-        top k are returned. **This deliberately departs from the exact similarity top-k**: a
+        ``score + w * prior``, where ``prior`` is the record's share of the caller's own need among
+        the pool: ``exp(B - Bmax) / sum exp(B_j - Bmax)`` over the pool's records the caller has
+        used (``B`` the base-level activation, 0 for a record never used; all 0 if none was used,
+        which then ranks as the plain search). The share is scale-free in time (multiplying every
+        age by a constant changes nothing) and depends on the pool: it answers "which of these
+        candidates is most likely needed now". Ties keep the search's order; the top k are
+        returned. **This deliberately departs from the exact similarity top-k**: a
         record outside the pool never appears, and one inside it can rise above a closer one. Each
         hit then reports ``similarity`` (the search's score), ``prior`` and ``score`` (combined).
         Only the caller's own uses are consulted."""
