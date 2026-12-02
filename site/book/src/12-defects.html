@@ -65,6 +65,7 @@ DELETE /v1/collections/c
 <tr><td>$regex runs for hours</td><td>high</td><td>fixed</td></tr>
 <tr><td>Book: odd pages blank on phones</td><td>medium</td><td>fixed</td></tr>
 <tr><td>Scores leak other tenants' counts (chapter 11)</td><td>medium</td><td>fixed</td></tr>
+<tr><td>Scores depend on backend and code path</td><td>medium</td><td>fixed</td></tr>
 </table>
 <p>The last one was found in the new scoped-memory code, by probing it as an attacker. Its test checks that scores are exactly equal before and after another tenant writes. Two side channels remain open (version gaps, timing): chapter 11.</p>
 </section>
@@ -118,18 +119,36 @@ coll.search(q, filter={"g": 1})
 <p><b>Fix:</b> the engine keeps its own copy at write, made by the same JSON round trip that crash recovery would read, and hands out copies. The regression test is in <code>tests/test_fast_paths.py</code>.</p>
 </section>
 
-<section class="page" data-title="Scores that depend on the machine">
-<h2>Scores that depend on the machine</h2>
-<p>Open, not fixed. The engine promises exact answers, which needs one definition of "the score". Two measurements say it does not yet have one.</p>
-<p><b>First.</b> With the optional Rust kernel installed, the same query and vector gave different float32 score bits by path: small candidate sets used Rust, large ones NumPy.</p>
+<section class="page" data-title="Scores that depended on the machine">
+<h2>Scores that depended on the machine</h2>
+<p>Found in round 13, <b>fixed in round 14</b>. The engine promises exact answers, which needs one definition of "the score". With the optional Rust kernel installed, the same query and vector gave different float32 score bits by path: small candidate sets used Rust, large ones NumPy.</p>
 <table>
 <tr><th>Metric</th><th>Scores that differed</th></tr>
 <tr><td>L2</td><td>14 of 40</td></tr>
 <tr><td>Cosine</td><td>31 of 40</td></tr>
 </table>
-<p>A last-bit difference can swap two near-equal results, so the answer depends on the path.</p>
-<p><b>Second.</b> NumPy's matrix-vector product through OpenBLAS, with all cores, took 7,881 µs (millionths of a second) for 20,000 x 128 values on a 4-core machine with one busy core. With one or two BLAS threads it took 205 to 369 µs.</p>
-<p><b>The planned fix</b> is the one the prototype already uses: one canonical score (float64, fixed index order), with the fast pass only as a <i>bound</i> that decides which records need the canonical score. Work in progress; no result is claimed here.</p>
-<p class="kicker">Sources: RESULTS.md R13 · PROVE.md hazard register, phase B step 1</p>
+<p>A last-bit difference can swap two near-equal results. The fix is one canonical score with the fast pass only choosing candidates (chapter 7). All 18 engine benchmark digests are now identical on both backends.</p>
+<p class="kicker">Sources: RESULTS.md R13, R17 · PROVE.md hazard register</p>
 </section>
 
+<section class="page" data-title="A correction: BLAS was not slow">
+<h2>A correction: BLAS was not slow</h2>
+<p>Round 13 also reported that NumPy's matrix-vector product through OpenBLAS took 7,881 µs for 20,000 x 128 values, against 205 to 369 µs with one or two threads. That read as "BLAS is slow". It is wrong.</p>
+<p>On an idle machine the product ran at 6.58 ns per vector, about 130 µs for the whole pass, faster than both the einsum and the SIMD fast passes. The 7.9 ms was <b>contention</b>: OpenBLAS starts one thread per core on every call, and when the cores are busy (other jobs were running) those threads oversubscribe them and wait on each other.</p>
+<p>The engine now uses einsum for the fast pass: one thread, predictable, slower than BLAS on an idle machine. Whether a server should use BLAS with one thread is open. The earlier text stays in RESULTS.md, marked as corrected.</p>
+<div class="note">A timing taken while the machine is busy measures the machine. Measure again on an idle one before blaming the library.</div>
+<p class="kicker">Source: perf/kernel-bench-results.json (blas[old], dot, 20000x128)</p>
+</section>
+
+<section class="page" data-title="Three regex defects">
+<h2>Three regex defects</h2>
+<p>A <code>$regex</code> filter runs on a linear-time matcher, not Python's <code>re</code>, so a hostile pattern cannot run for hours. A replacement must accept no more than <code>re</code> does and agree with it. A campaign compared them on 40,000 random patterns (284,856 pattern-text comparisons): 0 mismatches. A review of the parser then found three defects the random patterns could not reach, because they only wrote ASCII:</p>
+<table>
+<tr><th>Pattern</th><th>What happened</th></tr>
+<tr><td><code>a{&#1635;}</code> (Arabic-Indic digit three)</td><td>read as <code>a{3}</code>; <code>re</code> treats it as literal text</td></tr>
+<tr><td><code>a{&sup2;}</code> (superscript two)</td><td>crashed the filter compiler with <code>ValueError</code>: an HTTP 500 instead of a 400</td></tr>
+<tr><td>invalid or repeated group names</td><td>accepted; <code>re</code> rejects them</td></tr>
+</table>
+<p>The cause of the first two: Python's <code>isdigit()</code> is true for digits of other scripts. <b>Fix:</b> counts are ASCII only, and every pattern is compiled by <code>re</code> first, so the accepted language can never exceed <code>re</code>'s.</p>
+<p class="kicker">Sources: security/regex-campaign-results.json · tests/test_safe_regex.py · RESULTS.md R15</p>
+</section>

@@ -124,10 +124,10 @@ N = 51:  df = 1 → 3.53
 <h2>A tool list that cannot change</h2>
 <p>ANNEX's MCP server (<code>annex mcp</code>) has five tools: <code>memory_search</code>, <code>memory_get</code>, <code>memory_write</code>, <code>memory_delete</code> and <code>memory_promote</code>. Their descriptors are constants in the source file, not built at run time. <code>tools/list</code> returns the same bytes for every principal, in read-only mode, and whatever the database holds.</p>
 <p>To make "the same" checkable, the server computes a <b>digest</b>: a SHA-256 hash, a fingerprint of the descriptors. Change one character and it is completely different.</p>
-<pre>DESCRIPTOR_VERSION = 1
-DESCRIPTOR_DIGEST  = b40780b7...b4ecf
+<pre>DESCRIPTOR_VERSION = 2
+DESCRIPTOR_DIGEST  = e83d3e11...09e85
 annex mcp --print-descriptors   (prints both)</pre>
-<p>A <b>golden test</b> stores that digest. Edit a description and the test fails until the author bumps the version on purpose. A client can record the digest it approved and compare it later.</p>
+<p>A <b>golden test</b> stores that digest. Edit a description and the test fails until the author bumps the version on purpose. A client can record the digest it approved and compare it later. Round 14 added arguments, so version 1 became 2 (chapter 14).</p>
 <table>
 <tr><th>Rule</th><th>Why</th></tr>
 <tr><td>Every schema forbids extra fields</td><td>no argument slips past</td></tr>

@@ -69,12 +69,31 @@
 <p class="kicker">Sources: perf/engine-bench-before.json · engine-bench-after.json · RESULTS.md R11-R13</p>
 </section>
 
+<section class="page" data-title="The numbers behind round 14">
+<h2>The numbers behind round 14</h2>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Sources opened for the memory research</td><td>47 (7 unverified)</td></tr>
+<tr><td>Memory-rule tests</td><td>170</td></tr>
+<tr><td>Inferred or injected records returned as told or observed</td><td>0 (library, HTTP, MCP)</td></tr>
+<tr><td>Regex patterns compared with <code>re</code></td><td>40,000: 0 mismatches</td></tr>
+<tr><td><code>$or</code> filter, 20,000 records, flat</td><td>25.5 ms to 0.64 ms</td></tr>
+<tr><td><code>$or</code> filter, 20,000 records, HNSW</td><td>8.1 ms to 0.33 ms</td></tr>
+<tr><td>Engine digests, NumPy against native kernel</td><td>18 of 18 equal</td></tr>
+<tr><td>Largest error / bound ratio (L2, cosine, dot)</td><td>0.4473, 0.4832, 0.4737</td></tr>
+<tr><td>Tests collected</td><td>1,295 (1272 passed, 23 skipped by the round's run)</td></tr>
+</table>
+<p>The benchmark files for boolean filters show the same code varying by up to about 1.6x between runs, so only the large changes count, and the benchmark now interleaves its variants.</p>
+<p class="kicker">Sources: security/regex-campaign-results.json · perf/engine-bench-boolean-*.json · engine-bench-canonical-*.json · RESULTS.md R14-R17</p>
+</section>
+
 <section class="page" data-title="What is still open">
 <h2>What is still open</h2>
 <ul>
 <li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
 <li><b>The last gaps of scoped memory</b>: per-scope version sequences, an index per scope, byte quotas, limits shared across replicas. Scopes (R20), budgets and the MCP server are built (chapter 11).</li>
-<li><b>Canonical scores in the engine</b> (phase B, step 1), in progress (chapter 12), and the unindexed <code>$or</code> filter, still slow (chapter 2).</li>
+<li><b>Canonical scores</b> and index-answered <code>$or</code> are done; what they leave open is in chapter 7.</li>
+<li><b>Memory rules R23, R25 to R27</b>: designs only (chapter 14).</li>
 <li><b>The TLA+ specification</b> has not been run by TLC.</li>
 <li><b>The tuner in Rust</b>, on a second, real machine (ARM was only emulated, so NEON's speed is unmeasured).</li>
 <li><b>Proofs inside the engine</b> (phase B): the engine already searches by distance, dot product and cosine, but only the prototype proves its answers, for any k, a radius or a score.</li>

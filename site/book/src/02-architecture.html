@@ -35,7 +35,7 @@
 <ol>
 <li><b>Compile the filter.</b> The filter language becomes a function plus statistics about how many documents it keeps (its <i>selectivity</i>).</li>
 <li><b>Plan.</b> The planner prices an exact scan against a graph walk and picks <code>exact_scan</code>, <code>ann_graph</code>, <code>hybrid</code> or <code>lexical_only</code>.</li>
-<li><b>Run the dense stage.</b> Distances are computed with NumPy; small gathers and top-k selection go to the Rust kernel when it is installed.</li>
+<li><b>Run the dense stage.</b> A fast pass estimates distances and picks candidates; canonical distances settle them (chapter 7). The Rust kernel, when installed, makes the fast pass faster and changes no answer.</li>
 <li><b>Run the text stage,</b> if a query string was given.</li>
 <li><b>Fuse.</b> Reciprocal rank fusion merges both ranked lists by rank, not by raw score.</li>
 <li><b>Return</b> hits plus the plan that produced them.</li>
@@ -106,6 +106,6 @@
 <tr><td>flat, $or, no index</td><td>33,383</td><td>31,511</td></tr>
 </table>
 <p>The graph index visits few vectors, so an unfiltered query had little to gain (neutral). With a filter it gained 3.7 times, because the predicate calls were the cost there too.</p>
-<p>The <code>$or</code> filter is the open case. The payload index cannot answer it, so every version still meets the Python predicate and the time stays at about 32 ms. It is the next thing to fix.</p>
+<p>The <code>$or</code> filter was the open case: the payload index could not answer it, so every version met the Python predicate and the time stayed at about 32 ms. Round 14 fixed it with set algebra on the index (chapter 3): 0.64 ms.</p>
 <p class="kicker">Source: RESULTS.md R13</p>
 </section>

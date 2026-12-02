@@ -777,7 +777,7 @@ Hand-written JSON-RPC 2.0 over stdio, one message per line, no new dependency. 7
   (`ANNEX_MCP_KEY` by default, `--key-env` to change it), never from argv, where `ps` would show it. The
   model cannot pick its identity or widen its scopes.
 - **Descriptors are module constants.** `DESCRIPTOR_VERSION = 1`; `DESCRIPTOR_DIGEST` is the SHA-256 of the
-  descriptors as canonical JSON (`b40780b7...b4ecf` at this version). `tools/list` returns the same
+  descriptors as canonical JSON (`b40780b7...b4ecf` at this version). (Version 2 since round 14, R14: new digest `e83d3e11...09e85`.) `tools/list` returns the same
   bytes for every principal, in read-only mode, and whatever the database holds: nothing from the
   database reaches a descriptor. A golden test pins the digest, so a descriptor cannot change without a
   deliberate version bump. This is the defence against tool poisoning (hostile text in a tool
