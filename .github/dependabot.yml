@@ -24,3 +24,6 @@ updates:
     schedule:
       interval: monthly
     labels: ["type:chore", "area:ci"]
+    groups:
+      actions:
+        patterns: ["*"]

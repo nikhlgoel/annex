@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/nikhlgoel/pythonPJ/security/advisories/new
+    url: https://github.com/nikhlgoel/annex/security/advisories/new
     about: Please report vulnerabilities privately, never as a public issue. See SECURITY.md.
   - name: Question or design discussion
-    url: https://github.com/nikhlgoel/pythonPJ/discussions
+    url: https://github.com/nikhlgoel/annex/discussions
     about: Ask how something works, or propose a design before writing code.
   - name: Architecture and algorithms documentation
-    url: https://github.com/nikhlgoel/pythonPJ/tree/main/docs
+    url: https://github.com/nikhlgoel/annex/tree/main/docs
     about: The design decisions, the maths, and the on-disk formats are all written down.

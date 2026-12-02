@@ -13,7 +13,7 @@ maintained release branches yet. When 1.0 ships this table will list them.
 ## Reporting a vulnerability
 
 **Do not open a public issue.** Use
-[GitHub private vulnerability reporting](https://github.com/nikhlgoel/pythonPJ/security/advisories/new),
+[GitHub private vulnerability reporting](https://github.com/nikhlgoel/annex/security/advisories/new),
 which notifies the maintainer privately.
 
 Please include a reproduction, the affected layer, and the impact you believe it

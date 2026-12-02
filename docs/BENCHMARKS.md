@@ -49,7 +49,7 @@ machine-readable JSON alongside it.
 
 Index build time for the 20,000-vector graph: **120 s**. That is the number this
 project is least proud of, and it is tracked as
-[issue #1](https://github.com/nikhlgoel/pythonPJ/issues/1) rather than omitted.
+[issue #1](https://github.com/nikhlgoel/annex/issues/1) rather than omitted.
 
 ### What these numbers say
 
@@ -69,7 +69,7 @@ project is least proud of, and it is tracked as
 4. **Sub-space granularity dominates PQ recall.** With `dim=128`, moving from
    8 sub-vectors (16 dims each) to 32 (4 dims each) took recall from 0.61 to
    0.97 at essentially the same memory. The default is `dim // 4`
-   ([issue #8](https://github.com/nikhlgoel/pythonPJ/issues/8)).
+   ([issue #8](https://github.com/nikhlgoel/annex/issues/8)).
 
 Query time is vectorised and healthy; build time is the pure-Python tax, since
 construction runs the neighbour-selection heuristic in Python for every insert.

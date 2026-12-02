@@ -1,6 +1,6 @@
 # annex-kernel
 
-Optional native kernels for [Annex](https://github.com/nikhlgoel/pythonPJ).
+Optional native kernels for [Annex](https://github.com/nikhlgoel/annex).
 
 The engine runs on NumPy alone. Installing this crate (0.2.0 or newer) changes latency and
 nothing else: every score is the canonical float64 value, bit-identical with and without it.
