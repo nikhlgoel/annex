@@ -12,7 +12,7 @@
   against Python's `re` with three parser defects fixed, `$or` and `$not` filters answered from the payload
   index, and canonical scores in the engine (phase B step 1: the same score bits on every backend). The
   rest is not.
-- **Supersedes**: v4 (`2acadeb`), v3 (`5d3b6ff`), v2 (`a192337`), v1 (`bc83131`).
+- **Supersedes**: v4 (`1eada25`), v3 (`447280d`), v2 (`ba5d80f`), v1 (`5209be3`).
 - **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-14. Numbers are measured there or cited;
   extrapolations are labelled.
 - **How this version was made**: v4's six open problems were each built and then attacked under deployment
@@ -48,7 +48,7 @@
 | Many agents, malformed tool calls, the HTTP API | **9 engine defects**: `DELETE /v1/collections/%2E%2E` and `drop_collection("")` deleted directories; id `..` dropped a collection; partial transactions; torn snapshots; lost deletes and updates; coerced inputs; data-dependent filter errors | Fixed with 48 tests; R16-R18, R21 |
 
 Round 4's findings (derived guard, plain-scan crossover, space guard, erasure vs snapshots) stand; see
-v4 (`2acadeb`) and RESULTS rounds 1-4.
+v4 (`1eada25`) and RESULTS rounds 1-4.
 
 <details><summary>Round 4 table (kept for reference)</summary>
 

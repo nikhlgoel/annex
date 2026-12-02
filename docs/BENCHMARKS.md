@@ -153,7 +153,7 @@ Reproduce: `pip install -e ".[bench]"`, download the HDF5, `make bench-baseline 
 ## Stage 1: filtered search
 
 SIFT-128, first 20,000 vectors, k=10, ef=64, 100 queries per case, each case's recall measured
-against exact search over the matching documents. "Before" is commit `4083ef9`, the last commit
+against exact search over the matching documents. "Before" is commit `a31b995`, the last commit
 before Stage 1; "after" is the current tree; same script, same machine.
 Raw: [`filtered-e2e-before-n20000.json`](../benchmarks/filtered-e2e-before-n20000.json),
 [`filtered-e2e-n20000.json`](../benchmarks/filtered-e2e-n20000.json), and `logs/bench.jsonl`.

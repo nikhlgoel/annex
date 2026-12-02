@@ -21,39 +21,39 @@ something outside the project).
 | T007 | Generative scenario fuzzing of the proof pipeline | done | `benchmarks/experiments/fuzz/` |
 | T008 | AI-client hazards: embedding-space mismatch, silent filter failures | done | RESULTS |
 | T009 | Model-check snapshots, erasure, caches, compaction, standing queries | done | RESULTS |
-| T010 | Deployment hazard analysis and PROVE v4 | done | `8687eab`, `78e6827` |
-| T011 | Autotuner and cost model | done | `288f960` |
-| T012 | Cross-architecture determinism (x86, ARM, WASM) | done | `daf5d32`, `a21db2e` |
-| T013 | Offline edge sync semantics, model-checked | done | `bc09d0f` |
-| T014 | Reproduce Black-Hole and MINJA attacks; test defences | done | `380a02b` |
+| T010 | Deployment hazard analysis and PROVE v4 | done | `855841a`, `c17b459` |
+| T011 | Autotuner and cost model | done | `2ef56d6` |
+| T012 | Cross-architecture determinism (x86, ARM, WASM) | done | `e754fe2`, `bcd0cd3` |
+| T013 | Offline edge sync semantics, model-checked | done | `0c3b619` |
+| T014 | Reproduce Black-Hole and MINJA attacks; test defences | done | `fe3eae1` |
 | T015 | TLA+ specification; run TLC | done | all four configurations as expected: `docs/framework/tla/tlc-results.txt` |
-| T016 | Multi-agent concurrency and MCP-client suite | done | `3c20bc2` |
-| T017 | Fix engine/API bugs found by the agent suite | done | `bf3f92b` |
-| T018 | Erasure end to end | done | `bf3f92b`, `c75e9dd` |
-| T019 | Filter diagnostics, auth default, compare-and-set | done | `bf3f92b` |
-| T020 | The book: data, diagrams, worked examples | done (ongoing per round) | `daf23f1` |
-| T021 | Phase A4: kernels, any k, range, inner product | done | `93c937a` to `09361b6` |
-| T022 | Security audit: exploits, loopholes, patches | active (standing) | `685806c` to `484d372`, `a6757bc` |
-| T023 | Native inner-product bounds | done | `37118da`, `be419aa`, `da8a5ff` |
-| T024 | R20 authority-scoped memory: principals, scopes, provenance | done | `14d4bfb` |
-| T025 | MCP server with static, versioned descriptors | done | `db4bb9b` |
-| T026 | Per-principal budgets and quotas | done | `a1e4e56` |
-| T027 | Search fast paths (array visibility, cached live view) | done | `eaa08cd` |
-| T028 | Canonical scores and SIMD kernel, backend-independent results | done | `8c94dc0` to `45c5510` |
-| T029 | Boolean filters (`$or`, `$not`) answered from the index | done | `4e50f12` to `cfccab4` |
-| T030 | Regex differential campaign and parser fixes | done | `044980b`, `69a2e20`, `a6757bc` |
-| T031 | Human-memory research and PROVE-M rules R22-R27 | done | `84962f2`, `9f90cb3` |
-| T032 | R22 source classes and R24 event time | done | `1f967fb` |
-| T033 | R23 supersede, never overwrite | done | `30c9725`, `98d566d`, `3ac42f8` |
-| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | done | `26498c1`, `b9b3771`, `2a90507`, `845d7c9` |
-| T035 | R25 activation as a per-principal ranking prior | done | `4532824`, `8450b8c`, `cb16a0e` |
+| T016 | Multi-agent concurrency and MCP-client suite | done | `2aaadda` |
+| T017 | Fix engine/API bugs found by the agent suite | done | `87ab4d8` |
+| T018 | Erasure end to end | done | `87ab4d8`, `fe05e07` |
+| T019 | Filter diagnostics, auth default, compare-and-set | done | `87ab4d8` |
+| T020 | The book: data, diagrams, worked examples | done (ongoing per round) | `8a565ce` |
+| T021 | Phase A4: kernels, any k, range, inner product | done | `7167179` to `2c834d7` |
+| T022 | Security audit: exploits, loopholes, patches | active (standing) | `bdf7d55` to `fd19d43`, `f3f2c75` |
+| T023 | Native inner-product bounds | done | `ec4279b`, `c087bc3`, `75fd892` |
+| T024 | R20 authority-scoped memory: principals, scopes, provenance | done | `c872d2d` |
+| T025 | MCP server with static, versioned descriptors | done | `34b0e70` |
+| T026 | Per-principal budgets and quotas | done | `c79e996` |
+| T027 | Search fast paths (array visibility, cached live view) | done | `d301a11` |
+| T028 | Canonical scores and SIMD kernel, backend-independent results | done | `4e59b42` to `ccbdec8` |
+| T029 | Boolean filters (`$or`, `$not`) answered from the index | done | `edba680` to `f37db20` |
+| T030 | Regex differential campaign and parser fixes | done | `344149a`, `4168fae`, `f3f2c75` |
+| T031 | Human-memory research and PROVE-M rules R22-R27 | done | `7ab32cf`, `93cdc57` |
+| T032 | R22 source classes and R24 event time | done | `6c48a94` |
+| T033 | R23 supersede, never overwrite | done | `2853969`, `835cac1`, `06fca21` |
+| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | done | `2f437cd`, `4f3deb0`, `7aebc5b`, `d0a59b9` |
+| T035 | R25 activation as a per-principal ranking prior | done | `9cb0ad7`, `b8fecff`, `6573ec4` |
 | T036 | R26 neighbours arrive together (session expansion, capped groups) | open | |
 | T037 | R27 revocable consolidation | open | |
 | T038 | Fast-pass choice under load: BLAS threads versus single-threaded kernels | open | RESULTS R13 correction |
 | T039 | NEON kernel tested on aarch64 (cross build plus qemu) | open | |
 | T040 | Product quantisation bit-reproducible across thread counts | open | |
 | T041 | Per-scope version sequences (closes the write-volume side channel) | open | PROVE hazard register |
-| T042 | Full texts of unverified research sources | active | four read (`5329efc`, `cb8bbb1`); the rest wait on files from the user |
+| T042 | Full texts of unverified research sources | active | four read (`46e06d5`, `003ec93`); the rest wait on files from the user |
 | T043 | LongMemEval harness: measure memory rules on a public benchmark | active | harness, tests and the R26 neighbour measurement built (`benchmarks/experiments/longmemeval/`); full S run and write-up pending |
-| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | done | `bdcb067`, `b979165` | found in T035 review |
+| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | done | `1a10e7d`, `fa6673b` | found in T035 review |
 | T045 | Compaction deleted the live segment when two segment names collided in one millisecond; two crash tests depended on unbuffered stdout | done | RESULTS R18; found on the first run on a fast local machine |

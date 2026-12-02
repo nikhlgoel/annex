@@ -916,7 +916,7 @@ Full suite after round 13: 823 passed, 27 skipped.
 ## R14: human-memory research, and memory rules R22 and R24 (`docs/research/human-memory.md`, `docs/framework/MEMORY.md`, `src/annex/authority.py`, `tests/test_memory_rules.py`)
 
 **Question.** Which parts of human memory are worth copying into an agent memory, and which are
-failures to design against? Commits 84962f2 and 9f90cb3 hold the research and the rules; 1f967fb
+failures to design against? Commits 7ab32cf and 93cdc57 hold the research and the rules; 6c48a94
 implements two of them.
 
 **Method and its limits** (from the method note in `docs/research/human-memory.md`). 47 sources were
@@ -980,7 +980,7 @@ R8 replaced Python's backtracking `re` with a linear-time matcher (a lazy DFA) f
 pattern cannot run for hours. A replacement must accept a language no larger than `re`'s and agree with it
 on every text. Nothing had tested that against `re` directly.
 
-**Campaign** (commits 044980b, 69a2e20). Random patterns are built as syntax trees over the supported
+**Campaign** (commits 344149a, 4168fae). Random patterns are built as syntax trees over the supported
 subset and compared on 8 texts each, 60 characters long. Where `re` rejects a pattern, `SafeRegex` must
 refuse; where `re` accepts it, `SafeRegex` may refuse only for a state, work or length limit; where it
 accepts, its yes or no must equal `re.search(...) is not None`. One pattern in ten uses a construct outside
@@ -1000,7 +1000,7 @@ runs in a worker process because `re` can backtrack for minutes; after 2 seconds
 
 Source: `security/regex-campaign-results.json`. Slowest `SafeRegex` pattern: 3.19 ms (seed 11).
 
-**What the campaign could not see: a review of the parser found three defects** (commit a6757bc). A
+**What the campaign could not see: a review of the parser found three defects** (commit f3f2c75). A
 generator that writes only ASCII counts cannot produce them.
 1. `a{٣}` (an Arabic-Indic digit) was read as `a{3}`. `re` treats it as literal text, so the engines
    disagreed. The parser used `str.isdigit()`, which accepts digits of other scripts.
@@ -1021,7 +1021,7 @@ the result for that generator, not a proof.
 R13 left the `$or` filter at about 32 ms, because the payload index answered only an AND of equality or
 range clauses. `$or` and `$not` fell back to the Python predicate on every version.
 
-**Change** (commits 4e50f12, bc4b245, 79ae6ab). The compiled filter now also keeps a tree of its
+**Change** (commits edba680, e2f379c, 7e1d357). The compiled filter now also keeps a tree of its
 `and` / `or` / `not` nodes over `eq`, `range` and opaque leaves. `index_set` evaluates the tree with set
 operations on the index's answers and returns a candidate set with a flag saying whether it is exact:
 - a leaf from the index is a superset of its matches, and exact when the field's values allow it;
@@ -1046,7 +1046,7 @@ random boolean trees).
 
 **Same answers.** 16 of the 18 digests are equal in the two files. The two that differ are the `$or`
 cases, and they should: the digest covers the plan, and the plan reports how many candidates the index
-left. Per commit cfccab4, the hits (ids and score bits) were identical with and without the change for 300
+left. Per commit f37db20, the hits (ids and score bits) were identical with and without the change for 300
 boolean-filter queries; that comparison is not stored in a result file.
 
 **Noise, stated.** The other 16 cases ran the same code in both files and still moved: for example flat
@@ -1061,7 +1061,7 @@ difference in these files should be read as a result.
 score bits by code path and backend: 14 of 40 L2 scores and 31 of 40 cosine scores differed. A last-bit
 difference can swap two near-tied results, so the answer depended on the machine's configuration.
 
-**Design** (commits 8c94dc0, 07ec7e0), the one the proof-scan prototype already used:
+**Design** (commits 4e59b42, e3fc066), the one the proof-scan prototype already used:
 1. **One canonical score.** float64, summed in index order, no fused multiply-add. The same bits on every
    CPU, instruction set and thread count, with or without the native kernel.
 2. **A fast pass that only picks candidates.** A SIMD pass (AVX-512, AVX2 or scalar, chosen at run time;
