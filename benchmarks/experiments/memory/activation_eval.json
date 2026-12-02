@@ -1,0 +1,370 @@
+{
+  "uniform_topics_1h": {
+    "config": {
+      "records": 2000,
+      "topics": 200,
+      "per_topic": 10,
+      "sessions": 300,
+      "queries_per_session": 5,
+      "change_probability": 0.1,
+      "spacing_seconds": 3600,
+      "topic_skew": null,
+      "seed": 0,
+      "dim": 32,
+      "k": 10,
+      "pool": 50
+    },
+    "single_agent": {
+      "w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "w=0.25": {
+        "mrr@10": 0.3079,
+        "recall@1": 0.113,
+        "queries": 1495
+      },
+      "w=0.5": {
+        "mrr@10": 0.3169,
+        "recall@1": 0.1204,
+        "queries": 1495
+      },
+      "w=1.0": {
+        "mrr@10": 0.3451,
+        "recall@1": 0.1532,
+        "queries": 1495
+      },
+      "popularity w=0.25": {
+        "mrr@10": 0.3591,
+        "recall@1": 0.1686,
+        "queries": 1495
+      },
+      "popularity w=0.5": {
+        "mrr@10": 0.3581,
+        "recall@1": 0.1672,
+        "queries": 1495
+      },
+      "popularity w=1.0": {
+        "mrr@10": 0.2905,
+        "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "_w0_equals_plain_search": true
+    },
+    "two_agents": {
+      "per-principal w=0.25": {
+        "mrr@10": 0.299,
+        "recall@1": 0.103,
+        "queries": 2990
+      },
+      "shared w=0.25": {
+        "mrr@10": 0.2977,
+        "recall@1": 0.102,
+        "queries": 2990
+      },
+      "per-principal w=0.5": {
+        "mrr@10": 0.3138,
+        "recall@1": 0.1204,
+        "queries": 2990
+      },
+      "shared w=0.5": {
+        "mrr@10": 0.3094,
+        "recall@1": 0.1124,
+        "queries": 2990
+      },
+      "per-principal w=1.0": {
+        "mrr@10": 0.3386,
+        "recall@1": 0.1478,
+        "queries": 2990
+      },
+      "shared w=1.0": {
+        "mrr@10": 0.3303,
+        "recall@1": 0.1375,
+        "queries": 2990
+      },
+      "similarity only": {
+        "mrr@10": 0.2871,
+        "recall@1": 0.0923,
+        "queries": 2990
+      }
+    },
+    "seconds": 29.4
+  },
+  "zipf_topics_1h": {
+    "config": {
+      "records": 2000,
+      "topics": 200,
+      "per_topic": 10,
+      "sessions": 300,
+      "queries_per_session": 5,
+      "change_probability": 0.1,
+      "spacing_seconds": 3600,
+      "topic_skew": 1.0,
+      "seed": 0,
+      "dim": 32,
+      "k": 10,
+      "pool": 50
+    },
+    "single_agent": {
+      "w=0.0": {
+        "mrr@10": 0.298,
+        "recall@1": 0.1077,
+        "queries": 1495
+      },
+      "w=0.25": {
+        "mrr@10": 0.365,
+        "recall@1": 0.1799,
+        "queries": 1495
+      },
+      "w=0.5": {
+        "mrr@10": 0.4098,
+        "recall@1": 0.2308,
+        "queries": 1495
+      },
+      "w=1.0": {
+        "mrr@10": 0.4437,
+        "recall@1": 0.2676,
+        "queries": 1495
+      },
+      "popularity w=0.25": {
+        "mrr@10": 0.402,
+        "recall@1": 0.212,
+        "queries": 1495
+      },
+      "popularity w=0.5": {
+        "mrr@10": 0.3986,
+        "recall@1": 0.2074,
+        "queries": 1495
+      },
+      "popularity w=1.0": {
+        "mrr@10": 0.3604,
+        "recall@1": 0.1973,
+        "queries": 1495
+      },
+      "_w0_equals_plain_search": true
+    },
+    "two_agents": {
+      "per-principal w=0.25": {
+        "mrr@10": 0.3681,
+        "recall@1": 0.1759,
+        "queries": 2990
+      },
+      "shared w=0.25": {
+        "mrr@10": 0.3498,
+        "recall@1": 0.1482,
+        "queries": 2990
+      },
+      "per-principal w=0.5": {
+        "mrr@10": 0.4072,
+        "recall@1": 0.2194,
+        "queries": 2990
+      },
+      "shared w=0.5": {
+        "mrr@10": 0.3776,
+        "recall@1": 0.1766,
+        "queries": 2990
+      },
+      "per-principal w=1.0": {
+        "mrr@10": 0.449,
+        "recall@1": 0.2676,
+        "queries": 2990
+      },
+      "shared w=1.0": {
+        "mrr@10": 0.4051,
+        "recall@1": 0.2054,
+        "queries": 2990
+      },
+      "similarity only": {
+        "mrr@10": 0.2993,
+        "recall@1": 0.1027,
+        "queries": 2990
+      }
+    },
+    "seconds": 30.9
+  },
+  "uniform_topics_1min": {
+    "config": {
+      "records": 2000,
+      "topics": 200,
+      "per_topic": 10,
+      "sessions": 300,
+      "queries_per_session": 5,
+      "change_probability": 0.1,
+      "spacing_seconds": 60,
+      "topic_skew": null,
+      "seed": 0,
+      "dim": 32,
+      "k": 10,
+      "pool": 50
+    },
+    "single_agent": {
+      "w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "w=0.25": {
+        "mrr@10": 0.3774,
+        "recall@1": 0.1987,
+        "queries": 1495
+      },
+      "w=0.5": {
+        "mrr@10": 0.3967,
+        "recall@1": 0.2261,
+        "queries": 1495
+      },
+      "w=1.0": {
+        "mrr@10": 0.4029,
+        "recall@1": 0.2368,
+        "queries": 1495
+      },
+      "popularity w=0.25": {
+        "mrr@10": 0.3591,
+        "recall@1": 0.1686,
+        "queries": 1495
+      },
+      "popularity w=0.5": {
+        "mrr@10": 0.3581,
+        "recall@1": 0.1672,
+        "queries": 1495
+      },
+      "popularity w=1.0": {
+        "mrr@10": 0.2905,
+        "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "_w0_equals_plain_search": true
+    },
+    "two_agents": {
+      "per-principal w=0.25": {
+        "mrr@10": 0.3695,
+        "recall@1": 0.1873,
+        "queries": 2990
+      },
+      "shared w=0.25": {
+        "mrr@10": 0.3487,
+        "recall@1": 0.1542,
+        "queries": 2990
+      },
+      "per-principal w=0.5": {
+        "mrr@10": 0.3941,
+        "recall@1": 0.2231,
+        "queries": 2990
+      },
+      "shared w=0.5": {
+        "mrr@10": 0.357,
+        "recall@1": 0.1595,
+        "queries": 2990
+      },
+      "per-principal w=1.0": {
+        "mrr@10": 0.3986,
+        "recall@1": 0.2301,
+        "queries": 2990
+      },
+      "shared w=1.0": {
+        "mrr@10": 0.3595,
+        "recall@1": 0.1632,
+        "queries": 2990
+      },
+      "similarity only": {
+        "mrr@10": 0.2871,
+        "recall@1": 0.0923,
+        "queries": 2990
+      }
+    },
+    "seconds": 29.4
+  },
+  "uniform_topics_1day": {
+    "config": {
+      "records": 2000,
+      "topics": 200,
+      "per_topic": 10,
+      "sessions": 300,
+      "queries_per_session": 5,
+      "change_probability": 0.1,
+      "spacing_seconds": 86400,
+      "topic_skew": null,
+      "seed": 0,
+      "dim": 32,
+      "k": 10,
+      "pool": 50
+    },
+    "single_agent": {
+      "w=0.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1023,
+        "queries": 1495
+      },
+      "w=0.25": {
+        "mrr@10": 0.2994,
+        "recall@1": 0.105,
+        "queries": 1495
+      },
+      "w=0.5": {
+        "mrr@10": 0.3011,
+        "recall@1": 0.1057,
+        "queries": 1495
+      },
+      "w=1.0": {
+        "mrr@10": 0.3059,
+        "recall@1": 0.1117,
+        "queries": 1495
+      },
+      "popularity w=0.25": {
+        "mrr@10": 0.3591,
+        "recall@1": 0.1686,
+        "queries": 1495
+      },
+      "popularity w=0.5": {
+        "mrr@10": 0.3581,
+        "recall@1": 0.1672,
+        "queries": 1495
+      },
+      "popularity w=1.0": {
+        "mrr@10": 0.2905,
+        "recall@1": 0.1592,
+        "queries": 1495
+      },
+      "_w0_equals_plain_search": true
+    },
+    "two_agents": {
+      "per-principal w=0.25": {
+        "mrr@10": 0.2894,
+        "recall@1": 0.0943,
+        "queries": 2990
+      },
+      "shared w=0.25": {
+        "mrr@10": 0.2893,
+        "recall@1": 0.094,
+        "queries": 2990
+      },
+      "per-principal w=0.5": {
+        "mrr@10": 0.2925,
+        "recall@1": 0.098,
+        "queries": 2990
+      },
+      "shared w=0.5": {
+        "mrr@10": 0.2921,
+        "recall@1": 0.0973,
+        "queries": 2990
+      },
+      "per-principal w=1.0": {
+        "mrr@10": 0.2968,
+        "recall@1": 0.1013,
+        "queries": 2990
+      },
+      "shared w=1.0": {
+        "mrr@10": 0.2966,
+        "recall@1": 0.1007,
+        "queries": 2990
+      },
+      "similarity only": {
+        "mrr@10": 0.2871,
+        "recall@1": 0.0923,
+        "queries": 2990
+      }
+    },
+    "seconds": 30.2
+  }
+}
