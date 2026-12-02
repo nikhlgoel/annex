@@ -429,8 +429,8 @@ Three replicas apply one committed log, compacting and re-fitting independently 
 - Waiting for the read index is clean.
 - The model's R1 and R2 hold **by construction** (it computes answers from the applied prefix), so they
   are not evidence. R1 is tested for real by § C.
-- TLC was not run: Maven Central rate-limited the download (HTTP 429) on both attempts. The explicit-state
-  Python checkers are the checked artefacts.
+- TLC was not run in this round: Maven Central rate-limited the download (HTTP 429) on both attempts.
+  It was run in round 18 (below); the explicit-state Python checkers were the checked artefacts until then.
 
 ## A1: Black-Hole poisoning, reproduced (`attack_blackhole.py`, `attack_blackhole-results.txt`)
 
@@ -553,7 +553,7 @@ answer); freed process memory; copies outside the engine.
 | Compare-and-set | Reads return `version`; `upsert`/`delete`/batches take `if_version` (0 = create only); one stale condition rejects a whole batch |
 | Protected mode | Without `ANNEX_API_KEY` only loopback clients are served; keys compared in constant time |
 | **New finding** | The Raft endpoint `/v1/raft/message` had no authentication: anyone reaching a cluster member could post forged Raft envelopes (votes, log entries). Fixed; the transport now sends the key |
-| TLA+ | `docs/framework/tla/EdgeSync.tla` restates the sync model with four configurations. TLC was downloaded but its execution was blocked by the session's permission policy, so it has **not been run** |
+| TLA+ | `docs/framework/tla/EdgeSync.tla` restates the sync model with four configurations. TLC was downloaded but its execution was blocked by the session's permission policy then; it was run in round 18 and all four configurations gave the expected result |
 
 All 37 new tests (20 erasure, 17 interfaces) fail on the engine before this round. Full suite: 340 passed.
 
@@ -1178,3 +1178,43 @@ after the round; the run output is not stored in a file).
   not been shown to be independent of the CPU.
 - AVX-512 is not faster than AVX2 at large d on this machine (above).
 - Whether to use single-thread BLAS for the fast pass on servers.
+
+## R18: TLC on the edge-sync specification, and what a new machine found (2026-12-02)
+
+**TLC (T015).** `docs/framework/tla/EdgeSync.tla` was run with TLA+ tools v1.8.0 (jar SHA-256
+`71c10e61...aae7`, equal to the digest GitHub publishes for that release asset), OpenJDK 25, four workers,
+no network, bounds of two replicas, three events and two messages in flight. Every configuration gave the
+result the Python checker predicted (`docs/framework/tla/tlc-results.txt`, each invariant checked alone):
+
+| Config | Refinement | NoErasedPayload | Convergence |
+|---|---|---|---|
+| `no_tomb` | violated | violated | holds |
+| `never` | holds | holds | holds |
+| `stable` | violated | violated | violated |
+| `stable_reject` | holds | holds | holds |
+
+`stable_reject` is the largest space: 3,616,475 states generated, 908,502 distinct, exhaustive. Reading
+the result: erased data returns without tombstones and with tombstones collected at stability; keeping
+tombstones, or refusing states older than a collected tombstone, closes it, for every reachable state at
+these bounds (not for all sizes). A config that lists all three invariants hides the later ones, because
+TLC stops at the first invariant a state breaks: with all three listed, `no_tomb` showed only
+`Refinement`. The first reading of the run, with `-continue`, reported 2,600 `Refinement` violations and
+no `NoErasedPayload` ones; checking the invariant alone showed that was the ordering, not a gap.
+
+**A compaction could delete the live segment (`src/annex/storage/lsm.py`).** Segment files were named
+`seg-<count>-compact-<millisecond>.aseg`. Two compactions of the same segment count in one millisecond,
+possible on a fast machine, wrote the file the first had listed, then freed the first list: the live
+segment was deleted and the manifest named a missing file. It surfaced on a 16-core machine running
+Python 3.14 as `test_automatic_flush_on_full_memtable`. Names now carry a random suffix, as the erase
+path already did. `test_segments_written_in_the_same_millisecond_never_share_a_name` freezes the clock
+and fails on the old code.
+
+**Two crash tests depended on the environment.** `tests/test_erasure_crash.py` and
+`tests/test_crash_sweep.py` print a count and then call `os._exit(0)`, which discards block-buffered
+stdout, so they passed only where `PYTHONUNBUFFERED` was set. They now flush explicitly.
+
+**Suite on the new machine.** 1,344 passed and 23 skipped with NumPy only; 1,367 passed with the Rust
+kernel. The kernel's 21 `cargo test` tests pass. Not yet green on this toolchain: `make kernel` needs
+`PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` on Python 3.14 (PyO3 0.23.5 supports up to 3.13), and
+`cargo clippy -D warnings` fails on a lint new in Rust 1.100 (`chunks_exact_to_as_chunks`,
+`kernel/src/core.rs:168-169`).

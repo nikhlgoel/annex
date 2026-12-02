@@ -244,7 +244,8 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 5. **Model checking**: the explicit-state checkers (`model_check.py`, `sync_model.py`, `sync_impl_model.py`,
    `replication_model.py`) grow with each feature. A model must check an *implementation* against a
    specification; a model that computes its own invariants proves nothing (round 5 caught two such).
-   TLA+/TLC when the toolchain can be fetched (blocked by HTTP 429 in round 5).
+   TLA+/TLC: run in round 18 (T015), all four edge-sync configurations as expected
+   (`docs/framework/tla/tlc-results.txt`).
 6. **Cross-architecture determinism**: `crossarch.py`: every kernel and runtime must return bit-identical
    answers and work counters.
 7. **Red team**: reproduce published attacks in the regime they were published in before claiming a
@@ -281,7 +282,7 @@ features, and erasure semantics ranked against snapshots. Prior art covers the r
 4. **Autotuner in Rust**, per-machine calibration, and validation on a second, real machine (ARM ran only
    under emulation, so NEON's speed is unmeasured).
 5. ~~**Agent interfaces**~~ The MCP server with static descriptors is **done in round 11** (RESULTS R11;
-   compare-and-set and filter diagnostics were done earlier). Run the TLA+ specification under TLC.
+   compare-and-set and filter diagnostics were done earlier). The TLA+ specification has been run under TLC (round 18).
 6. **First-pass speed** beyond the round 7 lane masks (AVX-512 first pass 4.2 ms at SIFT 1M, 1 thread).
 7. **End-to-end quality**: LongMemEval and QA with a fixed LLM.
 

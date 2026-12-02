@@ -1,0 +1,26 @@
+TLC run of EdgeSync.tla (T015), 2026-12-02
+Tool: tla2tools.jar v1.8.0, SHA-256 71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7
+      (equal to the digest GitHub publishes for the v1.8.0 release asset, 4,512,282 bytes)
+JVM:  OpenJDK 25.0.5.1, -Xmx2g -workers 4, run with no network (unshare -rn), no container
+Bounds: Replicas = {r1, r2}, MaxEvents = 3, NetMax = 2 (every .cfg)
+
+Each invariant was checked on its own. TLC stops at the first invariant a state breaks, so a config
+that lists all three hides the later ones: with all three listed, no_tomb reported only Refinement.
+
+config          invariant         result     states generated
+no_tomb         Refinement        VIOLATED   1109
+no_tomb         NoErasedPayload   VIOLATED   1419
+no_tomb         Convergence       holds      78131 (whole space)
+never           Refinement        holds      78131 (28,573 distinct)
+never           NoErasedPayload   holds      78131
+never           Convergence       holds      78131
+stable          Refinement        VIOLATED   18179
+stable          NoErasedPayload   VIOLATED   22453
+stable          Convergence       VIOLATED   17640
+stable_reject   Refinement        holds      3616475 (908,502 distinct)
+stable_reject   NoErasedPayload   holds      3616475
+stable_reject   Convergence       holds      3616475
+
+This is the table in README.md: no_tomb and stable violate, never and stable_reject do not.
+"holds" is exhaustive for the bounds above, not a proof for all sizes. TLC's note that two distinct
+states could share a fingerprint is its standard collision-probability remark.

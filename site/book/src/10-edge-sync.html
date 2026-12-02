@@ -53,6 +53,6 @@
 <tr><td>collect at stability</td><td><b>returns</b> (7 steps)</td><td><b>returns</b> (9 steps)</td></tr>
 <tr><td>collect, refuse stale states</td><td><b>correct</b> (173,577 states)</td><td><b>correct</b> (138,553)</td></tr>
 </table>
-<p>The checker explores every interleaving of writes, sends, deliveries (delayed, reordered, duplicated) and collections up to a depth, comparing each device's memory with the specification. A TLA+ version (<code>docs/framework/tla</code>) is written for the standard TLC checker; it has not been run yet.</p>
+<p>The checker explores every interleaving of writes, sends, deliveries (delayed, reordered, duplicated) and collections up to a depth, comparing each device's memory with the specification. A TLA+ version (<code>docs/framework/tla</code>) is written for the standard TLC checker; TLC has run it and agrees with the checker on all four configurations.</p>
 <div class="note warn">Hard limit: an offline device holds erased data until it syncs. The receipt says so; the planned mitigation is a lease after which an unsynced device must wipe the affected memory.</div>
 </section>
