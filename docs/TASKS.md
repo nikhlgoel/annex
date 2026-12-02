@@ -26,7 +26,7 @@ something outside the project).
 | T012 | Cross-architecture determinism (x86, ARM, WASM) | done | `daf5d32`, `a21db2e` |
 | T013 | Offline edge sync semantics, model-checked | done | `bc09d0f` |
 | T014 | Reproduce Black-Hole and MINJA attacks; test defences | done | `380a02b` |
-| T015 | TLA+ specification; run TLC | blocked | needs `docker run` permission or the user runs the README command |
+| T015 | TLA+ specification; run TLC | done | all four configurations as expected: `docs/framework/tla/tlc-results.txt` |
 | T016 | Multi-agent concurrency and MCP-client suite | done | `3c20bc2` |
 | T017 | Fix engine/API bugs found by the agent suite | done | `bf3f92b` |
 | T018 | Erasure end to end | done | `bf3f92b`, `c75e9dd` |
@@ -54,5 +54,6 @@ something outside the project).
 | T040 | Product quantisation bit-reproducible across thread counts | open | |
 | T041 | Per-scope version sequences (closes the write-volume side channel) | open | PROVE hazard register |
 | T042 | Full texts of unverified research sources | active | four read (`5329efc`, `cb8bbb1`); the rest wait on files from the user |
-| T043 | LongMemEval harness: measure memory rules on a public benchmark | open | |
+| T043 | LongMemEval harness: measure memory rules on a public benchmark | active | harness, tests and the R26 neighbour measurement built (`benchmarks/experiments/longmemeval/`); full S run and write-up pending |
 | T044 | Single-writer lock: refuse a second `Database` opened on the same directory | done | `bdcb067`, `b979165` | found in T035 review |
+| T045 | Compaction deleted the live segment when two segment names collided in one millisecond; two crash tests depended on unbuffered stdout | done | RESULTS R18; found on the first run on a fast local machine |

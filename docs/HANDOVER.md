@@ -86,7 +86,9 @@ Rules the owner set (all still in force):
 
 ## 5. State at handover
 
-Tests: 1334 passed, 23 skipped (full suite, about 5 minutes). Rust kernel: 21 tests.
+Tests: 1334 passed, 23 skipped (full suite, about 5 minutes). Rust kernel: 21 tests. On the first local
+machine (WSL2, Python 3.14, 16 cores) the suite showed two real problems, fixed in T045; after that:
+1344 passed, 23 skipped with NumPy only, 1367 passed with the kernel (RESULTS R18).
 
 Done in the last rounds (details in RESULTS R9-R17 and `docs/TASKS.md`):
 
@@ -174,6 +176,24 @@ make kernel && make kernel-test
 # research papers that are free to fetch
 .venv/bin/python docs/research/fetch_papers.py
 ```
+
+Notes from the first local setup (WSL2, Ubuntu 26.04):
+
+- Ubuntu's default Python is 3.14, which PyO3 0.23.5 does not support: `make kernel` needs
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`, or a Python 3.12/3.13 venv. `make kernel-test` also fails at
+  clippy on a lint new in Rust 1.100 (`chunks_exact_to_as_chunks`, `kernel/src/core.rs:168-169`).
+- Clone onto WSL's own disk, not `/mnt/d` (slow, and the single-writer lock is for a real filesystem).
+  A `git clone` over HTTPS can wait for credentials with no output; clone the local checkout instead.
+- The book check needs `npm install --no-save playwright` and
+  `node node_modules/playwright/cli.js install chromium`. In WSL, `npx` can resolve to the Windows
+  install; call node directly. The check depends on fonts: with the web fonts blocked it reports 25
+  overflows, with them 2 (pages 33 and 80), so "0 problems" is a property of the font environment.
+- pytest's own `-q` is already in `addopts`; a second `-q` hides the summary line.
+- TLC: Java 21+ and `workbench/bin/tla2tools.jar` (check its SHA-256 against the release digest); run
+  with `unshare -rn` for no network. Results: `docs/framework/tla/tlc-results.txt`.
+- Native Windows Python is not supported: `fsync_dir` opens a directory, which Windows refuses, and the
+  Windows lock path (`msvcrt.locking`) releases about 1 ms after a holder dies, so an immediate reopen
+  can still see it locked.
 
 Experiment datasets are not in the repository (size). Recreate them when an experiment needs them:
 SIFT from ann-benchmarks (`sift-128-euclidean.hdf5`, see `make bench-baseline` and
