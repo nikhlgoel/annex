@@ -34,7 +34,7 @@ resources as possible, and secure in practice.
 
 | Branch | Purpose |
 |---|---|
-| `claude/professional-python-project-ho7f2h` | Main development branch: real, useful work only |
+| `main` | The default branch, and what everyone sees first: real, useful work only |
 | `workbench` | Testing and extra material: experiment outputs, logs, scratch tools, anything that is not product. Branched from the main branch; merge the main branch into it when needed, never the other way without review |
 
 Rules the owner set (all still in force):
@@ -163,7 +163,7 @@ folder inside WSL).
 # inside WSL2 Ubuntu
 sudo apt update && sudo apt install -y python3 python3-venv python3-pip build-essential git nodejs default-jre
 git clone https://github.com/nikhlgoel/annex.git && cd annex
-git checkout claude/professional-python-project-ho7f2h      # or: git checkout workbench
+git checkout main      # the default; or: git checkout workbench (testing, run outputs, scratch tools)
 git config user.name NikhlGoel
 git config user.email 250868515+nikhlgoel@users.noreply.github.com
 make install                       # .venv with annex[all]
