@@ -55,4 +55,4 @@ something outside the project).
 | T041 | Per-scope version sequences (closes the write-volume side channel) | open | PROVE hazard register |
 | T042 | Full texts of unverified research sources | active | four read (`5329efc`, `cb8bbb1`); the rest wait on files from the user |
 | T043 | LongMemEval harness: measure memory rules on a public benchmark | open | |
-| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | active | found in T035 review |
+| T044 | Single-writer lock: refuse a second `Database` opened on the same directory | done | `bdcb067`, `b979165` | found in T035 review |

@@ -86,7 +86,7 @@ Rules the owner set (all still in force):
 
 ## 5. State at handover
 
-Tests: 1318 passed, 23 skipped before T044 (see `git log` for the latest run). Rust kernel: 21 tests.
+Tests: 1334 passed, 23 skipped (full suite, about 5 minutes). Rust kernel: 21 tests.
 
 Done in the last rounds (details in RESULTS R9-R17 and `docs/TASKS.md`):
 
@@ -110,14 +110,16 @@ Done in the last rounds (details in RESULTS R9-R17 and `docs/TASKS.md`):
   ranking bit for bit).
 - T042 four research papers checked against full text; MEMORY.md revised (R27 interleaves old and new
   material and orders replay by need times gain).
-- T044 single-writer lock on a database directory: see `git log --grep '^T044'` for whether it landed.
+- T044 single-writer lock: a database directory is opened by one `Database` at a time (OS lock on
+  `annex.lock`); a forked child can neither keep nor release the parent's lock. Windows branch
+  (`msvcrt.locking`) written but not yet run on Windows: run `tests/test_db_lock.py` there.
 
 ## 6. What is next
 
 In order of value (ids from `docs/TASKS.md`):
 
-1. **T044** if not landed: refuse a second `Database` on the same directory (two would each keep their
-   own state and corrupt the store silently).
+1. Run the suite on the new machine (WSL2) and confirm the counts above; run `tests/test_db_lock.py`
+   once natively on Windows Python too, since that is the only check of the Windows lock path.
 2. **T043 LongMemEval harness**: measure R22-R25 on a public benchmark, not only our own suites. Do not
    use LoCoMo for comparisons (answer-key problems, see the research note).
 3. **T036 R26** neighbours arrive together (session expansion, capped groups).
