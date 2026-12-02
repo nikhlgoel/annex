@@ -44,9 +44,9 @@ something outside the project).
 | T030 | Regex differential campaign and parser fixes | done | `044980b`, `69a2e20`, `a6757bc` |
 | T031 | Human-memory research and PROVE-M rules R22-R27 | done | `84962f2`, `9f90cb3` |
 | T032 | R22 source classes and R24 event time | done | `1f967fb` |
-| T033 | R23 supersede, never overwrite | active | |
-| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | active | `26498c1`, `b9b3771`, `2a90507`; book pages pending |
-| T035 | R25 activation as a scoped ranking prior | next | `docs/framework/MEMORY.md` |
+| T033 | R23 supersede, never overwrite | done | `30c9725`, `98d566d`, `3ac42f8` |
+| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | done | `26498c1`, `b9b3771`, `2a90507`, `845d7c9` |
+| T035 | R25 activation as a per-principal ranking prior | active | `docs/framework/MEMORY.md` |
 | T036 | R26 neighbours arrive together (session expansion, capped groups) | open | |
 | T037 | R27 revocable consolidation | open | |
 | T038 | Fast-pass choice under load: BLAS threads versus single-threaded kernels | open | RESULTS R13 correction |
