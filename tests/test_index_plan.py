@@ -403,3 +403,42 @@ def test_or_over_20000_records_is_exact_and_right_size(tmp_path):
         )  # fresh set
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("kind", ["flat", "hnsw"])
+def test_search_hits_identical_with_and_without_set_algebra(tmp_path, kind, monkeypatch):
+    """Answering $or/$not from the index changes the work done, never the hits (ids, score bits)."""
+    import numpy as np
+
+    from annex import Database
+    from annex.query import filter as filter_mod
+
+    rng = np.random.default_rng(0)
+    dim, n = 32, 3000
+    x = rng.normal(size=(n, dim)).astype(np.float32)
+    coll = Database(tmp_path / kind).create_collection("m", dim=dim, index=kind, metric="l2")
+    coll.upsert_many(
+        {"id": f"d{i}", "vector": x[i], "metadata": {"g": i % 10, "p": float(i)}} for i in range(n)
+    )
+    coll.delete("d7")
+    coll.upsert("d8", x[9], metadata={"g": 3, "p": 1.0})
+    filters = [
+        {"$or": [{"g": 3}, {"p": {"$lt": 100}}]},
+        {"$not": {"g": 3}},
+        {"$or": [{"g": 1}, {"$not": {"p": {"$gte": 50}}}]},
+        {"$and": [{"$or": [{"g": 2}, {"g": 5}]}, {"p": {"$lt": 1500}}]},
+        {"$not": {"$or": [{"g": 1}, {"g": 2}]}},
+        {"$or": [{"g": 4}, {"g": {"$exists": False}}]},  # one branch the index cannot answer
+    ]
+    queries = rng.normal(size=(30, dim)).astype(np.float32)
+
+    def run():
+        return [
+            [(h.id, float(h.score).hex()) for h in coll.search(q, k=10, filter=f).hits]
+            for f in filters
+            for q in queries
+        ]
+
+    with_sets = run()
+    monkeypatch.setattr(filter_mod.Filter, "has_boolean", property(lambda self: False))
+    assert run() == with_sets
