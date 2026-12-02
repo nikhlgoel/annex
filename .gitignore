@@ -32,3 +32,6 @@ MANIFEST.json
 *.log
 .env
 .DS_Store
+
+# Research papers: fetched by docs/research/fetch_papers.py, never committed (copyright)
+docs/research/papers/
