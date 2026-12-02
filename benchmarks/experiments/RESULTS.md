@@ -1218,3 +1218,64 @@ kernel. The kernel's 21 `cargo test` tests pass. Not yet green on this toolchain
 `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` on Python 3.14 (PyO3 0.23.5 supports up to 3.13), and
 `cargo clippy -D warnings` fails on a lint new in Rust 1.100 (`chunks_exact_to_as_chunks`,
 `kernel/src/core.rs:168-169`).
+
+## R19: LongMemEval retrieval, and what it says about neighbours (R26) (`benchmarks/experiments/longmemeval/lme.py`, `s-bge-small.json`, `s-r26-expansion.json`, `tests/test_longmemeval_harness.py`)
+
+**Setup.** `longmemeval_s_cleaned.json` (277,383,467 bytes, SHA-256 `d6f21ea9...a442`), 500 questions, of which
+the 30 abstention questions have no evidence and are skipped: 470 answerable. Each question's haystack
+(about 50 sessions, 550 turns for the first) is written into a fresh scoped collection, one record per turn,
+exact flat index, `BAAI/bge-small-en-v1.5` (384-d, normalised; the query side uses the model's retrieval
+prefix) on CPU. The ranking covers every turn of the haystack, and is scored against the dataset's own
+labels: sessions by `answer_session_ids`, turns by `has_answer`. No language model is involved, so this is
+retrieval, not answer accuracy. The metrics (recall_any, recall_all, ndcg) follow the benchmark's
+`eval_utils.py`, reimplemented because that file calls `np.asfarray`, which NumPy 2 removed; **they have
+not yet been checked against that script on the same rankings, so they are comparable between the variants
+below, not with published numbers.** The unit (one turn per record) is this harness's choice. Dataset and
+embedding model were downloaded for this round; the file is not committed (size).
+
+**Retrieval (470 questions).** One run, digests in `s-bge-small.json`:
+
+| Variant | session any@1 | any@5 | any@10 | session all@10 | turn any@10 | turn all@10 | turn ndcg@10 |
+|---|---|---|---|---|---|---|---|
+| BM25 | 0.849 | 0.953 | 0.970 | 0.891 | 0.860 | 0.679 | 0.638 |
+| dense | 0.885 | 0.985 | 0.985 | 0.966 | 0.917 | 0.736 | 0.647 |
+| hybrid (RRF) | 0.896 | 0.987 | 0.994 | 0.962 | 0.928 | 0.753 | 0.677 |
+
+Hybrid is best or tied on every column except session all@10 (dense 0.966, hybrid 0.962). The weak spots
+are multi-session turn all@10 (hybrid 0.529: evidence in several sessions, the lowest of any type) and
+single-session-preference turn any@10 (hybrid 0.867, BM25 only 0.433: the answer is a preference stated in
+different words). Time: BM25 and hybrid took 44 and 49 seconds for the 470 questions; the dense run took
+4,170 seconds, almost all of it embedding the turns of the haystacks (CPU, 16 threads).
+
+**The time filter was vacuous (R24).** The variant "only memories dated no later than the question's day"
+returned rankings identical to plain hybrid (same digest): in these files no haystack session is dated
+after its question's calendar day. (A cut-off at the question's own timestamp is wrong here: 41 of 470
+questions, nearly all temporal-reasoning, have an evidence session up to 23.4 hours after it, none on a later
+day, 0 of 890 evidence sessions.) So this benchmark cannot show a gain from an event-time range unless the
+range comes from the question's own words ("last week"), which the rule leaves to the client and which this
+harness does not resolve. **R24's reported gain remains unmeasured here.** R22 (source class), R23 (versions)
+and R25 (use history) need data this benchmark does not have, and are not measured by it.
+
+**R26: neighbours do not help as an always-on default.** The expansion test takes the hybrid ranking and, at
+an equal number of returned turns N, replaces the flat top-N by groups: each hit with the `forward` turns
+after it and the `backward` turns before it in its session, groups in rank order, cut at N turns. A first
+look at the first 30 questions (not committed) showed expansion ahead; **over all 470 it is not**:
+
+| Shape (forward, back) | N = 10 recall_all | N = 10 ndcg | N = 20 recall_all | N = 20 ndcg | words returned at N = 10 |
+|---|---|---|---|---|---|
+| flat (0, 0) | 0.753 | 0.677 | 0.853 | 0.696 | 1,611 |
+| (1, 0) | 0.704 | 0.587 | 0.838 | 0.614 | 1,831 |
+| (1, 1) | 0.679 | 0.565 | 0.823 | 0.595 | 1,929 |
+| (2, 0) | 0.668 | 0.553 | 0.808 | 0.581 | 1,646 |
+
+Of the 16 expanded shape-and-budget cells (four budgets, four shapes), one beats flat on recall_all, by 0.002 ((1, 1) at N = 40): noise. The thirty-question sample is a reminder of how little 30 questions decide. By
+question type the effect has a sign. Neighbours help **single-session** questions at small budgets
+(single-session-assistant, N = 10: flat 0.946, forward 2 gives 1.000; single-session-user, N = 10: 0.938 to
+0.953 with (1, 0); 56 and 64 questions) and hurt where the evidence is spread across sessions or time
+(multi-session N = 10: 0.529 to 0.479 with (1, 0); temporal-reasoning 0.740 to 0.638; knowledge-update
+0.861 to 0.833). A group spends budget on turns that are next to one match when the answer needs several
+matches. **Decision:** R26 is not built as a default behaviour. If it comes back it is a per-query option,
+or conditional on the query (expand only when one session dominates the candidates), and is judged by this
+same comparison; that conditional form has not been tested. Limits of this test: it counts turns returned,
+not tokens read by a model, and it scores retrieval of labelled evidence turns, so a neighbour that merely
+helps a reader understand the evidence is not rewarded.
