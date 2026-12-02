@@ -1324,6 +1324,24 @@ def _try_lock(fd: int) -> bool:
     return True
 
 
+#: lock descriptors this process holds, with the PID that took them. A forked child inherits the
+#: descriptors, and with them the parent's lock (flock belongs to the open file description), so it
+#: would keep the directory locked after the parent closes. The child closes its copies at fork, and
+#: never unlocks them: LOCK_UN on a shared description would release the parent's lock.
+_HELD_LOCKS: dict[int, int] = {}
+
+
+def _forget_inherited_locks() -> None:
+    for fd in list(_HELD_LOCKS):
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    _HELD_LOCKS.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_inherited_locks)
+
+
 def _acquire_directory_lock(path: Path) -> int:
     """Open ``<path>/annex.lock``, lock it and record the holder; return the descriptor.
 
@@ -1345,11 +1363,15 @@ def _acquire_directory_lock(path: Path) -> int:
     except BaseException:
         os.close(fd)
         raise
+    _HELD_LOCKS[fd] = os.getpid()
     return fd
 
 
 def _release_lock_fd(fd: int) -> None:
     """Unlock and close a descriptor from :func:`_acquire_directory_lock`. Runs once."""
+    if _HELD_LOCKS.get(fd) != os.getpid():
+        return  # a forked child's copy, already closed at fork; never unlock the parent's lock
+    del _HELD_LOCKS[fd]
     try:
         if sys.platform == "win32":
             os.lseek(fd, 0, os.SEEK_SET)

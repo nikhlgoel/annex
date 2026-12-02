@@ -201,3 +201,28 @@ def test_backup_copy_including_the_lock_file_opens_independently(tmp_path: Path)
     with Database(backup) as copy:
         assert copy["c"].get("a") is not None
     Database(src).close()  # the live directory is free again once its owner closed it
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork only")
+def test_a_forked_child_that_exits_does_not_release_the_parents_lock(tmp_path):
+    """flock belongs to the open file description, which fork shares. A child that exits normally
+    runs its exit-time finalizers; if those unlocked the inherited descriptor, the parent would lose
+    its lock while still writing, and a second process could open the same directory."""
+    path = tmp_path / "db"
+    script = f"""
+import os, subprocess, sys
+from annex import Database
+db = Database({str(path)!r})
+pid = os.fork()
+if pid == 0:
+    sys.exit(0)  # normal interpreter exit: atexit and weakref finalizers run in the child
+os.waitpid(pid, 0)
+probe = "from annex import Database\\nDatabase({str(path)!r})"
+r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+print("second-open-refused" if "DatabaseLockedError" in r.stderr else "second-open-ALLOWED")
+db.close()
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+    )
+    assert "second-open-refused" in out.stdout, (out.stdout, out.stderr)
