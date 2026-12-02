@@ -15,6 +15,8 @@ class CreateCollectionRequest(BaseModel):
     metric: str = "cosine"
     index: str = "hnsw"
     enable_text_index: bool = True
+    #: R23 (authority mode): existing ids cannot be overwritten, only superseded
+    immutable: bool = False
 
     @field_validator("metric")
     @classmethod
@@ -62,6 +64,14 @@ class PromoteRequest(BaseModel):
     to_scope: str = Field(..., max_length=128)
 
 
+class SupersedeRequest(BaseModel):
+    #: the record being corrected, and its scope (defaults to the document's scope or the caller's)
+    old_id: str = Field(..., min_length=1)
+    old_scope: str | None = Field(None, max_length=128)
+    #: the correction: a new id, written into the old record's scope
+    document: DocumentIn
+
+
 class UpsertResponse(BaseModel):
     upserted: int
     seq: int
@@ -79,6 +89,10 @@ class SearchRequest(BaseModel):
     #: R24 event-time range [time_from, time_to) (authority mode); either bound may be omitted
     time_from: str | None = Field(None, max_length=40)
     time_to: str | None = Field(None, max_length=40)
+    #: R23 (authority mode): the memory as it stood at this instant (RFC 3339 with an offset)
+    as_of: str | None = Field(None, max_length=40)
+    #: R23 (authority mode): also search superseded versions
+    include_superseded: bool = False
     ef: int | None = Field(None, ge=1, le=4096)
     weights: list[FiniteFloat] = Field(
         default_factory=lambda: [1.0, 1.0], min_length=2, max_length=2

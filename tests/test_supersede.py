@@ -421,3 +421,282 @@ def test_history_skips_erased_records_and_links_stay(coll, clock):
     assert v.get("c").provenance["supersedes"] == "b"
     with pytest.raises(NotFoundError):
         v.history("b")
+
+
+# ------------------------------------------------------------------------- 5. HTTP and MCP
+HTTP_ALICE = Principal("alice", write=("user:alice",), read=("user:alice",))
+HTTP_BOB = Principal("bob", write=("user:bob",), read=("user:bob",))
+HTTP_ROOT = Principal("root", admin=True)
+
+
+def fl(v):
+    return [float(x) for x in v]
+
+
+class HttpApi:
+    def __init__(self, tmp_path, who="alice", immutable=False):
+        pytest.importorskip("fastapi")
+        from fastapi.testclient import TestClient
+
+        from annex.authority import Authority, hash_key
+        from annex.server.app import create_app
+
+        principals = [HTTP_ALICE, HTTP_BOB, HTTP_ROOT]
+        auth = Authority([(p, hash_key(f"key-{p.id}")) for p in principals])
+        self.app = create_app(Database(tmp_path / "srv"), authority=auth)
+        self.c = TestClient(self.app, base_url="http://localhost", client=("127.0.0.1", 50000))
+        self.c.__enter__()
+        self.who = who
+        r = self.c.post(
+            "/v1/collections",
+            json={"name": "m", "dim": DIM, "index": "flat", "metric": "l2", "immutable": immutable},
+            headers=self.h("root"),
+        )
+        assert r.status_code == 201, r.text
+
+    def h(self, who=None):
+        return {"Authorization": f"Bearer key-{who or self.who}"}
+
+    def close(self):
+        self.c.__exit__(None, None, None)
+
+    def write(self, id_, v, text):
+        r = self.c.post(
+            "/v1/collections/m/documents",
+            json={"documents": [{"id": id_, "vector": fl(v), "text": text}]},
+            headers=self.h(),
+        )
+        assert r.status_code == 200, r.text
+
+    def supersede(self, old, id_, v, text):
+        r = self.c.post(
+            "/v1/collections/m/supersede",
+            json={
+                "old_id": old,
+                "document": {"id": id_, "vector": fl(v), "text": text},
+            },
+            headers=self.h(),
+        )
+        assert r.status_code == 200, r.text
+
+    def search(self, v, **kw):
+        r = self.c.post(
+            "/v1/collections/m/search",
+            json={"vector": fl(v), "k": 100, **kw},
+            headers=self.h(),
+        )
+        assert r.status_code == 200, r.text
+        return [h["id"] for h in r.json()["hits"]]
+
+
+class McpApi:
+    def __init__(self, tmp_path, who="alice"):
+        from annex.mcp import McpServer
+
+        db = Database(tmp_path / "db")
+        db.create_collection("m", dim=DIM, index="flat", metric="l2", scoped=True)
+        self.db = db
+        self.s = McpServer(db, HTTP_ALICE if who == "alice" else HTTP_BOB)
+        self.s.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            }
+        )
+        self.n = 0
+
+    def close(self):
+        pass
+
+    def raw(self, name, **args):
+        self.n += 1
+        r = self.s.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": self.n,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": {"collection": "m", **args}},
+            }
+        )
+        return r["result"]
+
+    def ok(self, name, **args):
+        r = self.raw(name, **args)
+        assert not r["isError"], r
+        return r["structuredContent"]
+
+    def write(self, id_, v, text):
+        self.ok("memory_write", id=id_, vector=fl(v), text=text)
+
+    def supersede(self, old, id_, v, text):
+        self.ok("memory_supersede", old_id=old, id=id_, vector=fl(v), text=text)
+
+    def search(self, v, **kw):
+        res = self.ok("memory_search", vector=fl(v), k=100, **kw)
+        return [h["id"] for h in res["hits"]]
+
+
+@pytest.fixture(params=["http", "mcp"])
+def api(request, tmp_path, clock):
+    a = HttpApi(tmp_path) if request.param == "http" else McpApi(tmp_path)
+    yield a
+    a.close()
+
+
+def test_knowledge_update_through_http_and_mcp(api, clock):
+    rng = random.Random(7)
+    chain: dict[str, list[str]] = {}
+    vectors: dict[str, np.ndarray] = {}
+    rec: dict[str, int] = {}
+    sup_at: dict[str, int] = {}
+    for i in range(12):
+        clock.now += rng.randint(1, 3_000_000)
+        f = f"f{i}"
+        vectors[f"{f}.0"] = vec(i)
+        api.write(f"{f}.0", vectors[f"{f}.0"], f"fact {f}")
+        chain[f] = [f"{f}.0"]
+        rec[f"{f}.0"] = clock.now
+    for f, n in [(f"f{i}", 1) for i in range(4)] + [("f0", 2)]:
+        clock.now += rng.randint(1, 3_000_000)
+        new = f"{f}.{n}"
+        vectors[new] = vec(int(f[1:]), jitter=0.02 * n)
+        api.supersede(chain[f][-1], new, vectors[new], f"fact {f} v{n}")
+        sup_at[chain[f][-1]] = clock.now
+        chain[f].append(new)
+        rec[new] = clock.now
+    end = clock.now
+    for f, ids in chain.items():
+        assert api.search(vec(int(f[1:])))[0] == ids[-1]
+        assert not set(api.search(vec(int(f[1:])))) & set(sup_at)
+    for _ in range(15):
+        t = rng.randint(T0 - 10, end + 10)
+        q = vec(rng.randint(0, 10**6))
+        want = sorted(
+            (v for v, r in rec.items() if r <= t and sup_at.get(v, t + 1) > t),
+            key=lambda v: float(np.sum((vectors[v] - q) ** 2)),
+        )
+        assert api.search(q, as_of=format_time(t)) == want
+    assert len(api.search(vec(1), include_superseded=True)) == len(rec)
+
+
+def test_http_history_validation_and_immutable(tmp_path, clock):
+    api = HttpApi(tmp_path, immutable=True)
+    try:
+        c = api.c
+        api.write("a", vec(1), "one")
+        clock.now += 1000
+        api.supersede("a", "b", vec(1), "two")
+        api.supersede("b", "c", vec(1), "three")
+        r = c.get("/v1/collections/m/documents/b/history", headers=api.h())
+        assert r.status_code == 200
+        chain = r.json()["history"]
+        assert [x["id"] for x in chain] == ["a", "b", "c"]
+        assert chain[0]["provenance"]["superseded_by"] == "b"
+        assert chain[2]["provenance"]["supersedes"] == "b"
+        # ids with a slash still work; a missing id is 404; another tenant's scope is 403
+        assert c.get("/v1/collections/m/documents/zz/history", headers=api.h()).status_code == 404
+        r = c.get(
+            "/v1/collections/m/documents/a/history",
+            params={"scope": "user:alice"},
+            headers=api.h("bob"),
+        )
+        assert r.status_code == 403
+        # the document route still serves a superseded record
+        assert c.get("/v1/collections/m/documents/a", headers=api.h()).json()["text"] == "one"
+        # immutable: overwrite is 409, superseding an already superseded record is 409
+        r = c.post(
+            "/v1/collections/m/documents",
+            json={"documents": [{"id": "a", "vector": fl(vec(1))}]},
+            headers=api.h(),
+        )
+        assert r.status_code == 409
+        r = c.post(
+            "/v1/collections/m/supersede",
+            json={"old_id": "a", "document": {"id": "d", "vector": fl(vec(1))}},
+            headers=api.h(),
+        )
+        assert r.status_code == 409
+        # naive time: 400 for search and for supersede, and nothing was written
+        before = api.search(vec(1), include_superseded=True)
+        r = c.post(
+            "/v1/collections/m/search",
+            json={"vector": fl(vec(1)), "as_of": "2026-01-01T00:00:00"},
+            headers=api.h(),
+        )
+        assert r.status_code == 400
+        r = c.post(
+            "/v1/collections/m/supersede",
+            json={
+                "old_id": "c",
+                "document": {"id": "e", "vector": fl(vec(1)), "time": "2026-01-01T00:00:00"},
+            },
+            headers=api.h(),
+        )
+        assert r.status_code == 400
+        assert api.search(vec(1), include_superseded=True) == before
+        assert (
+            c.get("/v1/collections/m/documents/c", headers=api.h()).json()["provenance"][
+                "superseded_by"
+            ]
+            is None
+        )
+        # another tenant cannot supersede into alice's scope
+        r = c.post(
+            "/v1/collections/m/supersede",
+            json={
+                "old_id": "c",
+                "old_scope": "user:alice",
+                "document": {"id": "e", "vector": fl(vec(1))},
+            },
+            headers=api.h("bob"),
+        )
+        assert r.status_code == 403
+    finally:
+        api.close()
+
+
+def test_http_without_authority_refuses_r23_fields(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from annex.server.app import create_app
+
+    app = create_app(Database(tmp_path / "s"))
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as c:
+        assert c.post("/v1/collections", json={"name": "m", "dim": DIM}).status_code == 201
+        for body in ({"as_of": "2026-01-01T00:00:00Z"}, {"include_superseded": True}):
+            r = c.post("/v1/collections/m/search", json={"vector": fl(vec(1)), **body})
+            assert r.status_code == 400, body
+        r = c.post(
+            "/v1/collections/m/supersede",
+            json={"old_id": "a", "document": {"id": "b", "vector": fl(vec(1))}},
+        )
+        assert r.status_code == 400
+        r = c.post("/v1/collections", json={"name": "i", "dim": DIM, "immutable": True})
+        assert r.status_code == 400
+
+
+def test_mcp_validation_history_and_refusals(tmp_path, clock):
+    api = McpApi(tmp_path)
+    api.write("a", vec(1), "one")
+    clock.now += 100
+    api.supersede("a", "b", vec(1), "two")
+    hist = api.ok("memory_history", id="b")["history"]
+    assert [x["id"] for x in hist] == ["a", "b"]
+    assert hist[0]["provenance"]["superseded_by"] == "b"
+    bad = api.raw("memory_search", vector=fl(vec(1)), as_of="2026-01-01T00:00:00")
+    assert bad["isError"] and bad["structuredContent"]["error"] == "SchemaError"
+    bad = api.raw("memory_search", vector=fl(vec(1)), as_of=5)
+    assert bad["isError"] and bad["structuredContent"]["error"] == "InvalidArguments"
+    again = api.raw("memory_supersede", old_id="a", id="z", vector=fl(vec(1)))
+    assert again["isError"] and again["structuredContent"]["error"] == "ConflictError"
+    assert api.ok("memory_get", id="z")["found"] is False
+    bad = api.raw("memory_supersede", old_id="b", id="y", vector=fl(vec(1)), time="noon")
+    assert bad["isError"] and api.ok("memory_get", id="y")["found"] is False
+    assert api.ok("memory_get", id="b")["record"]["provenance"]["superseded_by"] is None
+    ro = api.s
+    ro.read_only = True
+    res = api.raw("memory_supersede", old_id="b", id="y", vector=fl(vec(1)))
+    assert res["isError"] and res["structuredContent"]["error"] == "ReadOnly"

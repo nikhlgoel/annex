@@ -52,6 +52,7 @@ from .schemas import (
     PromoteRequest,
     SearchRequest,
     SearchResponse,
+    SupersedeRequest,
     UpsertRequest,
     UpsertResponse,
 )
@@ -342,6 +343,10 @@ def create_app(
         body: CreateCollectionRequest, principal: Principal | None = Depends(require_auth)
     ) -> dict[str, Any]:
         admin_only(principal)
+        if body.immutable and authority is None:
+            raise HTTPException(
+                status_code=400, detail="immutable collections need a principals file"
+            )
         coll = db.create_collection(
             body.name,
             body.dim,
@@ -349,6 +354,7 @@ def create_app(
             index=body.index,
             enable_text_index=body.enable_text_index,
             scoped=authority is not None,
+            immutable=body.immutable,
         )
         return coll.stats()
 
@@ -414,6 +420,24 @@ def create_app(
             for d in body.documents
         )
         return UpsertResponse(upserted=count, seq=coll.current_seq)
+
+    @app.get(
+        "/v1/collections/{name}/documents/{doc_id:path}/history",
+        tags=["documents"],
+        dependencies=auth,
+    )
+    def document_history(
+        name: str,
+        doc_id: str,
+        scope: str | None = None,
+        principal: Principal | None = Depends(require_auth),
+    ) -> dict[str, Any]:
+        """The versions of a fact, oldest first (R23; authority mode only). Registered before the
+        plain document route, so an id that ends in ``/history`` cannot be fetched by GET."""
+        if principal is None:
+            raise HTTPException(status_code=400, detail="history needs a principals file")
+        chain = scoped(name, principal).history(doc_id, scope=scope)
+        return {"history": [h.as_dict() for h in chain]}
 
     @app.get(
         "/v1/collections/{name}/documents/{doc_id:path}", tags=["documents"], dependencies=auth
@@ -492,6 +516,28 @@ def create_app(
             .as_dict()
         )
 
+    @app.post("/v1/collections/{name}/supersede", tags=["documents"], dependencies=auth)
+    def supersede(
+        name: str, body: SupersedeRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict[str, Any]:
+        """Replace a record by a correction that keeps the old one, marked (R23; authority mode)."""
+        if principal is None:
+            raise HTTPException(status_code=400, detail="supersede needs a principals file")
+        view = scoped(name, principal)
+        throttle(principal, "writes", 1)
+        d = body.document
+        doc = {
+            "id": d.id,
+            "vector": d.vector,
+            "metadata": d.metadata,
+            "text": d.text,
+            "if_version": d.if_version,
+            "scope": d.scope,
+            "source": d.source,
+            "time": d.time,
+        }
+        return view.supersede(body.old_id, doc, old_scope=body.old_scope).as_dict()
+
     @app.post(
         "/v1/collections/{name}/search",
         response_model=SearchResponse,
@@ -525,6 +571,8 @@ def create_app(
                 sources=body.sources,
                 time_from=body.time_from,
                 time_to=body.time_to,
+                as_of=body.as_of,
+                include_superseded=body.include_superseded,
                 **options,
             )
             hits = [
@@ -545,6 +593,8 @@ def create_app(
             refuse_authority_field("sources", body.sources)
             refuse_authority_field("time_from", body.time_from)
             refuse_authority_field("time_to", body.time_to)
+            refuse_authority_field("as_of", body.as_of)
+            refuse_authority_field("include_superseded", True if body.include_superseded else None)
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(

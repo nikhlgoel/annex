@@ -46,7 +46,7 @@ from .text.tokenizer import Tokenizer
 log = logging.getLogger("annex.mcp")
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-DESCRIPTOR_VERSION = 2
+DESCRIPTOR_VERSION = 3
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 _ID = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -84,8 +84,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "Search memory",
         "Search the memory records the caller is allowed to read, by text, by vector or both. "
         "Optional sources and time_from/time_to limit hits to some source classes and to the "
-        "event times in [time_from, time_to). Returns hits with their text, metadata and "
-        "provenance (scope, author, promoter, source class, event time).",
+        "event times in [time_from, time_to). By default superseded records are left out; "
+        "as_of (a time with a UTC offset or Z) searches the memory as it stood at that instant, "
+        "and include_superseded searches every stored version. Returns hits with their text, "
+        "metadata and provenance (scope, author, promoter, source class, event time, recorded "
+        "time, supersession links).",
         {
             "collection": _NAME,
             "text": {"type": "string", "maxLength": 65536},
@@ -96,6 +99,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "sources": {"type": "array", "items": _SOURCE, "maxItems": 4},
             "time_from": _TIME,
             "time_to": _TIME,
+            "as_of": _TIME,
+            "include_superseded": {"type": "boolean"},
         },
         ["collection"],
         read_only=True,
@@ -159,8 +164,41 @@ TOOLS: tuple[dict[str, Any], ...] = (
         destructive=False,
         idempotent=False,
     ),
+    _tool(
+        "memory_supersede",
+        "Supersede a memory record",
+        "Correct a record without losing it. Writes a new record (id, text or vector, optional "
+        "metadata, source, time) into the scope of the record named by old_id, which stays "
+        "stored and is marked superseded. Fails if old_id is already superseded or id exists.",
+        {
+            "collection": _NAME,
+            "old_id": _ID,
+            "id": _ID,
+            "text": {"type": "string", "maxLength": 1048576},
+            "vector": _VECTOR,
+            "metadata": {"type": "object"},
+            "scope": _SCOPE,
+            "source": _SOURCE,
+            "time": _TIME,
+        },
+        ["collection", "old_id", "id"],
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+    ),
+    _tool(
+        "memory_history",
+        "History of a memory record",
+        "List the versions of a record, oldest first: the records it superseded and those that "
+        "superseded it, in a scope the caller may read.",
+        {"collection": _NAME, "id": _ID, "scope": _SCOPE},
+        ["collection", "id"],
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+    ),
 )
-_MUTATING = frozenset({"memory_write", "memory_delete", "memory_promote"})
+_MUTATING = frozenset({"memory_write", "memory_delete", "memory_promote", "memory_supersede"})
 
 DESCRIPTOR_DIGEST = hashlib.sha256(
     json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
@@ -398,6 +436,8 @@ class McpServer:
             "memory_write": self._write,
             "memory_delete": self._delete,
             "memory_promote": self._promote,
+            "memory_supersede": self._supersede,
+            "memory_history": self._history,
         }
         self._schemas = {t["name"]: t["inputSchema"] for t in TOOLS}
 
@@ -573,6 +613,8 @@ class McpServer:
             sources=a.get("sources"),
             time_from=a.get("time_from"),
             time_to=a.get("time_to"),
+            as_of=a.get("as_of"),
+            include_superseded=a.get("include_superseded", False),
         )
         payload: dict[str, Any] = {"hits": [h.as_dict() for h in result.hits]}
         if "diagnostics" in result.plan:
@@ -623,3 +665,33 @@ class McpServer:
             a["id"], from_scope=a["from_scope"], to_scope=a["to_scope"]
         )
         return {"record": hit.as_dict()}
+
+    def _supersede(self, a: dict[str, Any]) -> dict[str, Any]:
+        text, vector = a.get("text") or None, a.get("vector")
+        if text is None and vector is None:
+            raise _ArgError("arguments: supply text or vector")
+        view = self._open(a["collection"])
+        if vector is None:
+            if self.embedder is None:
+                raise _ToolError(
+                    "SchemaError", "a vector or a server-side embedder is required to write"
+                )
+            vector = self._embed(text, view.collection.config.dim)
+        self.limiter.charge(self.principal, "writes")
+        hit = view.supersede(
+            a["old_id"],
+            {
+                "id": a["id"],
+                "vector": vector,
+                "text": a.get("text"),
+                "metadata": a.get("metadata"),
+                "source": a.get("source"),
+                "time": a.get("time"),
+            },
+            old_scope=a.get("scope"),
+        )
+        return {"record": hit.as_dict()}
+
+    def _history(self, a: dict[str, Any]) -> dict[str, Any]:
+        chain = self._open(a["collection"]).history(a["id"], scope=a.get("scope"))
+        return {"history": [h.as_dict() for h in chain]}

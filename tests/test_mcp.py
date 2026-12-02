@@ -230,14 +230,14 @@ def test_serve_survives_every_kind_of_bad_line(db):
 
 
 # ---------------------------------------------------------------- 3. descriptors
-GOLDEN_VERSION = 2
+GOLDEN_VERSION = 3
 # Changing any descriptor changes this digest. Do it on purpose: bump DESCRIPTOR_VERSION and
 # update both literals, so clients that pinned the old digest notice.
-GOLDEN_DIGEST = "e83d3e11848a7b878539868dcd8e525bbfb67ce2642753d37087e51400109e85"
+GOLDEN_DIGEST = "b41859e50468aa3b526f084bf66ec65b7bf0c9a7d9bd9b81adad482e199205f0"
 
 
 def test_descriptor_digest_is_pinned():
-    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 2
+    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 3
     assert DESCRIPTOR_DIGEST == GOLDEN_DIGEST
     again = hashlib.sha256(
         json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
@@ -257,6 +257,8 @@ def test_tools_list_is_identical_whoever_asks_and_whatever_the_data(db):
         "memory_write",
         "memory_delete",
         "memory_promote",
+        "memory_supersede",
+        "memory_history",
     ]
     for principal in (ALICE, VICTIM, ADMIN, LIMITED, READER):
         for read_only in (False, True):
