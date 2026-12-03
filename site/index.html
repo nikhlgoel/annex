@@ -344,10 +344,14 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
       <h3>Against hnswlib and FAISS</h3>
       <p>
         The same data, the same parameters, one thread, in one process. At about 0.97 recall Annex answers
-        <strong>1.9× slower than hnswlib</strong> and builds <strong>2.8× slower</strong>; against FAISS,
-        1.3× and 1.9×. Recall is equal or slightly higher at the same <code>ef</code>. What Annex adds on top
-        is the database: transactions, snapshots, filters inside the search, hybrid search, real erasure
-        and the agent-memory server. The remaining speed gap is the next piece of work.
+        <strong>1.5–1.7× slower than hnswlib</strong> and builds <strong>2.2–2.6× slower</strong>; against FAISS it is
+        level on queries (0.95–1.21×) and builds 1.5–1.75× slower. With a selective filter the picture changes:
+        FAISS's filtered HNSW drops to 0.41 recall at a 1% filter and hnswlib takes 3 ms, while Annex's planner
+        returns the exact answer in 0.14 ms; at a 50% filter Annex is the slowest (0.44 ms against 0.07–0.11 ms),
+        which is open work. What Annex adds on top is the database: transactions, snapshots, filters inside the
+        search, hybrid search, real erasure and the agent-memory server, and scores that are the same bits on
+        every machine. <a href="https://github.com/nikhlgoel/annex/blob/main/docs/COMPARISON.md">The full comparison,
+        with its caveats</a>.
       </p>
     </div>
 
@@ -355,14 +359,14 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
       <table>
         <thead><tr><th>At about 0.97 recall</th><th class="num">recall@10</th><th class="num">queries/sec</th><th class="num">p50</th><th class="num">build</th></tr></thead>
         <tbody>
-          <tr><td class="name">hnswlib</td><td class="num">0.967</td><td class="num">35772</td><td class="num">0.025 ms</td><td class="num">2.2 s</td></tr>
-          <tr><td class="name">FAISS HNSW</td><td class="num">0.966</td><td class="num">23704</td><td class="num">0.039 ms</td><td class="num">3.3 s</td></tr>
-          <tr class="hi"><td class="name">Annex, native graph</td><td class="num">0.970</td><td class="num">18609</td><td class="num">0.049 ms</td><td class="num">6.3 s</td></tr>
-          <tr><td class="name">Annex, Python graph</td><td class="num">0.970</td><td class="num">3156</td><td class="num">0.306 ms</td><td class="num">48.1 s</td></tr>
+          <tr><td class="name">hnswlib</td><td class="num">0.967</td><td class="num">37751</td><td class="num">0.025 ms</td><td class="num">2.2 s</td></tr>
+          <tr><td class="name">FAISS HNSW</td><td class="num">0.966</td><td class="num">24819</td><td class="num">0.036 ms</td><td class="num">3.3 s</td></tr>
+          <tr class="hi"><td class="name">Annex, native graph</td><td class="num">0.970</td><td class="num">22460</td><td class="num">0.041 ms</td><td class="num">5.3 s</td></tr>
+          <tr><td class="name">Annex, Python graph</td><td class="num">0.970</td><td class="num">3143</td><td class="num">0.300 ms</td><td class="num">50.5 s</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="caption">The second of two runs one after the other (the first agrees: 1.8× and 2.8×), on one machine, clustered 128-d data, cosine, m = 16, ef_construction = 200, k = 10, ef = 32. The machine's speed drifts between runs, so read the ratios within the table, not the absolute figures. Source: <code>benchmarks/experiments/perf/compare-hnsw-libs-avx2-2026-12-04.txt</code>; reproduce with <code>compare_hnsw_libs.py</code> (needs hnswlib and faiss-cpu).</p>
+    <p class="caption">Medians of three runs (a fourth, taken while the machine was busy, was dropped by a rule stated beforehand), on one machine, clustered 128-d data, cosine, m = 16, ef_construction = 200, k = 10, ef = 32. The machine's speed drifts between runs, so the ratios within a run are the honest figure. Source: <code>benchmarks/experiments/perf/compare-hnsw-libs-final-2026-12-04.txt</code>; reproduce with <code>compare_hnsw_libs.py</code> and <code>compare_aggregate.py</code> (need hnswlib and faiss-cpu).</p>
 
     <div class="col">
       <h3>The three results worth reading twice</h3>
