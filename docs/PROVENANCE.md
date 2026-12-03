@@ -21,9 +21,10 @@ time**. These exist for this repository:
 1. **GitHub's own records.** The repository's creation time and its event log belong to GitHub, not to the
    author. (They show that the repository is a single, continuous one and not a re-upload.)
 2. **Software Heritage**, the public, permanent archive of source code: a save request was accepted on
-   2026-12-03T16:47:53Z (request id 2722185). Once the snapshot is loaded it is kept permanently and carries its
-   own identifier and visit date. Browse it at
-   <https://archive.softwareheritage.org/browse/origin/?origin_url=https://github.com/nikhlgoel/annex>.
+   2026-12-03T16:47:53Z (request id 2722185) and the repository was archived at 2026-12-03T16:47:54Z, as snapshot
+   `swh:1:snp:232220d7554d7ea07922d686fc784fb06fb65cbc`. The archive keeps it permanently under that identifier
+   and visit date: <https://archive.softwareheritage.org/swh:1:snp:232220d7554d7ea07922d686fc784fb06fb65cbc>
+   (the history of visits: <https://archive.softwareheritage.org/browse/origin/?origin_url=https://github.com/nikhlgoel/annex>).
 3. **OpenTimestamps**, a proof anchored in the Bitcoin blockchain. [`provenance/main-60ff4c1.txt`](provenance/main-60ff4c1.txt)
    records the commit and tree above; its SHA-256 is
    `004bbd6e1e5256780f271681b408c09757f64513e7a9ba87531bc69e0b4b530f`, and
