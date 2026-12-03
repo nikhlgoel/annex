@@ -1,0 +1,33 @@
+# A rejected experiment: prefetching the rows of the next group while the current one is computed. NOT in the code.
+# python benchmarks/experiments/perf/native_graph_bench.py (ef = 32 and 64) and distances_per_insert.py, as in
+# avx2-gather-ab-2026-12-04.txt; alternating, three rounds, 20,000 x 128, 13th Gen Intel Core i5-13450HX.
+# "no prefetch" = the AVX2 kernel with the float32 transpose (0de1fe1); "prefetch" = the same plus one _mm_prefetch per
+# cache line of every row of the next group (and of the first group before the loop).
+# Result: no gain. Build 6.96 s without and 7.52 s with (medians 6.96 / 7.48: slightly worse); ef 32 queries equal
+# (18,426 / 18,270); ns per distance 62 against 66. The hypothesis that the loads wait on cache misses is not supported:
+# the matrix (10.2 MB) fits in this machine's 20 MiB of L3, and the out-of-order core appears to hide those loads.
+
+== round 1, AVX2 gather, no prefetch (0de1fe1)
+hnsw ef=32     recall@10= 0.977  qps= 18368.7  p50= 0.050ms  p95= 0.079ms  build=   6.94s
+hnsw ef=64     recall@10= 0.987  qps= 11433.6  p50= 0.081ms  p95= 0.117ms  build=   0.00s
+build 7.00 s | distances evaluated 112,541,130 = 5,627 per insert | 62 ns per distance
+== round 1, AVX2 gather + prefetch
+hnsw ef=32     recall@10= 0.977  qps= 18269.7  p50= 0.050ms  p95= 0.075ms  build=   7.52s
+hnsw ef=64     recall@10= 0.987  qps= 12157.4  p50= 0.079ms  p95= 0.109ms  build=   0.00s
+build 7.45 s | distances evaluated 112,541,130 = 5,627 per insert | 66 ns per distance
+== round 2, AVX2 gather, no prefetch (0de1fe1)
+hnsw ef=32     recall@10= 0.977  qps= 18425.7  p50= 0.051ms  p95= 0.073ms  build=   6.96s
+hnsw ef=64     recall@10= 0.987  qps= 11190.1  p50= 0.084ms  p95= 0.122ms  build=   0.00s
+build 6.99 s | distances evaluated 112,541,130 = 5,627 per insert | 62 ns per distance
+== round 2, AVX2 gather + prefetch
+hnsw ef=32     recall@10= 0.977  qps= 18315.4  p50= 0.050ms  p95= 0.074ms  build=   7.48s
+hnsw ef=64     recall@10= 0.987  qps= 11108.3  p50= 0.085ms  p95= 0.122ms  build=   0.00s
+build 7.50 s | distances evaluated 112,541,130 = 5,627 per insert | 67 ns per distance
+== round 3, AVX2 gather, no prefetch (0de1fe1)
+hnsw ef=32     recall@10= 0.977  qps= 19203.2  p50= 0.049ms  p95= 0.070ms  build=   6.96s
+hnsw ef=64     recall@10= 0.987  qps= 11148.7  p50= 0.084ms  p95= 0.117ms  build=   0.00s
+build 6.96 s | distances evaluated 112,541,130 = 5,627 per insert | 62 ns per distance
+== round 3, AVX2 gather + prefetch
+hnsw ef=32     recall@10= 0.977  qps= 17946.1  p50= 0.051ms  p95= 0.080ms  build=   7.48s
+hnsw ef=64     recall@10= 0.987  qps= 10904.0  p50= 0.085ms  p95= 0.118ms  build=   0.00s
+build 7.46 s | distances evaluated 112,541,130 = 5,627 per insert | 66 ns per distance

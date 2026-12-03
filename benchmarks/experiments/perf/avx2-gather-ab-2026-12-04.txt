@@ -1,0 +1,34 @@
+# Old kernel against new kernel, alternating, three rounds, for T057 (the canonical gather in AVX2).
+# python benchmarks/experiments/perf/native_graph_bench.py (lines for ef = 32 and 64) and distances_per_insert.py (first
+# line); 20,000 x 128 clustered, cosine, m = 16, ef_construction = 200, 200 queries, one thread.
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX (AVX2, no AVX-512), 16 threads, Python 3.14.4.
+# "old" = annex-kernel built from a16516a (the batched gather of T056, scalar arithmetic; sha256 prefix b5fe43a859a18a73);
+# "final" = the kernel of this commit (sha256 prefix 83279af1f35b0961). Recall and the distance count are identical.
+# Medians of three: build 8.37 s -> 5.98 s (-29%); ns per distance 74 -> 53; ef 32: 15,702 -> 18,366 queries/s (+17%, the
+# noisiest figure: new rounds 21,979 / 18,366 / 17,763), p50 0.059 -> 0.045 ms; ef 64: 9,344 -> 12,154 (+30%).
+# Compare within a round, not across days: the machine drifts.
+
+== round 1, old
+hnsw ef=32     recall@10= 0.977  qps= 15701.8  p50= 0.059ms  p95= 0.093ms  build=   8.33s
+hnsw ef=64     recall@10= 0.987  qps=  9344.4  p50= 0.103ms  p95= 0.138ms  build=   0.00s
+build 8.29 s | distances evaluated 112,541,130 = 5,627 per insert | 74 ns per distance
+== round 1, final
+hnsw ef=32     recall@10= 0.977  qps= 21979.3  p50= 0.043ms  p95= 0.062ms  build=   5.87s
+hnsw ef=64     recall@10= 0.987  qps= 12955.4  p50= 0.074ms  p95= 0.103ms  build=   0.00s
+build 5.95 s | distances evaluated 112,541,130 = 5,627 per insert | 53 ns per distance
+== round 2, old
+hnsw ef=32     recall@10= 0.977  qps= 16696.1  p50= 0.057ms  p95= 0.082ms  build=   8.37s
+hnsw ef=64     recall@10= 0.987  qps= 10439.4  p50= 0.092ms  p95= 0.123ms  build=   0.00s
+build 8.33 s | distances evaluated 112,541,130 = 5,627 per insert | 74 ns per distance
+== round 2, final
+hnsw ef=32     recall@10= 0.977  qps= 18366.3  p50= 0.045ms  p95= 0.066ms  build=   6.03s
+hnsw ef=64     recall@10= 0.987  qps= 12153.5  p50= 0.076ms  p95= 0.114ms  build=   0.00s
+build 5.98 s | distances evaluated 112,541,130 = 5,627 per insert | 53 ns per distance
+== round 3, old
+hnsw ef=32     recall@10= 0.977  qps= 14398.0  p50= 0.065ms  p95= 0.095ms  build=   8.52s
+hnsw ef=64     recall@10= 0.987  qps=  9328.6  p50= 0.101ms  p95= 0.149ms  build=   0.00s
+build 8.43 s | distances evaluated 112,541,130 = 5,627 per insert | 75 ns per distance
+== round 3, final
+hnsw ef=32     recall@10= 0.977  qps= 17762.6  p50= 0.052ms  p95= 0.082ms  build=   5.98s
+hnsw ef=64     recall@10= 0.987  qps= 12028.6  p50= 0.078ms  p95= 0.122ms  build=   0.00s
+build 6.02 s | distances evaluated 112,541,130 = 5,627 per insert | 53 ns per distance

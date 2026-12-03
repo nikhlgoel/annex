@@ -1,0 +1,9 @@
+# python benchmarks/experiments/perf/graph_digest.py                         (the final kernel of T057)
+# ANNEX_KERNEL_ISA=scalar python benchmarks/experiments/perf/graph_digest.py (the scalar canonical gather)
+# 2026-12-04, WSL2, Python 3.14.4, annex-kernel 0.3.0; 3,000 x 128 clustered, cosine, m = 16, ef_construction = 100.
+# The digest covers every neighbour list at every level. Equal digests: the AVX2 gather builds the same graph.
+
+default:
+graph digest 6701736d210593ba6d9c9399 | distance calls 11173084
+scalar:
+graph digest 6701736d210593ba6d9c9399 | distance calls 11173084

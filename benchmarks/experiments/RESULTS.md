@@ -1443,3 +1443,59 @@ decision.
 is right in **18 of 20** cases (R23: 17): the two misses are the 50% filter at 1,000 and 2,000 vectors (the graph is 1.4x and
 2.1x faster; the small-collection rule forces the scan), and the miss at 4,000 vectors with no filter is gone. The planner's constants stay as
 they are.
+
+## R25: the canonical gather in AVX2 (T057; `perf/avx2-gather-ab-2026-12-04.txt`, `perf/gather-micro-2026-12-04.txt`, `perf/prefetch-ab-2026-12-04.txt`, `perf/graph-digest-2026-12-04.txt`, `perf/compare-hnsw-libs-avx2-2026-12-04.txt`)
+
+R24 left the build bound by the canonical float64 distance (5,627 evaluations per insert at 72 ns). `canon_lanes` now
+has an AVX2 form (`kernel/src/core.rs`, `avx2::canon_groups`). Each row is read four floats at a time with a converting
+load, which widens to float64 without a shuffle; four rows are transposed as a 4 x 4 block of doubles, so that one vector
+holds the same coordinate of four rows; that vector is added into a vector of four running sums, one lane per row. Each
+lane is still its own sequential chain of widen, subtract (L2), multiply, add, each rounded as IEEE double, with no fused
+multiply-add, so every lane holds the bits the scalar chain holds. `canon_gather` runs 16 rows (two groups of eight) per
+call where it can, because more independent chains of additions in flight hide more of the add latency; a short last
+group runs as a full group whose spare lanes are dropped (a lone row's chain is latency bound). The scalar form is kept
+as the reference and the fallback, and `ANNEX_KERNEL_ISA=scalar` selects it.
+
+**Bit identity.** Unit tests compare the AVX2 sums with the scalar function bit for bit for one, two and four groups at
+every dimension 0 to 70 and five larger ones, and at extreme values (infinities, NaN, subnormals, products near
+overflow); `canon_gather` is checked at every batch size at dimension 128. Five deliberate mistakes (a wrong transpose
+half, a skipped tail coordinate, a fused multiply-add, the second group reading the first group's keys, the second half of
+a group reading the first half's rows) each fail them. At the engine level a graph built with
+`ANNEX_KERNEL_ISA=scalar` and one built with AVX2 have the same digest (`perf/graph_digest.py`,
+`perf/graph-digest-2026-12-04.txt`: 3,000 x 128, `m` = 16) and the same count of distance evaluations, and the 22
+differential tests and the kernel tests pass under both.
+
+**Measured, the kernel of T056 against this one, alternating, three rounds** (medians; 20,000 x 128): build 8.37 s to
+5.98 s (-29%); time per distance (build time over distance count) 74 ns to 53 ns; at ef = 64, 9,344 to 12,154 queries/s
+(+30%); at ef = 32, 15,702 to 18,366 (+17%, with the widest spread: the new rounds were 21,979, 18,366 and 17,763);
+recall identical. **How it got there** (`gather-micro-2026-12-04.txt`, one canonical distance in isolation, ns, 4,096
+random rows): the scalar kernel 45.0; AVX2 with an 8 x 8 float32 transpose 35.3 (a first version, not kept); widening in
+the load and transposing doubles 28.1; two groups per call 23.8; four groups 25.6 (so two). The float32 transpose of the
+first version was worth less than its instruction count promised, because widening a transposed vector needs shuffles of
+its own.
+
+**A rejected experiment** (`prefetch-ab-2026-12-04.txt`): a first reading of the small gain of that first version was
+that the loads wait for cache misses (the rows a neighbour list names are scattered through a 10.2 MB matrix, eight
+cache lines each), so the rows of the next group were prefetched. It did not help: build 6.96 s without and 7.48 s
+with, queries equal, 62 ns against 66 ns per distance. The matrix fits in the 20 MiB L3 and the out-of-order core
+appears to hide those loads, so the hypothesis is not supported and the prefetch is not in the code.
+
+**Against hnswlib and FAISS again** (`compare-hnsw-libs-avx2-2026-12-04.txt`, two runs one after the other, the setup of
+R23; ratios within each run, hnswlib the reference): the build is **2.84x** slower than hnswlib's in both runs (6.14 s
+against 2.16 s, 6.27 s against 2.21 s), **which meets the target of issue #42 (within 3x), narrowly**; queries at about
+0.97 recall are 1.8x and 1.9x slower (1.95x and 1.97x at ef = 64), within the target of a third of its speed. Against
+FAISS `IndexHNSWFlat`: 1.2x and 1.3x slower to query, 2.1x and 1.9x to build. Annex's recall is equal or slightly higher
+at every beam width. The Python graph in the same runs: 3,255 and 3,156 queries per second, 47.5 s and 48.1 s to build.
+The native graph is therefore about 6x faster than the Python graph to query and 7.7x to build in the same process
+(Python 3.12 here; the Python 3.14 harness of R22 gives a Python graph that builds in 77.6 s).
+
+**Re-measured on the same kernel.** `native_graph_bench.py` (`native-graph-n20000-d128-avx2-2026-12-04.txt`): ef = 32
+recall 0.977 at 19,724 queries/s (p50 0.045 ms), ef = 256 recall 0.997 at 3,833, build 5.99 s. The crossover with the
+exact scan (`crossover-avx2-2026-12-04.txt`) is now about 500 vectors (a tie), the graph is 1.3x faster at 1,000, 3.6x at
+4,000, 5.7x at 8,000 and 11.4x at 16,000; the planner (`planner-probe-avx2-2026-12-04.txt`) is right in the same 18 of 20
+cases as before, with the same two misses (a 50% filter at 1,000 and 2,000 vectors), and its constants stay.
+
+**What is left.** The distance is now 53 ns of the build's time per distance, of which the isolated distance accounts for
+about 24 to 37 ns by batch size; the rest is the graph code around it (heaps, the visited set, the neighbour heuristic),
+which is the next thing to profile. The fixed-lane float32 construction distance (ADR 0009 decision (b)) would change
+every graph once and is still deferred; with the build inside the target it is no longer needed for that.
