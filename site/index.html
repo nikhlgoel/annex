@@ -258,9 +258,9 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
         Watch the <strong>query plan panel</strong>: with 40 documents the planner picks an
         exact scan, because a single vectorised pass beats a graph walk at that size. Tick
         <em>pad the corpus</em>: the planner leaves its small-collection rule and compares
-        costs. At <em>ef = 64</em> the scan is still cheaper (the graph wins from about 14,900
-        documents); choose <em>ef = 8</em> and it switches to the graph — the same decision the
-        Python engine makes, for the same reason.
+        costs. This demo uses a simplified planner (the engine's also weighs the cost of testing
+        a filter, and its constants differ): at <em>ef = 64</em> the scan is still cheaper up to
+        about 14,900 documents, and with <em>ef = 8</em> it switches to the graph.
       </p>
       <p>
         One honest caveat: the demo embeds text with a deterministic <em>hashing</em>

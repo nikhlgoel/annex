@@ -1,0 +1,28 @@
+# python benchmarks/experiments/perf/planner_probe.py     (the engine end to end: Collection.search)
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.3.0 (native graph), one run, one thread, p50 per query.
+# For each size and filter the strategy is forced to the exact scan and to the graph (as tests/test_collection.py does,
+# through the planner's constants), then left to the planner. "WRONG" means the strategy the planner picked was more
+# than 15% slower than the other one. Metadata g = i % 100; filters: none, g < 50 (50%), g < 10 (10%), g = 5 (1%).
+
+kernel: rust native_graph=True | dim=128 k=10 queries=150, cosine, one thread
+     n filter |  exact ms  graph ms |  planner picks      ms | verdict
+  1000   none |     0.086     0.118 |     exact_scan   0.075 | ok
+  1000    50% |     0.585     0.418 |     exact_scan   0.571 | WRONG: ann_graph is 1.4x faster
+  1000    10% |     0.117     0.294 |     exact_scan   0.117 | ok
+  1000     1% |     0.055     0.282 |     exact_scan   0.057 | ok
+  2000   none |     0.129     0.164 |     exact_scan   0.100 | ok
+  2000    50% |     0.988     0.529 |     exact_scan   0.950 | WRONG: ann_graph is 1.9x faster
+  2000    10% |     0.123     0.431 |     exact_scan   0.141 | ok
+  2000     1% |     0.094     0.556 |     exact_scan   0.093 | ok
+  4000   none |     0.135     0.162 |      ann_graph   0.151 | WRONG: exact_scan is 1.2x faster
+  4000    50% |     1.720     0.583 |      ann_graph   0.584 | ok
+  4000    10% |     0.141     0.650 |     exact_scan   0.151 | ok
+  4000     1% |     0.083     1.011 |     exact_scan   0.080 | ok
+  8000   none |     0.209     0.168 |      ann_graph   0.160 | ok
+  8000    50% |     3.237     0.622 |      ann_graph   0.600 | ok
+  8000    10% |     0.180     1.592 |     exact_scan   0.176 | ok
+  8000     1% |     0.081     1.989 |     exact_scan   0.084 | ok
+ 16000   none |     0.351     0.184 |      ann_graph   0.167 | ok
+ 16000    50% |     6.477     0.700 |      ann_graph   0.682 | ok
+ 16000    10% |     0.268     1.872 |     exact_scan   0.268 | ok
+ 16000     1% |     0.089     3.511 |     exact_scan   0.094 | ok
