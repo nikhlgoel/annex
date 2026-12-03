@@ -696,7 +696,8 @@ class Collection:
 
             return allow_exact
         if filt.always_true:
-            bits = self._live_view(snap).bits
+            view = self._live_view(snap)
+            bits = view.bits
 
             def allow_visible(key: int) -> bool:
                 try:
@@ -704,6 +705,8 @@ class Collection:
                 except IndexError:  # a version being written right now: born after ``snap``
                     return False
 
+            # the same test as an array, so a native graph search needs no callback into Python
+            allow_visible.mask = view.mask  # type: ignore[attr-defined]
             return allow_visible
 
         versions = self._versions

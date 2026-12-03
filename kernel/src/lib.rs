@@ -7,16 +7,20 @@
 //! no Python in the loop.
 
 pub mod core;
+pub mod graph;
 pub mod simd;
 
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
 use numpy::{Element, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::core::{
     canon_gather as canon_gather_rows, fast_gather as fast_gather_rows,
     fast_scan as fast_scan_rows, row_norms as row_norms_of, top_k, KernelError, Metric,
 };
+use crate::graph::{Allow, Graph, GraphError};
 use crate::simd::{available_isas, selected_isa, Isa};
 
 /// `(indices, values)` as returned by [`select`].
@@ -152,11 +156,198 @@ fn select<'py>(
     Ok((PyArray1::from_vec(py, idx), PyArray1::from_vec(py, val)))
 }
 
+fn graph_err(err: GraphError) -> PyErr {
+    match err {
+        GraphError::UnknownKey(_) => PyKeyError::new_err(err.to_string()),
+        GraphError::RowOutOfBounds { .. } => PyIndexError::new_err(err.to_string()),
+        GraphError::Shape(_) => PyValueError::new_err(err.to_string()),
+    }
+}
+
+/// A native HNSW graph (ADR 0009): the same graph `annex.index.hnsw.HNSWIndex` builds, neighbour
+/// list for neighbour list, with `add`, `search`, `remove` and `purge` each crossing the boundary
+/// once. The vectors stay in the caller's matrix; a key is a row index.
+///
+/// One lock guards the graph. A thread that finds it taken waits with the GIL released, so a search
+/// that calls back into Python (an `allow` callable) cannot deadlock a writer on another thread.
+#[pyclass(name = "HnswGraph", module = "annex_kernel")]
+struct PyGraph {
+    inner: Mutex<Graph>,
+}
+
+impl PyGraph {
+    fn lock(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
+        loop {
+            match self.inner.try_lock() {
+                Ok(guard) => return guard,
+                Err(TryLockError::Poisoned(p)) => return p.into_inner(),
+                Err(TryLockError::WouldBlock) => py.allow_threads(std::thread::yield_now),
+            }
+        }
+    }
+}
+
+#[pymethods]
+impl PyGraph {
+    #[new]
+    #[pyo3(signature = (dim, metric, m, m_max0, ef_construction))]
+    fn new(
+        dim: usize,
+        metric: u8,
+        m: usize,
+        m_max0: usize,
+        ef_construction: usize,
+    ) -> PyResult<Self> {
+        let metric = metric_from(metric)?;
+        if dim == 0 || m < 2 || m_max0 < m || ef_construction < m {
+            return Err(PyValueError::new_err(
+                "need dim >= 1, m >= 2, m_max0 >= m and ef_construction >= m",
+            ));
+        }
+        Ok(PyGraph { inner: Mutex::new(Graph::new(dim, metric, m, m_max0, ef_construction)) })
+    }
+
+    /// Insert `key` (its row of `data` already written) at `level`; an existing key is unlinked first.
+    fn add(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        key: u32,
+        level: usize,
+    ) -> PyResult<()> {
+        let (rows, cols) = matrix(&data)?;
+        let mut g = self.lock(py);
+        if cols != g.dim() {
+            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
+        }
+        let g = &mut *g;
+        py.allow_threads(|| g.add(rows, key, level)).map_err(graph_err)
+    }
+
+    /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
+    fn remove(&self, py: Python<'_>, key: u32) -> PyResult<()> {
+        self.lock(py).remove(key).map_err(graph_err)
+    }
+
+    /// Remove `key` and reconnect what pointed at it. Call before the vector is wiped.
+    fn purge(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>, key: u32) -> PyResult<()> {
+        let (rows, _) = matrix(&data)?;
+        let mut g = self.lock(py);
+        let g = &mut *g;
+        py.allow_threads(|| g.purge(rows, key)).map_err(graph_err)
+    }
+
+    /// The `k` nearest accepted keys as `(key, canonical distance)`. `mask` (a bool array indexed by
+    /// key) accepts without calling back into Python; `allow` is a callable for anything else.
+    #[pyo3(signature = (data, query, k, ef, allow=None, mask=None, acorn=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        query: PyReadonlyArray1<'_, f32>,
+        k: usize,
+        ef: usize,
+        allow: Option<Bound<'_, PyAny>>,
+        mask: Option<PyReadonlyArray1<'_, bool>>,
+        acorn: bool,
+    ) -> PyResult<Vec<(u32, f64)>> {
+        let (rows, cols) = matrix(&data)?;
+        let q = contiguous(&query, "query")?;
+        let mut g = self.lock(py);
+        if cols != g.dim() {
+            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
+        }
+        let g = &mut *g;
+        if let Some(callback) = allow {
+            // arbitrary predicate: run with the GIL, call it for each candidate that could be returned
+            let mut failure: Option<PyErr> = None;
+            let mut call = |key: u32| -> bool {
+                if failure.is_some() {
+                    return false;
+                }
+                match callback.call1((key,)).and_then(|v| v.is_truthy()) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        failure = Some(e);
+                        false
+                    }
+                }
+            };
+            let found = g.search(rows, q, k, ef, &mut Allow::Callback(&mut call), acorn);
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            return found.map_err(graph_err);
+        }
+        match mask {
+            Some(m) => {
+                let m = contiguous(&m, "mask")?;
+                py.allow_threads(|| g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn))
+            }
+            None => py.allow_threads(|| g.search(rows, q, k, ef, &mut Allow::All, acorn)),
+        }
+        .map_err(graph_err)
+    }
+
+    /// The neighbours of `key` on `level`.
+    fn neighbors(&self, py: Python<'_>, key: u32, level: usize) -> Vec<u32> {
+        self.lock(py).neighbors(key, level)
+    }
+
+    /// The top level of `key`; `KeyError` if it has no node.
+    fn level_of(&self, py: Python<'_>, key: u32) -> PyResult<usize> {
+        self.lock(py).level_of(key).map_err(graph_err)
+    }
+
+    fn contains(&self, py: Python<'_>, key: u32) -> bool {
+        self.lock(py).contains(key)
+    }
+
+    #[getter]
+    fn entry_point(&self, py: Python<'_>) -> Option<u32> {
+        self.lock(py).entry_point()
+    }
+
+    #[getter]
+    fn max_level(&self, py: Python<'_>) -> i32 {
+        self.lock(py).max_level()
+    }
+
+    /// Live nodes minus deleted ones.
+    #[getter]
+    fn size(&self, py: Python<'_>) -> usize {
+        self.lock(py).size()
+    }
+
+    /// Nodes in the graph, deleted ones included.
+    #[getter]
+    fn nodes(&self, py: Python<'_>) -> usize {
+        self.lock(py).nodes()
+    }
+
+    #[getter]
+    fn deleted(&self, py: Python<'_>) -> usize {
+        self.lock(py).deleted_count()
+    }
+
+    #[getter]
+    fn distance_calls(&self, py: Python<'_>) -> u64 {
+        self.lock(py).distance_calls()
+    }
+
+    /// `(sum of the degrees on level 0, nodes on level 0)`.
+    fn degree_sum_l0(&self, py: Python<'_>) -> (u64, usize) {
+        self.lock(py).degree_sum_l0()
+    }
+}
+
 /// Native kernels for Annex. Importing this module is optional - see
 /// `annex.kernel`, which falls back to NumPy when it is not installed.
 #[pymodule]
 fn annex_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add_class::<PyGraph>()?;
     m.add_function(wrap_pyfunction!(fast_gather, m)?)?;
     m.add_function(wrap_pyfunction!(fast_scan, m)?)?;
     m.add_function(wrap_pyfunction!(canon_gather, m)?)?;
