@@ -51,7 +51,7 @@ something outside the project).
 | T037 | R27 revocable consolidation | open | |
 | T038 | Fast-pass choice under load: BLAS threads versus single-threaded kernels | open | RESULTS R13 correction |
 | T039 | NEON kernel tested on aarch64 (cross build plus qemu) | open | |
-| T040 | Product quantisation bit-reproducible across thread counts | open | |
+| T040 | Product quantisation bit-reproducible across thread counts | partly done | measured: on this machine (OpenBLAS 0.3.34) the trained codebooks, the codes and the ADC scores are bit-identical for 1 to 16 BLAS threads and for every batch shape (1 to 4,096 vectors), so the hazard in issue #33 is not reproduced here; guarded by `tests/test_pq_reproducible.py` (9 tests; the thread test is shown to fail when a thread-dependent step is injected). Open: the matrix products come from BLAS, so their bits belong to the machine; a difference between CPUs or BLAS builds needs another x86 and the ARM machine, and a fix would be a canonical (kernel) form of the PQ distances, at a cost to be measured |
 | T041 | Per-scope version sequences (closes the write-volume side channel) | open | PROVE hazard register |
 | T042 | Full texts of unverified research sources | active | four read (`46e06d5`, `003ec93`); the rest wait on files from the user |
 | T043 | LongMemEval harness: measure memory rules on a public benchmark | done | harness, 14 tests and the full S run (470 questions): RESULTS R19, `benchmarks/experiments/longmemeval/`. Measures retrieval, and R24 and R26 only in part; R22, R23 and R25 need data the benchmark lacks. Metrics checked against the official script: 0 mismatches in 96,000 random comparisons |
