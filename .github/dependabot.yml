@@ -6,6 +6,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # keep the ranges in pyproject.toml wide: raise a minimum only when the new version needs it,
+    # not to the latest release (the floors are what users on older versions can still install)
+    versioning-strategy: increase-if-necessary
     labels: ["type:chore", "area:deps"]
     groups:
       dev-tooling:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..errors import QueryError
 
@@ -61,7 +62,7 @@ class _Set:
 
 
 # AST: ("set", _Set) | ("cat", [..]) | ("alt", [..]) | ("rep", node, lo, hi|None) | ("bol",) | ("eol",)
-_EMPTY = ("cat", [])
+_EMPTY: tuple[str, list[Any]] = ("cat", [])
 
 
 def _ascii_digits(s: str) -> bool:
@@ -147,7 +148,8 @@ class _Parser:
         if c.lower() in _CLASSES:
             return _Set(named=(c,))
         if c in _ESCAPES:
-            if c == "0" and self.peek() is not None and self.peek() in "01234567":
+            following = self.peek()
+            if c == "0" and following is not None and following in "01234567":
                 raise self.fail("octal escapes are not supported")
             ch = _ESCAPES[c]
             return _Set(ranges=((ch, ch),))

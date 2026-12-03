@@ -213,8 +213,10 @@ print(result.plan)  <span class="c"># EXPLAIN: which strategy was chosen, and wh
       <p>
         Watch the <strong>query plan panel</strong>: with 40 documents the planner picks an
         exact scan, because a single vectorised pass beats a graph walk at that size. Tick
-        <em>pad the corpus</em> and it switches to the graph — the same decision the Python
-        engine makes, for the same reason.
+        <em>pad the corpus</em>: the planner leaves its small-collection rule and compares
+        costs. At <em>ef = 64</em> the scan is still cheaper (the graph wins from about 14,900
+        documents); choose <em>ef = 8</em> and it switches to the graph — the same decision the
+        Python engine makes, for the same reason.
       </p>
       <p>
         One honest caveat: the demo embeds text with a deterministic <em>hashing</em>
@@ -240,6 +242,7 @@ print(result.plan)  <span class="c"># EXPLAIN: which strategy was chosen, and wh
           <option value="modern">year ≥ 2014</option>
         </select>
         <select id="ef" aria-label="Beam width">
+          <option value="8">ef = 8</option>
           <option value="16">ef = 16</option>
           <option value="64" selected>ef = 64</option>
           <option value="256">ef = 256</option>
@@ -253,7 +256,7 @@ print(result.plan)  <span class="c"># EXPLAIN: which strategy was chosen, and wh
     </div>
 
     <p class="demo-note">
-      <label><input type="checkbox" id="pad"> pad the corpus with 2,400 synthetic documents (crosses the planner's threshold)</label>
+      <label><input type="checkbox" id="pad"> pad the corpus with 2,400 synthetic documents (past the 2,000-document small-collection rule)</label>
       &nbsp;·&nbsp; indexing <span id="corpus-size">40 documents</span>
       &nbsp;·&nbsp; try:
       <button class="ghost" data-query="consensus leader election replicated log" type="button">consensus</button>

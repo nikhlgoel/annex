@@ -140,9 +140,13 @@ jobs:
               const padded = new m.MiniAnnex();
               m.CORPUS.forEach(d => padded.upsert(d));
               m.synthetic(2400).forEach(d => padded.upsert(d));
-              const p = padded.search({ text: 'consensus', k: 3 });
-              if (p.plan.vector_stage !== 'ann_graph') {
-                throw new Error('planner should choose the graph at ' + padded.size + ' docs');
+              const wide = padded.search({ text: 'consensus', k: 3, ef: 64 });
+              if (wide.plan.vector_stage !== 'exact_scan') {
+                throw new Error('at ef 64 the scan is cheaper until about 14,900 docs, got ' + wide.plan.vector_stage + ' at ' + padded.size);
+              }
+              const narrow = padded.search({ text: 'consensus', k: 3, ef: 8 });
+              if (narrow.plan.vector_stage !== 'ann_graph') {
+                throw new Error('planner should choose the graph at ef 8 with ' + padded.size + ' docs');
               }
               console.log('demo ok:', r.hits.map(h => h.id).join(', '));
             }).catch(e => { console.error(e); process.exit(1); });

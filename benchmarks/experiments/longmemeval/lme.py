@@ -12,9 +12,9 @@ What this measures and what it does not (also in RESULTS and MEMORY.md):
 * Metrics are recall_any@k, recall_all@k and ndcg@k with the definitions of the benchmark's own
   ``eval_utils.py``, reimplemented here (that file calls ``np.asfarray``, removed in NumPy 2). Turn
   to session conversion follows its rule: k is in units, and grows until k distinct sessions are
-  covered. Numbers are comparable to the published ones only after this file has been checked
-  against that script on the same rankings; until then they are comparable between the variants of
-  one run, not with the paper.
+  covered. ``check_against_official.py`` runs both implementations on random rankings (0 mismatches
+  in 96,000 comparisons, RESULTS R19). What still differs from a paper's setup is not the metric but
+  the unit indexed, the embedder and the text, so compare with published numbers with care.
 * The 30 abstention questions (``question_id`` ends in ``_abs``) have no evidence and are skipped,
   as the benchmark's retrieval evaluation does.
 * The units indexed (one turn per record, text ``content``) are this harness's choice; the benchmark

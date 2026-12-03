@@ -650,7 +650,7 @@ class ScopedCollection:
         bad = [k for k in meta if isinstance(k, str) and k.startswith(RESERVED)]
         if bad:
             raise SchemaError(f"metadata keys starting with {RESERVED!r} are reserved: {bad}")
-        reserved = {"_scope": scope, "_by": self.principal.id, "_source": source}
+        reserved: dict[str, Any] = {"_scope": scope, "_by": self.principal.id, "_source": source}
         if doc.get("time") is not None:
             reserved["_time"] = parse_time(doc["time"])
         return {
@@ -812,9 +812,10 @@ class ScopedCollection:
             if not isinstance(prev, str) or prev in seen:
                 break
             seen.add(prev)
-            cur = self.collection.get(compose_id(scope, prev))
-            if cur is None:
+            found = self.collection.get(compose_id(scope, prev))
+            if found is None:
                 break
+            cur = found
             before.append(cur)
         after: list[Hit] = []
         cur = start
@@ -823,9 +824,10 @@ class ScopedCollection:
             if not isinstance(nxt, str) or nxt in seen:
                 break
             seen.add(nxt)
-            cur = self.collection.get(compose_id(scope, nxt))
-            if cur is None:
+            found = self.collection.get(compose_id(scope, nxt))
+            if found is None:
                 break
+            cur = found
             after.append(cur)
         return [self._hit(h) for h in [*reversed(before), start, *after]]
 
