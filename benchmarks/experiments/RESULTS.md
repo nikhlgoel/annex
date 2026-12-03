@@ -1499,3 +1499,40 @@ cases as before, with the same two misses (a 50% filter at 1,000 and 2,000 vecto
 about 24 to 37 ns by batch size; the rest is the graph code around it (heaps, the visited set, the neighbour heuristic),
 which is the next thing to profile. The fixed-lane float32 construction distance (ADR 0009 decision (b)) would change
 every graph once and is still deferred; with the build inside the target it is no longer needed for that.
+
+## R26: where the graph build spends its time (T058; `perf/graph-profile-2026-12-04.txt`, `perf/variable-groups-ab-2026-12-04.txt`, `perf/fma-broadcast-rejected-2026-12-04.txt`)
+
+R25 ended with "profile the graph code". No sampling profiler is installed here (no perf, no valgrind), so the graph has
+cycle counters (rdtsc) that are compiled only with `--features prof`, and an ignored test, `graph::tests::profile`, that
+builds the 20,000 x 128 benchmark graph and prints the breakdown (`perf/export_profile_data.py` writes its input). The
+counters cost time (6.4 s profiled against 5.6 s), so the figures are proportions.
+
+**Where a build goes.** Gathers (the canonical distances) are **57%** of it: the beam search's 25%, neighbour selection's
+29%, pruning's 2%, the descent's 0.6%. Neighbour selection (the heuristic that keeps a candidate only if it is nearer to
+the node than to every neighbour already kept) is the biggest single piece: 5.8 million checks of about 10.6 distances
+each, **61 million of the 113 million distances of a build (54%)**, against 45 million (40%) for the beam search. The other
+43% is not distance work: in the beam search the neighbour list and the unvisited filter take 15%, the heap updates after
+a gather 9%, popping the next candidate 3%. A query (ef = 32 and 64) spends 44% to 47% of its time in gathers.
+
+**Three explanations I tested and what happened.**
+1. *"A gather is bound by the latency of its chain of additions, so small batches waste a pass."* Not supported. A
+   gather costs 585 to 690 ticks for 1 to 8 rows but then about 500 more for each further group of eight (1,130 for 16 rows,
+   1,630 for 24, 2,190 for 32): it is throughput bound, about 70 ticks per row once the batch is full, which is the speed of the
+   isolated kernel. The change this suggested, one interleaved pass over as many groups as the batch needs (up to four)
+   instead of 16-row passes and single groups, does help a little because it removes padded passes: **build 4% to 7%
+   faster, queries 3% to 8%** in two alternating runs (`variable-groups-ab-2026-12-04.txt`). It is in the code.
+2. *"Neighbour selection can stop at the first neighbour that rejects the candidate."* Measured before building it: 56.6%
+   of the checks keep the candidate (all neighbours must be examined), and of the 43.4% that reject, nine in ten are
+   rejected by one of the first eight kept, at a batch size of 10.6 on average, so by my estimate an early exit could skip
+   about 7% of those distances. Not worth the complexity, and not done.
+3. *"The gather is limited by its instruction count."* I used the exactness of the f32 product in f64 to fuse the inner
+   product's multiply and add (the same bits, tested), and widened the query to f64 once per call. The build did not get
+   faster and the isolated distance did not either (`fma-broadcast-rejected-2026-12-04.txt`), so it is not in the code; what
+   limits the gather is something else, not found yet.
+
+**What is left, in order of the evidence.** The beam search's own work (the neighbour-list lookup and unvisited filter at
+15%, which follows two dependent pointers per expansion, `links[level][key]` and the list's buffer) is the largest piece that
+is not distance arithmetic; a layout with the lists in one array, or prefetching the next candidate's list, would test that.
+Neighbour selection's 54% of the distances is a property of the heuristic, which the Python graph defines and the native
+graph must reproduce; a different selection rule would be a decision of its own, with its own recall measurements.
+

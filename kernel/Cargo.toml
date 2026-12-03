@@ -16,6 +16,10 @@ crate-type = ["cdylib", "rlib"]
 pyo3 = { version = "0.23", features = ["extension-module"] }
 numpy = "0.23"
 
+[features]
+# cycle counters inside the graph, for `cargo test --release --features prof -- --ignored profile`
+prof = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"
