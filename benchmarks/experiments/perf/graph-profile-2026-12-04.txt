@@ -1,0 +1,71 @@
+# Where the time goes when the native graph is built: python benchmarks/experiments/perf/export_profile_data.py <file>, then
+#   ANNEX_PROF_DATA=<file> ANNEX_PROF_DIM=128 cargo test --release --manifest-path kernel/Cargo.toml --features prof -- --ignored profile --nocapture
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, annex-kernel 0.3.0 with T057 and the variable group count of T058, one run.
+# 20,000 x 128 clustered, cosine, m = 16, ef_construction = 200, one thread; queries are 2,000 stored rows, k = 10.
+# The counters are rdtsc time-stamp ticks (the time-stamp clock, not the core clock) and
+# the sections nest (a section's figure includes the sections inside it). The counters cost time: this build took 6.4 s, an
+# unprofiled one 5.6 s, so read proportions, not seconds. No sampling profiler (perf, valgrind) is installed here, hence the
+# counters, compiled only with `--features prof`.
+# What it shows (details in RESULTS R26): gathers are 57% of the build (beam search 25%, neighbour selection 29%, pruning 2%,
+# descent 0.6%); the rest is the beam search's own work (neighbour list and unvisited filter 15%, heap updates 9%, popping 3%).
+# A beam-search gather costs 585 to 690 ticks for 1 to 8 rows, about 1,130 for 16, 1,630 for 24 and 2,190 for 32 (about 500 for
+# each further group of eight), so it is throughput bound, not latency bound. 57% of neighbour-selection checks keep the candidate, so an early exit cannot save much.
+
+build of 20000 x 128: 6.43 s (321349 ns per insert); distances 112924515
+section (cycles inclusive)               calls  % build cycles/call  items/call
+insert (whole add)                       20000   100.0%      838611         1.0
+  greedy descent                         19999     0.8%        6802         1.0
+  beam search (insert)                   21381    59.6%      467299         1.0
+  select neighbours (new node)           21381    10.5%       81997         1.0
+  prune an over-full neighbour          146137    28.5%       32712         1.0
+gather in a beam search                3985273    24.5%        1032        11.4
+gather in select neighbours            5801484    29.3%         848        10.6
+gather in a prune                       146137     2.1%        2403        30.6
+gather in descent                       101591     0.6%         998        13.1
+beam: neighbour list and unvisited filter     4234380    14.8%         587         1.0
+beam: heap updates after the gather     3985273     8.6%         364        11.4
+beam: pop the next candidate           4255761     3.0%         118         1.0
+all gathers together: 56.6% of the build
+everything that is not a gather: 43.4% (heaps, the visited marks, sorting, copying, link updates)
+select checks 5801484: rejected by one of the first 8 chosen 2262910 (39.0%), by a later one 254123 (4.4%), kept 3284451 (56.6%)
+cycles per gather call by batch size (beam search | select neighbours):
+   1:    585 (  585/row) |    555 (  555/row)
+   2:    589 (  295/row) |    551 (  275/row)
+   3:    615 (  205/row) |    550 (  183/row)
+   4:    632 (  158/row) |    558 (  140/row)
+   5:    630 (  126/row) |    562 (  112/row)
+   6:    650 (  108/row) |    574 (   96/row)
+   7:    669 (   96/row) |    578 (   83/row)
+   8:    688 (   86/row) |    574 (   72/row)
+   9:   1020 (  113/row) |    922 (  102/row)
+  10:   1031 (  103/row) |    912 (   91/row)
+  11:   1049 (   95/row) |   1002 (   91/row)
+  12:   1057 (   88/row) |    918 (   77/row)
+  13:   1062 (   82/row) |    925 (   71/row)
+  14:   1072 (   77/row) |    948 (   68/row)
+  15:   1108 (   74/row) |    921 (   61/row)
+  16:   1133 (   71/row) |    916 (   57/row)
+  17:   1482 (   87/row) |   1296 (   76/row)
+  18:   1493 (   83/row) |   1247 (   69/row)
+  19:   1533 (   81/row) |   1269 (   67/row)
+  20:   1543 (   77/row) |   1240 (   62/row)
+  21:   1543 (   73/row) |   1243 (   59/row)
+  22:   1577 (   72/row) |   1241 (   56/row)
+  23:   1566 (   68/row) |   1252 (   54/row)
+  24:   1626 (   68/row) |   1296 (   54/row)
+  25:   2085 (   83/row) |   1861 (   74/row)
+  26:   2095 (   81/row) |   1733 (   67/row)
+  27:   2136 (   79/row) |   1757 (   65/row)
+  28:   2144 (   77/row) |   1779 (   64/row)
+  29:   2181 (   75/row) |   1778 (   61/row)
+  30:   2169 (   72/row) |   1792 (   60/row)
+  31:   2190 (   71/row) |   1754 (   57/row)
+  32:   2185 (   68/row) |      0 (    0/row)
+beam-search gather batch sizes (size: calls):
+  1:155749 2:160299 3:172613 4:186289 5:201030 6:212584 7:220467 8:226037 9:228132 10:225783 11:221165 12:209651 13:197270 14:180401 15:162576 16:144088 17:125187 18:110084 19:97139 20:86059 21:76952 22:69181 23:62078 24:54552 25:47546 26:40607 27:33303 28:25611 29:19014 30:13429 31:11535 32:8862
+select-neighbour gather batch sizes:
+  1:191976 2:218517 3:248610 4:279139 5:306648 6:325092 7:339215 8:346990 9:354017 10:356734 11:360497 12:361902 13:360591 14:356784 15:354369 16:165133 17:153904 18:139862 19:123552 20:106871 21:89290 22:71928 23:55956 24:42110 25:30852 26:22101 27:15361 28:10166 29:6672 30:4230 31:2415
+
+query ef=32: 42.8 us each (20000 results); gathers 47.1% of the query; 39.7 gather calls and 599.1 distances per query
+
+query ef=64: 71.4 us each (20000 results); gathers 44.3% of the query; 70.6 gather calls and 890.8 distances per query

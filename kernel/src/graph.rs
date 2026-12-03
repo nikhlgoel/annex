@@ -25,6 +25,106 @@ use crate::core::{canon_distance, canon_gather, Metric};
 
 const KEYS_OK: &str = "every key in the graph is a row of the matrix (checked on entry)";
 
+/// Cycle counters for finding where the time goes (`--features prof`; nothing is compiled in otherwise).
+/// Sections nest, so a section's time includes the sections inside it.
+#[cfg(feature = "prof")]
+pub mod prof {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub const NAMES: [&str; 16] = [
+        "insert (whole add)",
+        "  greedy descent",
+        "  beam search (insert)",
+        "  select neighbours (new node)",
+        "  prune an over-full neighbour",
+        "gather in a beam search",
+        "gather in select neighbours",
+        "gather in a prune",
+        "gather in descent",
+        "query (whole search)",
+        "select: candidate rejected by one of the first 8 chosen",
+        "select: candidate rejected by a later one",
+        "beam: neighbour list and unvisited filter",
+        "beam: heap updates after the gather",
+        "beam: pop the next candidate",
+        "",
+    ];
+    pub const ADD: usize = 0;
+    pub const DESCEND: usize = 1;
+    pub const SEARCH_INSERT: usize = 2;
+    pub const SELECT_NEW: usize = 3;
+    pub const PRUNE: usize = 4;
+    pub const G_SEARCH: usize = 5;
+    pub const G_SELECT: usize = 6;
+    pub const G_PRUNE: usize = 7;
+    pub const G_DESCEND: usize = 8;
+    pub const QUERY: usize = 9;
+    pub const FRESH: usize = 12;
+    pub const HEAPS: usize = 13;
+    pub const POP: usize = 14;
+
+    pub static CYCLES: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    pub static CALLS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    pub static ITEMS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    /// Gather batch sizes of the beam search, 0 to 40.
+    pub static BATCH_SEARCH: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
+    pub static BATCH_SELECT: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
+    /// Cycles spent in beam-search gathers, by batch size.
+    pub static CYC_SEARCH: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
+    pub static CYC_SELECT: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
+
+    pub fn reset() {
+        for a in CYCLES
+            .iter()
+            .chain(&CALLS)
+            .chain(&ITEMS)
+            .chain(&BATCH_SEARCH)
+            .chain(&BATCH_SELECT)
+            .chain(&CYC_SEARCH)
+            .chain(&CYC_SELECT)
+        {
+            a.store(0, Relaxed);
+        }
+    }
+
+    pub struct Scope(usize, u64, usize);
+    impl Scope {
+        #[inline]
+        pub fn new(id: usize, items: u64) -> Scope {
+            CALLS[id].fetch_add(1, Relaxed);
+            ITEMS[id].fetch_add(items, Relaxed);
+            if id == G_SEARCH {
+                BATCH_SEARCH[(items as usize).min(40)].fetch_add(1, Relaxed);
+            } else if id == G_SELECT {
+                BATCH_SELECT[(items as usize).min(40)].fetch_add(1, Relaxed);
+            }
+            // SAFETY: reading the time-stamp counter has no preconditions.
+            Scope(id, unsafe { core::arch::x86_64::_rdtsc() }, items as usize)
+        }
+    }
+    impl Drop for Scope {
+        #[inline]
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            let now = unsafe { core::arch::x86_64::_rdtsc() };
+            CYCLES[self.0].fetch_add(now - self.1, Relaxed);
+            if self.0 == G_SEARCH {
+                CYC_SEARCH[self.2.min(40)].fetch_add(now - self.1, Relaxed);
+            } else if self.0 == G_SELECT {
+                CYC_SELECT[self.2.min(40)].fetch_add(now - self.1, Relaxed);
+            }
+        }
+    }
+}
+
+/// Time the rest of the enclosing block under a section name (a no-op without `--features prof`).
+macro_rules! prof {
+    ($id:ident, $items:expr) => {
+        #[cfg(feature = "prof")]
+        let _prof_scope = prof::Scope::new(prof::$id, ($items) as u64);
+    };
+}
+
 /// Errors the graph reports; the binding layer maps them to Python exceptions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GraphError {
@@ -273,6 +373,7 @@ impl Graph {
     /// the graph is unlinked first, as the Python index does on an overwrite.
     pub fn add(&mut self, data: &[f32], key: u32, level: usize) -> Result<(), GraphError> {
         self.check(data, Some(key))?;
+        prof!(ADD, 1);
         if self.contains(key) {
             self.unlink(key);
         }
@@ -303,25 +404,34 @@ impl Graph {
 
         // Phase 1: zoom in through the layers above this node's top level.
         let mut lv = self.max_level;
-        while lv > level as i32 {
-            (ep, ep_dist) = self.greedy_descend(data, q, ep, ep_dist, lv as usize);
-            lv -= 1;
+        {
+            prof!(DESCEND, 1);
+            while lv > level as i32 {
+                (ep, ep_dist) = self.greedy_descend(data, q, ep, ep_dist, lv as usize);
+                lv -= 1;
+            }
         }
 
         // Phase 2: insert with a beam search on every layer the node belongs to.
         let top = level.min(self.max_level.max(0) as usize);
         for lv in (0..=top).rev() {
             let mut all = Allow::All;
-            let candidates = self.search_layer(
-                data,
-                q,
-                &[(ep_dist, ep)],
-                self.ef_construction,
-                lv,
-                &mut all,
-                false,
-            );
-            let selected = self.select_neighbors(data, key, candidates.clone(), self.m);
+            let candidates = {
+                prof!(SEARCH_INSERT, 1);
+                self.search_layer(
+                    data,
+                    q,
+                    &[(ep_dist, ep)],
+                    self.ef_construction,
+                    lv,
+                    &mut all,
+                    false,
+                )
+            };
+            let selected = {
+                prof!(SELECT_NEW, 1);
+                self.select_neighbors(data, key, candidates.clone(), self.m)
+            };
             self.links[lv][k] = selected.clone();
             let cap = if lv == 0 { self.m_max0 } else { self.m };
             for &nb in &selected {
@@ -330,6 +440,7 @@ impl Graph {
                     self.links[lv][nbi].push(key);
                 }
                 if self.links[lv][nbi].len() > cap {
+                    prof!(PRUNE, 1);
                     let list = self.links[lv][nbi].clone();
                     let pool = self.dists_from(data, nb, &list);
                     let pruned = self.select_neighbors(data, nb, pool, cap);
@@ -470,7 +581,10 @@ impl Graph {
         self.distance_calls += keys.len() as u64;
         let qa = self.row(data, a);
         let mut out = vec![0.0f64; keys.len()];
-        canon_gather(data, self.dim, keys, qa, self.metric, &mut out).expect(KEYS_OK);
+        {
+            prof!(G_PRUNE, keys.len());
+            canon_gather(data, self.dim, keys, qa, self.metric, &mut out).expect(KEYS_OK);
+        }
         out.into_iter().zip(keys.iter().copied()).collect()
     }
 
@@ -490,7 +604,10 @@ impl Graph {
             }
             self.distance_calls += nbs.len() as u64;
             let mut dists = vec![0.0f64; nbs.len()];
-            canon_gather(data, self.dim, nbs, q, self.metric, &mut dists).expect(KEYS_OK);
+            {
+                prof!(G_DESCEND, nbs.len());
+                canon_gather(data, self.dim, nbs, q, self.metric, &mut dists).expect(KEYS_OK);
+            }
             let mut best: Option<(u32, f64)> = None;
             for (&n, &d) in nbs.iter().zip(dists.iter()) {
                 if best.is_none_or(|(_, bd)| d < bd) {
@@ -551,25 +668,38 @@ impl Graph {
             results.pop();
         }
 
-        while let Some(Reverse((Dist(dist), node))) = candidates.pop() {
+        loop {
+            let popped = {
+                prof!(POP, 1);
+                candidates.pop()
+            };
+            let Some(Reverse((Dist(dist), node))) = popped else { break };
             if !results.is_empty() && results.len() >= ef && dist > results.peek().unwrap().0 .0 {
                 break;
             }
-            let nbs = &layer[node as usize];
-            if nbs.is_empty() {
-                continue;
-            }
-            let fresh: Vec<u32> =
-                nbs.iter().copied().filter(|&n| visit[n as usize] != gen).collect();
-            if fresh.is_empty() {
-                continue;
-            }
-            for &n in &fresh {
-                visit[n as usize] = gen;
-            }
+            let fresh: Vec<u32> = {
+                prof!(FRESH, 1);
+                let nbs = &layer[node as usize];
+                if nbs.is_empty() {
+                    continue;
+                }
+                let fresh: Vec<u32> =
+                    nbs.iter().copied().filter(|&n| visit[n as usize] != gen).collect();
+                if fresh.is_empty() {
+                    continue;
+                }
+                for &n in &fresh {
+                    visit[n as usize] = gen;
+                }
+                fresh
+            };
             *calls += fresh.len() as u64;
             dists.resize(fresh.len(), 0.0);
-            canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+            {
+                prof!(G_SEARCH, fresh.len());
+                canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+            }
+            prof!(HEAPS, fresh.len());
             let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
             for (&kk, &dd) in fresh.iter().zip(dists.iter()) {
                 if results.len() >= ef && dd >= worst {
@@ -703,8 +833,18 @@ impl Graph {
             } else {
                 let qc = self.row(data, cand);
                 scratch.resize(selected.len(), 0.0);
+                prof!(G_SELECT, selected.len());
                 canon_gather(data, self.dim, &selected, qc, self.metric, &mut scratch)
                     .expect(KEYS_OK);
+                #[cfg(feature = "prof")]
+                {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    match scratch.iter().position(|&d| d < dist) {
+                        Some(i) if i < 8 => prof::CALLS[10].fetch_add(1, Relaxed),
+                        Some(_) => prof::CALLS[11].fetch_add(1, Relaxed),
+                        None => 0,
+                    };
+                }
                 scratch.iter().all(|&d| d >= dist)
             };
             if keep {
@@ -742,6 +882,7 @@ impl Graph {
                 self.dim
             )));
         }
+        prof!(QUERY, 1);
         let Some(first_ep) = self.entry else {
             return Ok(Vec::new());
         };
@@ -800,6 +941,131 @@ mod tests {
             g.add(&data, key, level_for(key)).unwrap();
         }
         (g, data)
+    }
+
+    /// Where the time goes: `ANNEX_PROF_DATA=<raw f32 matrix> ANNEX_PROF_DIM=128 cargo test --release --features prof
+    /// -- --ignored profile --nocapture`. Not a correctness test, so it is ignored.
+    #[cfg(feature = "prof")]
+    #[test]
+    #[ignore]
+    fn profile() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let path = std::env::var("ANNEX_PROF_DATA").expect("ANNEX_PROF_DATA");
+        let dim: usize = std::env::var("ANNEX_PROF_DIM").map_or(128, |v| v.parse().unwrap());
+        let bytes = std::fs::read(path).unwrap();
+        let data: Vec<f32> =
+            bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        let n = data.len() / dim;
+        let (m, efc) = (16usize, 200usize);
+        let mut g = Graph::new(dim, Metric::Cosine, m, 2 * m, efc);
+        let ml = 1.0 / (m as f64).ln();
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut level = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = (((s >> 11) as f64) / (1u64 << 53) as f64).max(1e-12);
+            (-u.ln() * ml) as usize
+        };
+        prof::reset();
+        let t = std::time::Instant::now();
+        for key in 0..n as u32 {
+            let lv = level();
+            g.add(&data, key, lv).unwrap();
+        }
+        let secs = t.elapsed().as_secs_f64();
+        let tsc = prof::CYCLES[prof::ADD].load(Relaxed) as f64;
+        println!(
+            "\nbuild of {n} x {dim}: {secs:.2} s ({:.0} ns per insert); distances {}",
+            secs / n as f64 * 1e9,
+            g.distance_calls()
+        );
+        println!(
+            "{:<34}{:>12}{:>9}{:>12}{:>12}",
+            "section (cycles inclusive)", "calls", "% build", "cycles/call", "items/call"
+        );
+        for i in (0..10).chain(12..15) {
+            let (c, k, it) = (
+                prof::CYCLES[i].load(Relaxed),
+                prof::CALLS[i].load(Relaxed),
+                prof::ITEMS[i].load(Relaxed),
+            );
+            if k > 0 && i != prof::QUERY {
+                println!(
+                    "{:<34}{:>12}{:>8.1}%{:>12.0}{:>12.1}",
+                    prof::NAMES[i],
+                    k,
+                    c as f64 / tsc * 100.0,
+                    c as f64 / k as f64,
+                    it as f64 / k as f64
+                );
+            }
+        }
+        let gathers: u64 = [prof::G_SEARCH, prof::G_SELECT, prof::G_PRUNE, prof::G_DESCEND]
+            .iter()
+            .map(|&i| prof::CYCLES[i].load(Relaxed))
+            .sum();
+        println!("all gathers together: {:.1}% of the build", gathers as f64 / tsc * 100.0);
+        let rest = tsc - gathers as f64;
+        println!("everything that is not a gather: {:.1}% (heaps, the visited marks, sorting, copying, link updates)", rest / tsc * 100.0);
+        let (r8, rl) = (prof::CALLS[10].load(Relaxed), prof::CALLS[11].load(Relaxed));
+        let checks = prof::CALLS[prof::G_SELECT].load(Relaxed);
+        println!(
+            "select checks {checks}: rejected by one of the first 8 chosen {r8} ({:.1}%), by a later one {rl} ({:.1}%), kept {} ({:.1}%)",
+            r8 as f64 / checks as f64 * 100.0,
+            rl as f64 / checks as f64 * 100.0,
+            checks - r8 - rl,
+            (checks - r8 - rl) as f64 / checks as f64 * 100.0
+        );
+        println!("cycles per gather call by batch size (beam search | select neighbours):");
+        for sz in (1..=32usize).step_by(1) {
+            let (cs, ns) =
+                (prof::CYC_SEARCH[sz].load(Relaxed), prof::BATCH_SEARCH[sz].load(Relaxed));
+            let (cl, nl) =
+                (prof::CYC_SELECT[sz].load(Relaxed), prof::BATCH_SELECT[sz].load(Relaxed));
+            if ns > 2000 || nl > 2000 {
+                println!(
+                    "  {sz:2}: {:6.0} ({:5.0}/row) | {:6.0} ({:5.0}/row)",
+                    cs as f64 / ns.max(1) as f64,
+                    cs as f64 / (ns.max(1) * sz as u64) as f64,
+                    cl as f64 / nl.max(1) as f64,
+                    cl as f64 / (nl.max(1) * sz as u64) as f64
+                );
+            }
+        }
+        println!("beam-search gather batch sizes (size: calls):");
+        let line = |h: &[std::sync::atomic::AtomicU64; 41]| {
+            h.iter()
+                .enumerate()
+                .filter(|(_, c)| c.load(Relaxed) > 0)
+                .map(|(i, c)| format!("{i}:{}", c.load(Relaxed)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        println!("  {}", line(&prof::BATCH_SEARCH));
+        println!("select-neighbour gather batch sizes:");
+        println!("  {}", line(&prof::BATCH_SELECT));
+
+        // queries: a graph search for rows of the data, ef 32 and 64
+        for ef in [32usize, 64] {
+            prof::reset();
+            let nq = 2000usize;
+            let t = std::time::Instant::now();
+            let mut sink = 0usize;
+            for i in 0..nq {
+                let q = &data[(i * 7 % n) * dim..(i * 7 % n + 1) * dim];
+                sink += g.search(&data, q, 10, ef, &mut Allow::All, false).unwrap().len();
+            }
+            let secs = t.elapsed().as_secs_f64();
+            let tot = prof::CYCLES[prof::QUERY].load(Relaxed) as f64;
+            let gq = prof::CYCLES[prof::G_SEARCH].load(Relaxed)
+                + prof::CYCLES[prof::G_DESCEND].load(Relaxed);
+            println!(
+                "\nquery ef={ef}: {:.1} us each ({sink} results); gathers {:.1}% of the query; {:.1} gather calls and {:.1} distances per query",
+                secs / nq as f64 * 1e6,
+                gq as f64 / tot * 100.0,
+                (prof::CALLS[prof::G_SEARCH].load(Relaxed) + prof::CALLS[prof::G_DESCEND].load(Relaxed)) as f64 / nq as f64,
+                (prof::ITEMS[prof::G_SEARCH].load(Relaxed) + prof::ITEMS[prof::G_DESCEND].load(Relaxed)) as f64 / nq as f64
+            );
+        }
     }
 
     #[test]

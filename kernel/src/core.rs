@@ -111,21 +111,36 @@ fn use_avx2_lanes() -> bool {
     })
 }
 
-/// [`canon_lanes`] with the fastest implementation this machine has. Every implementation returns the same bits.
-#[inline]
-fn lanes(rows: [&[f32]; LANES], q: &[f32], l2: bool) -> [f64; LANES] {
-    #[cfg(target_arch = "x86_64")]
-    if use_avx2_lanes() {
-        // SAFETY: `use_avx2_lanes` is true only when AVX2 was detected at run time; every row and `q` have the
-        // same length (checked by the caller, `canon_gather`).
-        return unsafe { avx2::canon_groups::<1>([rows], q, l2) }[0];
-    }
-    canon_lanes(rows, q, l2)
-}
-
-/// Groups of eight rows the AVX2 gather computes together.
+/// The most groups of eight rows one AVX2 pass computes together.
 #[cfg(target_arch = "x86_64")]
-const WIDE: usize = 2;
+const MAX_GROUPS: usize = 4;
+
+/// The canonical distances of `ks.len()` rows (at most `G * LANES`, more than `(G - 1) * LANES`) in one interleaved
+/// AVX2 pass over `G` groups. A short last group repeats the last row in its spare lanes, which are dropped.
+#[cfg(target_arch = "x86_64")]
+fn avx2_block<const G: usize>(
+    data: &[f32],
+    dim: usize,
+    ks: &[u32],
+    query: &[f32],
+    l2: bool,
+    metric: Metric,
+    out: &mut [f64],
+) {
+    let last = ks.len() - 1;
+    let rows: [[&[f32]; LANES]; G] = std::array::from_fn(|g| {
+        std::array::from_fn(|i| {
+            let k = ks[(g * LANES + i).min(last)] as usize;
+            &data[k * dim..(k + 1) * dim]
+        })
+    });
+    // SAFETY: the caller checked `use_avx2_lanes`, which is true only when AVX2 was detected at run time, and
+    // every row and the query have `dim` elements.
+    let sums = unsafe { avx2::canon_groups::<G>(rows, query, l2) };
+    for (o, &sum) in out.iter_mut().zip(sums.iter().flatten()) {
+        *o = finish(sum, metric);
+    }
+}
 
 /// The AVX2 form of [`canon_lanes`], for `G` groups of eight rows at a time.
 ///
@@ -323,43 +338,27 @@ pub fn canon_gather(
     check_keys(keys, row_count(data, dim))?;
     let row = |k: u32| &data[k as usize * dim..(k as usize + 1) * dim];
     let l2 = metric == Metric::L2;
-    let (mut keys, mut out) = (keys, out);
     #[cfg(target_arch = "x86_64")]
     if use_avx2_lanes() {
-        // Several groups at once give the processor more independent chains of additions to overlap.
-        let (wide_keys, rest_keys) = keys.as_chunks::<{ WIDE * LANES }>();
-        let (wide_out, rest_out) = out.as_chunks_mut::<{ WIDE * LANES }>();
-        for (ks, slot) in wide_keys.iter().zip(wide_out.iter_mut()) {
-            let rows: [[&[f32]; LANES]; WIDE] =
-                std::array::from_fn(|g| std::array::from_fn(|i| row(ks[g * LANES + i])));
-            // SAFETY: `use_avx2_lanes` is true only when AVX2 was detected at run time, and every row and the
-            // query have `dim` elements (checked above).
-            let sums = unsafe { avx2::canon_groups::<WIDE>(rows, query, l2) };
-            for (o, &s) in slot.iter_mut().zip(sums.iter().flatten()) {
-                *o = finish(s, metric);
+        // Each row's sum is a chain of dependent additions, so a pass takes about as long for 8 rows as for 32: one
+        // pass over as many groups as the batch needs (up to `MAX_GROUPS`) costs less than one pass per group.
+        for (ks, slot) in keys.chunks(MAX_GROUPS * LANES).zip(out.chunks_mut(MAX_GROUPS * LANES)) {
+            match ks.len().div_ceil(LANES) {
+                1 => avx2_block::<1>(data, dim, ks, query, l2, metric, slot),
+                2 => avx2_block::<2>(data, dim, ks, query, l2, metric, slot),
+                3 => avx2_block::<3>(data, dim, ks, query, l2, metric, slot),
+                _ => avx2_block::<4>(data, dim, ks, query, l2, metric, slot),
             }
         }
-        (keys, out) = (rest_keys, rest_out);
+        return Ok(());
     }
     let (groups, key_rest) = keys.as_chunks::<LANES>();
     let (slots, slot_rest) = out.as_chunks_mut::<LANES>();
     for (ks, slot) in groups.iter().zip(slots.iter_mut()) {
-        let sums = lanes(std::array::from_fn(|i| row(ks[i])), query, l2);
+        let sums = canon_lanes(std::array::from_fn(|i| row(ks[i])), query, l2);
         for (o, s) in slot.iter_mut().zip(sums) {
             *o = finish(s, metric);
         }
-    }
-    #[cfg(target_arch = "x86_64")]
-    if !key_rest.is_empty() && use_avx2_lanes() {
-        // A short last group runs as one full group whose spare lanes repeat its last row and are dropped.
-        // A lone row's chain of dependent additions is latency bound, so this costs less than computing the rows
-        // one at a time, and the lanes it keeps are the same bits.
-        let sums =
-            lanes(std::array::from_fn(|i| row(key_rest[i.min(key_rest.len() - 1)])), query, l2);
-        for (o, s) in slot_rest.iter_mut().zip(sums) {
-            *o = finish(s, metric);
-        }
-        return Ok(());
     }
     for (&k, o) in key_rest.iter().zip(slot_rest.iter_mut()) {
         *o = canon_distance(query, row(k), metric);

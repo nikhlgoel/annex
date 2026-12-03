@@ -1,0 +1,61 @@
+# Variable group count for the AVX2 gather (T058): one interleaved pass over as many groups of eight rows as the batch needs, up to
+# a maximum, instead of 16-row passes then single groups. Alternating, three rounds, 20,000 x 128 clustered, cosine, m = 16,
+# ef_construction = 200; native_graph_bench.py (ef = 32 and 64 lines) and distances_per_insert.py (first line).
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4. "final" = the kernel of T057 (sha256 prefix 83279af1f35b0961);
+# g2, g3, g4 = at most 2, 3 or 4 groups (32 rows) per pass (g4: a45017ec813e4c4c). Recall identical.
+# Medians (build s | ns per distance | ef 32 queries/s, p50 ms | ef 64 queries/s):
+#   final 5.93 | 54 | 20,388, 0.046 | 13,300
+#   g2    5.94 | 54 | 22,814, 0.042 | 13,107
+#   g3    5.87 | 51 | 23,897, 0.040 | 13,818
+#   g4    5.69 | 52 | 22,783, 0.041 | 14,404
+# A second alternating run, in ab-uops below (final / g4 / u): final 6.03, 52 ns, 21,013, 13,022; g4 5.61, 49 ns, 22,070, 13,456.
+# So g4 takes 4% to 7% off the build and adds 3% to 8% to queries. A small gain; adopted because it removes padded passes.
+
+== round 1, final
+hnsw ef=32     recall@10= 0.977  qps= 21481.7  p50= 0.043ms  p95= 0.064ms  build=   5.93s
+hnsw ef=64     recall@10= 0.987  qps= 13451.7  p50= 0.071ms  p95= 0.099ms  build=   0.00s
+build 5.85 s | distances evaluated 112,541,130 = 5,627 per insert | 52 ns per distance
+== round 1, g2
+hnsw ef=32     recall@10= 0.977  qps= 22845.1  p50= 0.042ms  p95= 0.058ms  build=   5.94s
+hnsw ef=64     recall@10= 0.987  qps= 13106.6  p50= 0.073ms  p95= 0.103ms  build=   0.00s
+build 6.24 s | distances evaluated 112,541,130 = 5,627 per insert | 55 ns per distance
+== round 1, g3
+hnsw ef=32     recall@10= 0.977  qps= 23897.1  p50= 0.040ms  p95= 0.057ms  build=   5.87s
+hnsw ef=64     recall@10= 0.987  qps= 14417.9  p50= 0.065ms  p95= 0.090ms  build=   0.00s
+build 5.88 s | distances evaluated 112,541,130 = 5,627 per insert | 52 ns per distance
+== round 1, g4
+hnsw ef=32     recall@10= 0.977  qps= 22782.6  p50= 0.041ms  p95= 0.063ms  build=   5.80s
+hnsw ef=64     recall@10= 0.987  qps= 14948.0  p50= 0.064ms  p95= 0.084ms  build=   0.00s
+build 5.94 s | distances evaluated 112,541,130 = 5,627 per insert | 53 ns per distance
+== round 2, final
+hnsw ef=32     recall@10= 0.977  qps= 20388.1  p50= 0.046ms  p95= 0.066ms  build=   5.80s
+hnsw ef=64     recall@10= 0.987  qps= 13300.3  p50= 0.072ms  p95= 0.100ms  build=   0.00s
+build 6.36 s | distances evaluated 112,541,130 = 5,627 per insert | 57 ns per distance
+== round 2, g2
+hnsw ef=32     recall@10= 0.977  qps= 22774.3  p50= 0.042ms  p95= 0.058ms  build=   5.83s
+hnsw ef=64     recall@10= 0.987  qps= 11748.8  p50= 0.075ms  p95= 0.135ms  build=   0.00s
+build 5.73 s | distances evaluated 112,541,130 = 5,627 per insert | 51 ns per distance
+== round 2, g3
+hnsw ef=32     recall@10= 0.977  qps= 19030.4  p50= 0.048ms  p95= 0.079ms  build=   5.79s
+hnsw ef=64     recall@10= 0.987  qps= 13285.4  p50= 0.072ms  p95= 0.100ms  build=   0.00s
+build 5.54 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
+== round 2, g4
+hnsw ef=32     recall@10= 0.977  qps= 22010.4  p50= 0.042ms  p95= 0.067ms  build=   5.69s
+hnsw ef=64     recall@10= 0.987  qps= 13470.0  p50= 0.070ms  p95= 0.107ms  build=   0.00s
+build 5.84 s | distances evaluated 112,541,130 = 5,627 per insert | 52 ns per distance
+== round 3, final
+hnsw ef=32     recall@10= 0.977  qps= 17537.7  p50= 0.053ms  p95= 0.083ms  build=   6.04s
+hnsw ef=64     recall@10= 0.987  qps= 11510.6  p50= 0.080ms  p95= 0.125ms  build=   0.00s
+build 6.07 s | distances evaluated 112,541,130 = 5,627 per insert | 54 ns per distance
+== round 3, g2
+hnsw ef=32     recall@10= 0.977  qps= 22813.5  p50= 0.041ms  p95= 0.062ms  build=   6.63s
+hnsw ef=64     recall@10= 0.987  qps= 14365.4  p50= 0.066ms  p95= 0.093ms  build=   0.00s
+build 6.05 s | distances evaluated 112,541,130 = 5,627 per insert | 54 ns per distance
+== round 3, g3
+hnsw ef=32     recall@10= 0.977  qps= 23901.3  p50= 0.040ms  p95= 0.056ms  build=   5.89s
+hnsw ef=64     recall@10= 0.987  qps= 13817.8  p50= 0.070ms  p95= 0.095ms  build=   0.00s
+build 5.69 s | distances evaluated 112,541,130 = 5,627 per insert | 51 ns per distance
+== round 3, g4
+hnsw ef=32     recall@10= 0.977  qps= 23286.6  p50= 0.040ms  p95= 0.060ms  build=   5.64s
+hnsw ef=64     recall@10= 0.987  qps= 14404.4  p50= 0.066ms  p95= 0.090ms  build=   0.00s
+build 5.74 s | distances evaluated 112,541,130 = 5,627 per insert | 51 ns per distance
