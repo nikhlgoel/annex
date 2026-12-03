@@ -1626,3 +1626,26 @@ one integer field; the fit is a replay of recorded decisions, so a shift in the 
 move it. The remaining miss, a 50% or 40% filter at 500 to 750 vectors, picks the scan and loses by 1.2x to 1.3x on a query
 that takes 0.4 ms. The demo planner on the website (`site/demo.js`) is a separate, simplified model and was not changed.
 
+## R31: filtered search against hnswlib and FAISS, and the first thing it found (T063; `perf/compare_filtered.py`, `perf/compare-filtered-2026-12-04.txt`, `perf/broad-range-filter-2026-12-04.txt`)
+
+`perf/compare_filtered.py` runs the same clustered 20,000 x 128 data through hnswlib (the filter as a Python callable per
+candidate), FAISS HNSW (an `IDSelectorBatch` of the allowed ids) and Annex (`Collection.search` with a metadata filter, which also does
+visibility and returns ids; its planner picks the strategy), at 50%, 10% and 1% selectivity, against the exact filtered answer
+(`docs/COMPARISON.md` has the table). **What it found about Annex**: at a 50% filter Annex was the slowest by a wide margin
+(0.59 ms at recall 0.984, against 0.107 ms for hnswlib and 0.068 ms for FAISS at about the same recall) although its
+unfiltered search is within 1.5x to 1.7x of them. A profile of that query: the graph search called back into the Python
+predicate 293 times a search, and the planner's selectivity estimate evaluated the filter on a sample of 126 versions on every
+search. The broad range (more than 30% of the versions, `RANGE_NARROW_FRACTION`) is deliberately not turned into a candidate set,
+because building the set costs as much as the query, so both costs fall on the predicate.
+
+**The change** (`Collection._estimate_selectivity`): a filter that is exactly one numeric range now takes its selectivity from the
+payload index's sorted list, an exact count by bisect, instead of a sample. It removes the 126 predicate calls a search and the
+estimate's error (0.3716 against a true 0.4 in the test, which fails on the old code). **Measured**, alternating old and new,
+three rounds (`broad-range-filter-2026-12-04.txt`): the 50% filter 0.558 to 0.437 ms (-22%), 40% 0.637 to 0.495 ms (-22%),
+`g >= 30` 0.475 to 0.337 ms (-29%).
+
+**What is left, not done**: the 293 predicate calls a search remain. Annex at a 50% filter (about 0.44 ms now) is still roughly 4x slower than
+hnswlib (0.107 ms) and 7x than FAISS (0.068 ms) at about equal recall. Removing the callbacks means giving the native graph a boolean mask for a broad range, which needs the
+payload index's sorted list as an array kept current under writes (a rebuild after each write would turn the gain into a cliff for
+a write-heavy collection), a design question of its own.
+
