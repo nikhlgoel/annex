@@ -1,0 +1,97 @@
+# A rejected experiment: FMA for the inner product and the query widened to f64 once and broadcast from memory (T058).
+# The reasoning: the product of two f32 is exact in f64, so fma(x, q, acc) gives the bits of a multiply then an add, and it
+# removes one vector instruction per element and the per-coordinate convert-and-broadcast of the query. The unit tests (bit
+# equality with the scalar function, the extreme values) pass with it. It did not make the gather faster, so it is NOT in the code.
+# Alternating, three rounds, 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX. "final" = T057 (83279af1f35b0961), "g4" = the
+# variable group count (a45017ec813e4c4c), "u" = g4 plus FMA and the broadcast query (b30fdb14a2d51321).
+# Medians, build s | ns per distance | ef 32 queries/s | ef 64 queries/s:  final 6.03 | 52 | 21,013 | 13,022
+#                                                                          g4    5.61 | 49 | 22,070 | 13,456
+#                                                                          u     5.55 | 49 | 20,948 | 13,492
+# Isolated distance (gather_micro.py, ns per distance, medians) at batch 16 / 32 / 4096: final 54.5 / 37.7 / 25.4; g4 54.5 / 36.9 / 25.5;
+# u 52.9 / 44.3 / 33.5 (u's later rounds were noisy: 37.3, 44.3, 58.8 at batch 32). No gain over g4 in the build, none at batch 16,
+# and not faster at large batches, so the instruction count was not what limits the gather.
+
+##### micro (gather_micro.py)
+== round 1, final
+batch     8:   86.8 ns per distance (0.69 us per call)
+batch    16:   53.3 ns per distance (0.85 us per call)
+batch    32:   38.1 ns per distance (1.22 us per call)
+batch  4096:   25.4 ns per distance (103.98 us per call)
+== round 1, g4
+batch     8:   90.2 ns per distance (0.72 us per call)
+batch    16:   54.5 ns per distance (0.87 us per call)
+batch    32:   36.9 ns per distance (1.18 us per call)
+batch  4096:   25.8 ns per distance (105.48 us per call)
+== round 1, u
+batch     8:   81.8 ns per distance (0.65 us per call)
+batch    16:   54.7 ns per distance (0.88 us per call)
+batch    32:   37.3 ns per distance (1.19 us per call)
+batch  4096:   27.6 ns per distance (112.94 us per call)
+== round 2, final
+batch     8:   89.8 ns per distance (0.72 us per call)
+batch    16:   54.5 ns per distance (0.87 us per call)
+batch    32:   37.7 ns per distance (1.21 us per call)
+batch  4096:   25.6 ns per distance (104.68 us per call)
+== round 2, g4
+batch     8:   91.2 ns per distance (0.73 us per call)
+batch    16:   56.4 ns per distance (0.90 us per call)
+batch    32:   38.2 ns per distance (1.22 us per call)
+batch  4096:   25.5 ns per distance (104.64 us per call)
+== round 2, u
+batch     8:   80.6 ns per distance (0.64 us per call)
+batch    16:   52.0 ns per distance (0.83 us per call)
+batch    32:   44.3 ns per distance (1.42 us per call)
+batch  4096:   33.5 ns per distance (137.01 us per call)
+== round 3, final
+batch     8:   86.6 ns per distance (0.69 us per call)
+batch    16:   56.0 ns per distance (0.90 us per call)
+batch    32:   37.0 ns per distance (1.18 us per call)
+batch  4096:   23.8 ns per distance (97.57 us per call)
+== round 3, g4
+batch     8:   91.5 ns per distance (0.73 us per call)
+batch    16:   54.1 ns per distance (0.87 us per call)
+batch    32:   36.1 ns per distance (1.15 us per call)
+batch  4096:   25.1 ns per distance (103.00 us per call)
+== round 3, u
+batch     8:   82.4 ns per distance (0.66 us per call)
+batch    16:   52.9 ns per distance (0.85 us per call)
+batch    32:   58.8 ns per distance (1.88 us per call)
+batch  4096:   57.8 ns per distance (236.85 us per call)
+
+##### macro (native_graph_bench.py, distances_per_insert.py)
+== round 1, final
+hnsw ef=32     recall@10= 0.977  qps= 21013.1  p50= 0.044ms  p95= 0.065ms  build=   6.03s
+hnsw ef=64     recall@10= 0.987  qps= 12876.0  p50= 0.072ms  p95= 0.111ms  build=   0.00s
+build 5.89 s | distances evaluated 112,541,130 = 5,627 per insert | 52 ns per distance
+== round 1, g4
+hnsw ef=32     recall@10= 0.977  qps= 22070.0  p50= 0.042ms  p95= 0.061ms  build=   5.70s
+hnsw ef=64     recall@10= 0.987  qps= 12958.3  p50= 0.072ms  p95= 0.105ms  build=   0.00s
+build 5.61 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
+== round 1, u
+hnsw ef=32     recall@10= 0.977  qps= 23182.3  p50= 0.041ms  p95= 0.058ms  build=   5.88s
+hnsw ef=64     recall@10= 0.987  qps= 15103.2  p50= 0.063ms  p95= 0.088ms  build=   0.00s
+build 5.59 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
+== round 2, final
+hnsw ef=32     recall@10= 0.977  qps= 20411.0  p50= 0.046ms  p95= 0.072ms  build=   5.97s
+hnsw ef=64     recall@10= 0.987  qps= 13022.2  p50= 0.074ms  p95= 0.100ms  build=   0.00s
+build 5.96 s | distances evaluated 112,541,130 = 5,627 per insert | 53 ns per distance
+== round 2, g4
+hnsw ef=32     recall@10= 0.977  qps= 20063.2  p50= 0.043ms  p95= 0.082ms  build=   5.61s
+hnsw ef=64     recall@10= 0.987  qps= 14041.4  p50= 0.068ms  p95= 0.091ms  build=   0.00s
+build 5.56 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
+== round 2, u
+hnsw ef=32     recall@10= 0.977  qps= 18756.3  p50= 0.053ms  p95= 0.083ms  build=   5.49s
+hnsw ef=64     recall@10= 0.987  qps= 13491.7  p50= 0.069ms  p95= 0.104ms  build=   0.00s
+build 5.50 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
+== round 3, final
+hnsw ef=32     recall@10= 0.977  qps= 21534.4  p50= 0.043ms  p95= 0.068ms  build=   6.04s
+hnsw ef=64     recall@10= 0.987  qps= 13950.1  p50= 0.067ms  p95= 0.093ms  build=   0.00s
+build 5.89 s | distances evaluated 112,541,130 = 5,627 per insert | 52 ns per distance
+== round 3, g4
+hnsw ef=32     recall@10= 0.977  qps= 23042.4  p50= 0.041ms  p95= 0.062ms  build=   5.55s
+hnsw ef=64     recall@10= 0.987  qps= 13455.7  p50= 0.069ms  p95= 0.108ms  build=   0.00s
+build 5.51 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
+== round 3, u
+hnsw ef=32     recall@10= 0.977  qps= 20947.6  p50= 0.045ms  p95= 0.067ms  build=   5.55s
+hnsw ef=64     recall@10= 0.987  qps= 13403.1  p50= 0.071ms  p95= 0.103ms  build=   0.00s
+build 5.49 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
