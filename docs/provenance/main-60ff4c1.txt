@@ -1,0 +1,8 @@
+ANNEX provenance record
+date:            2026-12-03
+repository:      https://github.com/nikhlgoel/annex
+created on GitHub: 2026-09-08T10:17:36Z (GitHub API, created_at)
+main commit:     60ff4c19a4c865a90bd99031acd6c5b6d231ba07
+main tree:       7a02cc061e545eae43d55a8d10571bb00e45791c
+commits on main: 141
+first commit:    6e0f72f61cbd39ea2364ff5647619cf26dd755f7 (author date 2026-09-08T11:08:46Z)
