@@ -1,0 +1,11 @@
+# python benchmarks/experiments/perf/crossover.py    (where the exact scan stops beating the graph)
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.3.0 (native, avx2), one run, one thread, p50 per query.
+
+dim=128 k=10 queries=300 ef=64 (hnsw m=16, ef_construction=200), cosine, one thread, p50 per query
+      n |  flat p50 |  native hnsw p50  recall |  python hnsw p50
+    500 |  0.045 ms |         0.055 ms   1.000 |         0.309 ms
+   1000 |  0.069 ms |         0.080 ms   1.000 |         0.382 ms
+   2000 |  0.118 ms |         0.101 ms   0.998 |         0.416 ms
+   4000 |  0.214 ms |         0.113 ms   0.996 |         0.441 ms
+   8000 |  0.401 ms |         0.117 ms   0.993 |      (not built)
+  16000 |  0.850 ms |         0.126 ms   0.983 |      (not built)
