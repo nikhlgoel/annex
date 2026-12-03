@@ -32,4 +32,4 @@ for sort in ("tottime", "cumulative"):
     pstats.Stats(pr, stream=s).strip_dirs().sort_stats(sort).print_stats(11)
     out = s.getvalue().split("\n")
     print(f"\n== sorted by {sort}")
-    print("\n".join(l[:150] for l in out[4:20] if l.strip()))
+    print("\n".join(line[:150] for line in out[4:20] if line.strip()))
