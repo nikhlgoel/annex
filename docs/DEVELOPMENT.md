@@ -23,8 +23,8 @@ python -c "from annex import kernel; print(kernel.info())"
   which Windows refuses, and its lock releases about a millisecond after a holder dies.
 - **WSL2.** Work on WSL's own disk, not under `/mnt/c` or `/mnt/d`. On Ubuntu:
   `sudo apt install python3-venv build-essential nodejs default-jre`.
-- **Python 3.14.** The suite passes, but PyO3 0.23 caps the native kernel at 3.13: build it with
-  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make kernel`, or use Python 3.12 or 3.13.
+- **Python 3.14.** The suite passes and the native kernel builds with plain `make kernel` (PyO3 0.30;
+  with 0.23 it needed `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`).
 - **pytest.** `-q` is already in `addopts`; a second `-q` hides the summary line.
 - **The book check** (`node scripts/check_book.js`) needs `npm install --no-save playwright` and
   `node node_modules/playwright/cli.js install chromium`. It depends on fonts, so run it where the

@@ -179,8 +179,9 @@ make kernel && make kernel-test
 
 Notes from the first local setup (WSL2, Ubuntu 26.04):
 
-- Ubuntu's default Python is 3.14, which PyO3 0.23.5 does not support: `make kernel` needs
-  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`, or a Python 3.12/3.13 venv. `make kernel-test` also fails at
+- Ubuntu's default Python is 3.14, which PyO3 0.23.5 did not support (`make kernel` needed
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`); since T060 the kernel uses PyO3 0.30 and builds without it.
+  At the time `make kernel-test` also failed at
   clippy on a lint new in Rust 1.100 (`chunks_exact_to_as_chunks`, `kernel/src/core.rs:168-169`).
 - Clone onto WSL's own disk, not `/mnt/d` (slow, and the single-writer lock is for a real filesystem).
   A `git clone` over HTTPS can wait for credentials with no output; clone the local checkout instead.

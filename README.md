@@ -88,8 +88,7 @@ directories, which Windows refuses). On Ubuntu, `make install` needs
 `sudo apt install python3-venv build-essential`.
 
 **Python.** CI runs 3.10, 3.11 and 3.12; the full suite also passes on 3.14. The native kernel's
-PyO3 (0.23) supports Python up to 3.13, so on 3.14 build it with
-`PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make kernel`, or use a 3.12 or 3.13 virtual environment.
+PyO3 (0.30) supports Python 3.14, so `make kernel` builds it there too.
 
 **Branches.** `main` is the default branch; `workbench` holds run outputs, scratch tools and the
 pinned TLA+ tools jar for people continuing the research (see [`docs/HANDOVER.md`](docs/HANDOVER.md)).
