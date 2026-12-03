@@ -73,3 +73,10 @@ faster (9.48 s against 77.6 s) and answers 5.9 to 6.9 times faster at identical 
 SIMD construction distance to get most of the gain, which supports having left it out. What the step also settled:
 the mutex that guards a graph is waited on with the GIL released, because the engine searches without its collection
 lock; a search whose predicate is a boolean mask (the common, unfiltered case) never calls back into Python.
+
+Follow-up, same day (T056, [RESULTS R24](../../benchmarks/experiments/RESULTS.md)): the port had evaluated neighbour
+distances one row at a time where the Python index evaluates a batch; using `canon_gather` (the same bits, eight rows
+interleaved) took the build from 9.52 s to 8.24 s and ef = 32 queries from 11,753 to 16,185 per second, medians of an
+alternating old-against-new run. Against hnswlib the build is still 4.0 times slower (the target was 3), because an
+insert makes 5,627 distance evaluations at 72 ns each. Decision (b), the fixed-lane float32 construction distance,
+stays deferred; the next step that keeps the graph identical is an AVX2 canonical gather.

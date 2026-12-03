@@ -1407,3 +1407,39 @@ scan), and no filter at 4,000 vectors (the scan is 1.2x faster: 0.135 ms against
 that takes under 2 ms. The planner's constants were left unchanged on this evidence: the gain is small and a change
 could break the cases it gets right. The demo's planner is the part that is out of date (it lacks the cost of testing
 a filter), and its page now says it is simplified.
+
+## R24: one canonical gather per batch of neighbour distances (T056; `perf/batched-gather-ab-2026-12-03.txt`, `perf/compare-hnsw-libs-batched-2026-12-03.txt`, `perf/crossover-batched-2026-12-03.txt`, `perf/planner-probe-batched-2026-12-03.txt`, `perf/distances-per-insert-2026-12-03.txt`)
+
+R22's port evaluated neighbour distances one row at a time; the Python graph evaluates a whole batch in one call.
+`canon_gather` interleaves eight rows, which hides the latency of each row's chain of dependent float64 additions, and
+gives the same bits as one row at a time, so the graph is unchanged (the 22 differential tests of
+`tests/test_native_graph.py` pass, and recall is identical in every run below). The native graph now uses it for the
+descent, both beam searches, the neighbour heuristic and the pruning.
+
+**Old kernel against new, alternating, three rounds** (`batched-gather-ab-2026-12-03.txt`: the wheel built from
+`9c1225b` against the one from `dbe8515`, `native_graph_bench.py`, 20,000 x 128, cosine, m = 16, ef_construction = 200;
+medians of three): build 9.52 s to 8.24 s (-13%); at ef = 32, 11,753 to 16,185 queries/s (+38%) and p50 0.082 to
+0.059 ms; at ef = 64, 7,692 to 10,363 (+35%). Every round, new beat old. This A/B is the evidence for the change.
+
+**The three-way comparison again** (`compare-hnsw-libs-batched-2026-12-03.txt`, the setup of R23): at ef = 32
+Annex 16,150 queries/s and an 8.35 s build, hnswlib 37,752 and 2.11 s, FAISS 20,939 and 3.38 s. Against hnswlib that is
+2.3x slower to query (2.5x at ef = 64) and **4.0x slower to build** (R23: 4.4x); against FAISS 1.3x slower to query and
+2.5x slower to build. **Read it with the drift in mind**: hnswlib's own ef = 32 figure went from 27,867 to 37,752
+between the two comparison runs with unchanged code, and FAISS's went down (25,834 to 20,939), so absolute figures
+and cross-run ratios of query speed carry about 35% of machine noise; the query ratio to hnswlib (0.43x) came out
+the same in both runs, and the A/B above, not this table, is what shows the gain. The build target of issue #42, within
+3x of hnswlib, is **still not met** (4.0x); the query target (a third of its speed) is met.
+
+**Why the build is still slow** (`distances-per-insert-2026-12-03.txt`): an insert evaluates 5,627 distances, and the
+build takes 72 ns per distance, so it is bound by the arithmetic of the canonical float64 distance (sequential, not
+SIMD; the loads are strided across eight rows) and not by the call overhead or the graph logic. Two levers remain,
+neither done: a canonical gather in AVX2 that transposes 8 x 8 blocks in registers (the same bits, fewer instructions),
+and a fixed-lane float32 construction distance (ADR 0009, point 5), which changes every graph once and needs its own
+decision.
+
+**The crossover with the exact scan moved again** (`crossover-batched-2026-12-03.txt`, p50, ef = 64): the scan wins at
+500 vectors (0.039 ms against 0.047 ms), they tie at 1,000 (0.066 against 0.064), and the graph is 1.6x faster at 2,000,
+2.6x at 4,000, 4.8x at 8,000 and 9.2x at 16,000. **The planner, re-measured end to end** (`planner-probe-batched-2026-12-03.txt`),
+is right in **18 of 20** cases (R23: 17): the two misses are the 50% filter at 1,000 and 2,000 vectors (the graph is 1.4x and
+2.1x faster; the small-collection rule forces the scan), and the miss at 4,000 vectors with no filter is gone. The planner's constants stay as
+they are.
