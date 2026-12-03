@@ -73,6 +73,12 @@ pub mod prof {
     pub static CYC_SEARCH: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
     pub static CYC_SELECT: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
 
+    /// `a += v` without a lock-prefixed instruction (the profiler runs on one thread).
+    #[inline]
+    pub fn bump(a: &AtomicU64, v: u64) {
+        a.store(a.load(Relaxed).wrapping_add(v), Relaxed);
+    }
+
     pub fn reset() {
         for a in CYCLES
             .iter()
@@ -91,12 +97,12 @@ pub mod prof {
     impl Scope {
         #[inline]
         pub fn new(id: usize, items: u64) -> Scope {
-            CALLS[id].fetch_add(1, Relaxed);
-            ITEMS[id].fetch_add(items, Relaxed);
+            bump(&CALLS[id], 1);
+            bump(&ITEMS[id], items);
             if id == G_SEARCH {
-                BATCH_SEARCH[(items as usize).min(40)].fetch_add(1, Relaxed);
+                bump(&BATCH_SEARCH[(items as usize).min(40)], 1);
             } else if id == G_SELECT {
-                BATCH_SELECT[(items as usize).min(40)].fetch_add(1, Relaxed);
+                bump(&BATCH_SELECT[(items as usize).min(40)], 1);
             }
             // SAFETY: reading the time-stamp counter has no preconditions.
             Scope(id, unsafe { core::arch::x86_64::_rdtsc() }, items as usize)
@@ -105,13 +111,13 @@ pub mod prof {
     impl Drop for Scope {
         #[inline]
         fn drop(&mut self) {
-            // SAFETY: as above.
-            let now = unsafe { core::arch::x86_64::_rdtsc() };
-            CYCLES[self.0].fetch_add(now - self.1, Relaxed);
+            // SAFETY: as above; `rdtscp` waits until the earlier instructions have executed.
+            let now = unsafe { core::arch::x86_64::__rdtscp(&mut 0) };
+            bump(&CYCLES[self.0], now - self.1);
             if self.0 == G_SEARCH {
-                CYC_SEARCH[self.2.min(40)].fetch_add(now - self.1, Relaxed);
+                bump(&CYC_SEARCH[self.2.min(40)], now - self.1);
             } else if self.0 == G_SELECT {
-                CYC_SELECT[self.2.min(40)].fetch_add(now - self.1, Relaxed);
+                bump(&CYC_SELECT[self.2.min(40)], now - self.1);
             }
         }
     }
@@ -659,6 +665,7 @@ impl Graph {
             entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
         let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
         let mut dists: Vec<f64> = Vec::new();
+        let mut fresh: Vec<u32> = Vec::new();
         for &(d, k) in entries {
             if acceptable(k, allow) {
                 results.push((Dist(d), Reverse(k)));
@@ -677,22 +684,31 @@ impl Graph {
             if !results.is_empty() && results.len() >= ef && dist > results.peek().unwrap().0 .0 {
                 break;
             }
-            let fresh: Vec<u32> = {
+            {
                 prof!(FRESH, 1);
                 let nbs = &layer[node as usize];
                 if nbs.is_empty() {
                     continue;
                 }
-                let fresh: Vec<u32> =
-                    nbs.iter().copied().filter(|&n| visit[n as usize] != gen).collect();
+                // The unvisited neighbours, in order, written without a branch (whether a neighbour was seen
+                // depends on the data and is hard to predict) into a buffer that is reused, so that an expansion
+                // allocates nothing. They are marked afterwards, in a second pass,
+                // so that a neighbour listed twice would still count twice, as it did.
+                fresh.clear();
+                fresh.resize(nbs.len(), 0);
+                let mut len = 0;
+                for &n in nbs {
+                    fresh[len] = n;
+                    len += usize::from(visit[n as usize] != gen);
+                }
+                fresh.truncate(len);
                 if fresh.is_empty() {
                     continue;
                 }
                 for &n in &fresh {
                     visit[n as usize] = gen;
                 }
-                fresh
-            };
+            }
             *calls += fresh.len() as u64;
             dists.resize(fresh.len(), 0.0);
             {
@@ -838,11 +854,10 @@ impl Graph {
                     .expect(KEYS_OK);
                 #[cfg(feature = "prof")]
                 {
-                    use std::sync::atomic::Ordering::Relaxed;
                     match scratch.iter().position(|&d| d < dist) {
-                        Some(i) if i < 8 => prof::CALLS[10].fetch_add(1, Relaxed),
-                        Some(_) => prof::CALLS[11].fetch_add(1, Relaxed),
-                        None => 0,
+                        Some(i) if i < 8 => prof::bump(&prof::CALLS[10], 1),
+                        Some(_) => prof::bump(&prof::CALLS[11], 1),
+                        None => (),
                     };
                 }
                 scratch.iter().all(|&d| d >= dist)
@@ -965,6 +980,14 @@ mod tests {
             let u = (((s >> 11) as f64) / (1u64 << 53) as f64).max(1e-12);
             (-u.ln() * ml) as usize
         };
+        prof::reset();
+        for _ in 0..1_000_000 {
+            let _s = prof::Scope::new(prof::POP, 1);
+        }
+        println!(
+            "cost of an empty section: {:.0} ticks (subtract it from the small sections)",
+            prof::CYCLES[prof::POP].load(Relaxed) as f64 / 1e6
+        );
         prof::reset();
         let t = std::time::Instant::now();
         for key in 0..n as u32 {

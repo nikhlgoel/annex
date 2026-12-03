@@ -1536,3 +1536,30 @@ is not distance arithmetic; a layout with the lists in one array, or prefetching
 Neighbour selection's 54% of the distances is a property of the heuristic, which the Python graph defines and the native
 graph must reproduce; a different selection rule would be a decision of its own, with its own recall measurements.
 
+## R27: the neighbour-list lookup of the beam search (T059; `perf/fresh-filter-ab-2026-12-04.txt`, `perf/graph-profile-after-filter-2026-12-04.txt`)
+
+R26 left the beam search's "neighbour list and unvisited filter" as the largest piece that is not distance arithmetic
+(15% of a build, 587 ticks per expansion) and guessed that it was the two dependent pointers of the link storage
+(`links[level][key]`, then the list's buffer). **That guess was wrong.** Timing the lookup alone (the header and the first
+line of the list) gave about 130 ticks per expansion with the section's own 28 removed, 3% of a build: the lists are
+cache-resident, and a flat link layout would have saved at most that. What the rest of the section does is a filter over
+up to 32 neighbours, `iter().filter(|n| visit[n] != gen).collect()`, which (a) branches on whether a neighbour was
+already seen, which depends on the data and is hard to predict (11.4 of them are new on average; I did not count how many
+it scans), and (b) allocates and frees a vector per expansion. That this is the cost is an inference from the result
+below, not a measurement of branch misses (no hardware counters here).
+
+**The change** (`search_layer`): the unvisited neighbours are written into a buffer that lives for the whole search, with
+`fresh[len] = n; len += (visit[n] != gen)` (no branch, no allocation), and are marked in a second pass as before. The
+result is the same list in the same order (a neighbour listed twice would still count twice), so the graph is unchanged:
+digest equal to the scalar build's, 22 differential tests passing. **Measured, alternating, three rounds** (medians,
+20,000 x 128): build 6.27 s to 5.65 s (-7%, -15% and -9% in the three rounds), 55 ns to 50 ns per distance, ef = 64 queries
++12%, +12% and +21%, ef = 32 queries +9% (median 19,434 to 21,177). Profiled, the section went from 816 and 800 ticks to
+470 (19.5% of the build to 12.3%).
+
+**What this says about the rest.** The beam search is still the largest part of a build (58%), and the gather share has
+risen to 64% of a profiled build only because the rest shrank. What is left outside gathers is the heap updates after a
+gather (9.5%, 385 ticks for about 11 new neighbours) and popping (4%, much of it the profiler's own 28 ticks). A lookup
+layout change is not supported by the evidence; the next candidates are the same kind of thing as this one, small
+allocations and unpredictable branches in the code around the gather (`select_neighbors` builds and sorts vectors per
+call, `add` clones lists), each to be measured before it is changed.
+
