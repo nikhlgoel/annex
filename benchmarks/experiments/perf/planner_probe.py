@@ -7,8 +7,6 @@ import statistics
 import tempfile
 import time
 
-import numpy as np
-
 from annex import Database, kernel
 from annex.bench.datasets import clustered_dataset, query_set
 
