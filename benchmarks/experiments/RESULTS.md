@@ -1364,3 +1364,37 @@ cosine, and the machines differ. The same-data comparison needs those libraries 
 measurement. Not done in this step, by decision: the GIL is held while a search calls back into Python (a mask-based
 search releases it), a SIMD construction distance (ADR 0009, point 5), bitset filters inside the traversal, and
 product-quantised spaces, which keep the Python graph.
+
+## R23: Annex's HNSW against hnswlib and FAISS on the same data, and the crossover with the exact scan (`perf/compare_hnsw_libs.py`, `perf/compare-hnsw-libs-2026-12-03.txt`, `perf/crossover.py`, `perf/crossover-2026-12-03.txt`)
+
+R22 said the comparison with the C++ libraries was the next measurement. Same process, same clustered data
+(20,000 x 128, cosine), m = 16, ef_construction = 200, k = 10, 500 queries, one thread, one query per call through
+each library's Python binding, three passes and the median pass reported; hnswlib 0.8.0 (built from source),
+faiss-cpu 1.16.0 (`IndexHNSWFlat`, inner product on normalised vectors), Python 3.12, one run on one machine:
+
+| At about 0.97 recall (ef = 32) | recall@10 | queries/s | p50 | build |
+|---|---|---|---|---|
+| hnswlib | 0.967 | 27,867 | 0.033 ms | 2.22 s |
+| FAISS HNSW | 0.966 | 25,834 | 0.036 ms | 3.25 s |
+| **Annex, native graph** | 0.970 | **11,873** | 0.080 ms | **9.83 s** |
+| Annex, Python graph | 0.970 | 3,164 | 0.303 ms | 47.1 s |
+
+At about 0.98 (ef = 64): hnswlib 0.982 and 20,733 queries/s, FAISS 0.987 and 15,588, Annex native 0.984 and 7,642.
+Across all five beam widths Annex's recall is equal to or slightly above theirs at the same ef.
+
+**Reading it.** Against hnswlib, Annex's native graph answers 2.3x slower (2.7x at ef = 64) and builds 4.4x slower;
+against FAISS, 2.2x slower to query and 3.0x slower to build. The target set in
+[issue #42](https://github.com/nikhlgoel/annex/issues/42) was a build within 3x of hnswlib's and queries at a third of
+its speed: **the query target is met (0.43x at ef = 32, 0.37x at ef = 64); the build target is not (4.4x).** What is
+left is not measured here; the likely contributors are the canonical float64 distance (sequential, not SIMD: the
+fixed-lane float32 distance of ADR 0009, point 5, is the lever) and one Python-to-Rust call per inserted vector.
+Caveats: one run; hnswlib is compiled for this CPU; this is clustered cosine data and not SIFT; every library is
+called one query at a time from Python, which costs each of them a few microseconds.
+
+**The crossover moved, and the planner has not noticed.** Where does the exact scan stop beating the graph
+(`crossover-2026-12-03.txt`, p50, ef = 64)? With the native graph the scan wins only up to about 1,000 vectors
+(0.069 ms against 0.080 ms), ties near 1,500, and at 8,000 the graph is 3.4x faster (0.117 ms against 0.401 ms), at
+16,000 6.7x. The Python graph's crossover was above 4,000. The query planner's cost model (scan cost = rows / 12,
+graph cost = 1.4 x ef x log2 n, in distance-evaluation units) was fitted to the Python graph: it keeps choosing
+the exact scan until about 14,900 vectors at ef = 64. Between roughly 2,000 and 15,000 vectors the planner therefore
+picks the slower strategy, by up to a factor of 6. Tracked as an issue.

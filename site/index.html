@@ -77,7 +77,7 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
     <div class="stat"><b>1,372</b><span>Python tests, plus 21 for the Rust kernel</span></div>
     <div class="stat"><b>93%</b><span>line coverage, gated at 80% in CI</span></div>
     <div class="stat"><b>1</b><span>runtime dependency: NumPy</span></div>
-    <div class="stat"><b>0.977</b><span>recall@10 at 0.5 ms, 20,000 × 128-d vectors</span></div>
+    <div class="stat"><b>0.977</b><span>recall@10 at 0.085 ms, 20,000 × 128-d vectors</span></div>
   </div>
 
   <!-- ================================================================ BEYOND -->
@@ -328,36 +328,62 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
           <tr><th>Configuration</th><th class="num">recall@10</th><th class="num">queries/sec</th><th class="num">p50</th><th class="num">vector memory</th></tr>
         </thead>
         <tbody>
-          <tr><td class="name">flat (exact)</td><td class="num">1.000</td><td class="num">398</td><td class="num">2.47 ms</td><td class="num">10.2 MB</td></tr>
-          <tr class="hi"><td class="name">hnsw ef=32</td><td class="num">0.977</td><td class="num">1825</td><td class="num">0.50 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=64</td><td class="num">0.987</td><td class="num">1180</td><td class="num">0.82 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=128</td><td class="num">0.994</td><td class="num">636</td><td class="num">1.54 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw ef=256</td><td class="num">0.997</td><td class="num">329</td><td class="num">3.02 ms</td><td class="num">10.2 MB</td></tr>
-          <tr><td class="name">hnsw+pq, reranked</td><td class="num">0.986</td><td class="num">114</td><td class="num">8.69 ms</td><td class="num">10.9 MB</td></tr>
-          <tr><td class="name">hnsw+pq, codes only</td><td class="num">0.636</td><td class="num">108</td><td class="num">8.93 ms</td><td class="num">0.6 MB</td></tr>
+          <tr><td class="name">flat (exact)</td><td class="num">1.000</td><td class="num">458</td><td class="num">1.86 ms</td><td class="num">10.4 MB</td></tr>
+          <tr class="hi"><td class="name">hnsw ef=32</td><td class="num">0.977</td><td class="num">11186</td><td class="num">0.085 ms</td><td class="num">10.4 MB</td></tr>
+          <tr><td class="name">hnsw ef=64</td><td class="num">0.987</td><td class="num">8218</td><td class="num">0.116 ms</td><td class="num">10.4 MB</td></tr>
+          <tr><td class="name">hnsw ef=128</td><td class="num">0.994</td><td class="num">4479</td><td class="num">0.209 ms</td><td class="num">10.4 MB</td></tr>
+          <tr><td class="name">hnsw ef=256</td><td class="num">0.997</td><td class="num">2345</td><td class="num">0.415 ms</td><td class="num">10.4 MB</td></tr>
+          <tr><td class="name">hnsw+pq, reranked</td><td class="num">0.986</td><td class="num">123</td><td class="num">8.02 ms</td><td class="num">10.9 MB</td></tr>
+          <tr><td class="name">hnsw+pq, codes only</td><td class="num">0.636</td><td class="num">99</td><td class="num">9.20 ms</td><td class="num">0.6 MB</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="caption">HNSW rows are with the Rust kernel enabled. A same-index A/B against pure NumPy on this corpus: 1568 → 1796 q/s at ef=32 and 437 → 597 q/s at ef=128, with recall identical to three decimal places.</p>
+    <p class="caption">One run, 2026-12-03. The HNSW rows are from the native graph in the Rust kernel (build 9.5 s, against 77.6 s for the same index built by the Python graph, which also answers about 6× slower at identical recall). The product-quantised rows still use the Python graph. Sources: <code>benchmarks/results-n20000-d128-2026-12-03.txt</code> and <code>benchmarks/experiments/perf/native-graph-n20000-d128-2026-12-03.txt</code>.</p>
+
+    <div class="col">
+      <h3>Against hnswlib and FAISS</h3>
+      <p>
+        The same data, the same parameters, one thread, in one process. At about 0.97 recall Annex answers
+        <strong>2.3× slower than hnswlib</strong> and builds <strong>4.4× slower</strong>; against FAISS,
+        2.2× and 3.0×. Recall is equal or slightly higher at the same <code>ef</code>. What Annex adds on top
+        is the database: transactions, snapshots, filters inside the search, hybrid search, real erasure
+        and the agent-memory server. The remaining speed gap is the next piece of work.
+      </p>
+    </div>
+
+    <div class="strip">
+      <table>
+        <thead><tr><th>At about 0.97 recall</th><th class="num">recall@10</th><th class="num">queries/sec</th><th class="num">p50</th><th class="num">build</th></tr></thead>
+        <tbody>
+          <tr><td class="name">hnswlib</td><td class="num">0.967</td><td class="num">27867</td><td class="num">0.033 ms</td><td class="num">2.2 s</td></tr>
+          <tr><td class="name">FAISS HNSW</td><td class="num">0.966</td><td class="num">25834</td><td class="num">0.036 ms</td><td class="num">3.3 s</td></tr>
+          <tr class="hi"><td class="name">Annex, native graph</td><td class="num">0.970</td><td class="num">11873</td><td class="num">0.080 ms</td><td class="num">9.8 s</td></tr>
+          <tr><td class="name">Annex, Python graph</td><td class="num">0.970</td><td class="num">3164</td><td class="num">0.303 ms</td><td class="num">47.1 s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">One run on one machine, clustered 128-d data, cosine, m = 16, ef_construction = 200, k = 10, ef = 32. Source: <code>benchmarks/experiments/perf/compare-hnsw-libs-2026-12-03.txt</code>; reproduce with <code>compare_hnsw_libs.py</code> (needs hnswlib and faiss-cpu).</p>
 
     <div class="col">
       <h3>The three results worth reading twice</h3>
       <p>
         <strong>1. <code>ef</code> is a clean, monotone dial.</strong> 0.977 → 0.997 recall
-        costs 5.5× the latency, and recall saturates long before latency does — which is why
+        costs 4.9× the latency, and recall saturates long before latency does — which is why
         <code>ef</code> is a per-query argument, not just a collection setting.
       </p>
       <p>
-        <strong>2. The exact scan really does win on small collections.</strong> At n = 4,000
-        a flat scan beats the graph outright, both at perfect recall. That crossover is the
-        entire justification for having a query planner.
+        <strong>2. The exact scan wins on small collections, and where that stops moves.</strong>
+        With the native graph a flat scan is faster only up to about 1,000 vectors; at 8,000 the
+        graph is 3.4× faster. With the earlier Python graph the crossover was above 4,000. That
+        crossover is the justification for a query planner, and a reminder that its cost
+        constants have to be measured again whenever the graph gets faster.
       </p>
       <p>
-        <strong>3. The Rust kernel wins in the opposite place from where you'd guess.</strong>
-        NumPy's dense scan is a BLAS <code>sgemv</code> and beats scalar Rust by 12×. But for
-        the 16–32 neighbours an HNSW expansion actually touches, Rust is 2× faster because it
-        never allocates the temporary. So the kernel takes gathers under 48 keys and top-k,
-        and leaves the scan to BLAS.
+        <strong>3. The graph belongs in Rust; the flat scan does not.</strong>
+        NumPy's dense scan is a BLAS <code>sgemv</code> and beats scalar Rust by 12×, so the kernel
+        leaves the flat scan to BLAS. A graph walk is different: it makes hundreds of tiny
+        distance calls, and 87% of the build time was Python around them. Moving the whole
+        graph operation into Rust, one call each, made the build 8× and queries 6× faster.
       </p>
     </div>
 
