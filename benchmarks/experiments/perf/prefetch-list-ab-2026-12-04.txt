@@ -1,0 +1,35 @@
+# Prefetching the neighbour list of the next candidate (T061): before the gather of an expansion, the candidate that is nearest now
+# (the heap's top, often the next one popped) has its list header read and the first line of its buffer prefetched, so that the
+# fetch overlaps the gather. A hint only: it changes no value (the digest is unchanged).
+# Alternating, three rounds, 20,000 x 128 clustered, cosine, m = 16, ef_construction = 200; native_graph_bench.py (ef = 32 and 64 lines)
+# and distances_per_insert.py (first line). 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4.
+# "p30" = the kernel of T060; "pf2" = this change. Recall and the distance count are identical.
+# Medians: build 5.62 s -> 5.43 s (per round -3%, -3%, -5%), 50 -> 48 ns per distance. Queries: ef 64 14,834 -> 15,282 but the rounds
+# disagree (+6%, -3%, -1%), ef 32 17,863 -> 23,640 with a noisy baseline (p50 0.048, 0.039, 0.045 against 0.039, 0.039, 0.037 ms):
+# no query claim is made. The size of the build gain matches the measured cost of the fetch (about 130 of the ticks of an expansion,
+# 3.6% of a build, graph-profile-after-filter-2026-12-04.txt / RESULTS R27).
+
+== round 1, p30
+hnsw ef=32     recall@10= 0.977  qps= 17862.6  p50= 0.048ms  p95= 0.097ms  build=   5.60s
+hnsw ef=64     recall@10= 0.987  qps= 14833.7  p50= 0.063ms  p95= 0.094ms  build=   0.00s
+build 5.61 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
+== round 1, pf2
+hnsw ef=32     recall@10= 0.977  qps= 23639.5  p50= 0.039ms  p95= 0.062ms  build=   5.43s
+hnsw ef=64     recall@10= 0.987  qps= 15699.6  p50= 0.059ms  p95= 0.098ms  build=   0.00s
+build 5.37 s | distances evaluated 112,541,130 = 5,627 per insert | 48 ns per distance
+== round 2, p30
+hnsw ef=32     recall@10= 0.977  qps= 23358.4  p50= 0.039ms  p95= 0.062ms  build=   5.66s
+hnsw ef=64     recall@10= 0.987  qps= 14306.3  p50= 0.065ms  p95= 0.108ms  build=   0.00s
+build 5.59 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
+== round 2, pf2
+hnsw ef=32     recall@10= 0.977  qps= 23302.7  p50= 0.039ms  p95= 0.069ms  build=   5.50s
+hnsw ef=64     recall@10= 0.987  qps= 13919.7  p50= 0.066ms  p95= 0.110ms  build=   0.00s
+build 5.31 s | distances evaluated 112,541,130 = 5,627 per insert | 47 ns per distance
+== round 3, p30
+hnsw ef=32     recall@10= 0.977  qps= 15630.2  p50= 0.045ms  p95= 0.084ms  build=   5.62s
+hnsw ef=64     recall@10= 0.987  qps= 15364.6  p50= 0.062ms  p95= 0.090ms  build=   0.00s
+build 5.60 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
+== round 3, pf2
+hnsw ef=32     recall@10= 0.977  qps= 25458.8  p50= 0.037ms  p95= 0.056ms  build=   5.31s
+hnsw ef=64     recall@10= 0.987  qps= 15282.2  p50= 0.061ms  p95= 0.093ms  build=   0.00s
+build 5.35 s | distances evaluated 112,541,130 = 5,627 per insert | 48 ns per distance

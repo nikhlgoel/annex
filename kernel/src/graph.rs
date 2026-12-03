@@ -709,6 +709,15 @@ impl Graph {
                     visit[n as usize] = gen;
                 }
             }
+            // The candidate that is nearest now is often the next one popped: start fetching its neighbour list (the
+            // header, then the first line of the buffer) while the gather below runs.
+            #[cfg(target_arch = "x86_64")]
+            if let Some(&Reverse((_, next))) = candidates.peek() {
+                use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+                let list = &layer[next as usize];
+                // SAFETY: a prefetch is a hint and never faults.
+                unsafe { _mm_prefetch::<_MM_HINT_T0>(list.as_ptr().cast::<i8>()) };
+            }
             *calls += fresh.len() as u64;
             dists.resize(fresh.len(), 0.0);
             {
