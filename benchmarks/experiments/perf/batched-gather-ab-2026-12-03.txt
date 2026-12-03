@@ -1,0 +1,27 @@
+# Old kernel against new kernel, alternating, three rounds (same machine state within a round)
+# for T056: the native graph computes each batch of neighbour distances in one canonical gather.
+# python benchmarks/experiments/perf/native_graph_bench.py   (20,000 x 128 clustered, cosine, m = 16, ef_construction = 200,
+# 200 queries, one thread), lines for ef = 32 and ef = 64 only.
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4. "old" = annex-kernel built from 9c1225b (before T056), "new" = built from dbe8515.
+# The wheels differ (sha256 prefixes 7d9064778f9d239d and 1ff6c5526895ec12). Recall is identical in every round.
+# Summary (medians of three): build 9.52 s -> 8.24 s (-13%); ef 32: 11,753 -> 16,185 queries/s (+38%), p50 0.082 -> 0.059 ms;
+# ef 64: 7,692 -> 10,363 queries/s (+35%).
+
+== round 1, old kernel
+hnsw ef=32     recall@10= 0.977  qps= 11164.9  p50= 0.082ms  p95= 0.132ms  build=   9.67s
+hnsw ef=64     recall@10= 0.987  qps=  7915.6  p50= 0.119ms  p95= 0.180ms  build=   0.00s
+== round 1, new kernel
+hnsw ef=32     recall@10= 0.977  qps= 14815.6  p50= 0.063ms  p95= 0.095ms  build=   8.26s
+hnsw ef=64     recall@10= 0.987  qps=  8208.8  p50= 0.109ms  p95= 0.168ms  build=   0.00s
+== round 2, old kernel
+hnsw ef=32     recall@10= 0.977  qps= 11752.7  p50= 0.082ms  p95= 0.119ms  build=   9.52s
+hnsw ef=64     recall@10= 0.987  qps=  7555.1  p50= 0.126ms  p95= 0.178ms  build=   0.00s
+== round 2, new kernel
+hnsw ef=32     recall@10= 0.977  qps= 16576.1  p50= 0.056ms  p95= 0.083ms  build=   8.22s
+hnsw ef=64     recall@10= 0.987  qps= 10744.9  p50= 0.089ms  p95= 0.125ms  build=   0.00s
+== round 3, old kernel
+hnsw ef=32     recall@10= 0.977  qps= 12097.0  p50= 0.078ms  p95= 0.114ms  build=   9.52s
+hnsw ef=64     recall@10= 0.987  qps=  7691.8  p50= 0.123ms  p95= 0.180ms  build=   0.00s
+== round 3, new kernel
+hnsw ef=32     recall@10= 0.977  qps= 16185.4  p50= 0.059ms  p95= 0.084ms  build=   8.24s
+hnsw ef=64     recall@10= 0.987  qps= 10362.5  p50= 0.093ms  p95= 0.123ms  build=   0.00s

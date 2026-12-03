@@ -1,0 +1,12 @@
+# python benchmarks/experiments/perf/native_graph_bench.py     (20,000 x 128, the data of `python -m annex.bench`)
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.3.0 (native, avx2, built from dbe8515), one run, single-threaded queries.
+# After T056 (batched canonical gather); the run before it is native-graph-n20000-d128-2026-12-03.txt (ef 32: 11,186 queries/s,
+# build 9.48 s). Same data and settings as that file. The old-against-new A/B is batched-gather-ab-2026-12-03.txt.
+
+kernel: rust avx2 native_graph=True
+ground truth: 0.1 s  (n=20000, dim=128, queries=200, k=10)
+index class: NativeHNSWIndex
+hnsw ef=32     recall@10= 0.977  qps= 17006.7  p50= 0.055ms  p95= 0.083ms  build=   8.35s
+hnsw ef=64     recall@10= 0.987  qps= 10272.9  p50= 0.092ms  p95= 0.130ms  build=   0.00s
+hnsw ef=128    recall@10= 0.994  qps=  5558.6  p50= 0.171ms  p95= 0.227ms  build=   0.00s
+hnsw ef=256    recall@10= 0.997  qps=  2938.5  p50= 0.326ms  p95= 0.454ms  build=   0.00s

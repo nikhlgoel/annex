@@ -198,8 +198,10 @@ collection falls back to the exact scan on a short answer.
 ## Compared with hnswlib and FAISS
 
 Since kernel 0.3.0 the HNSW graph runs in Rust. On the same clustered data (20,000 x 128, cosine, m = 16,
-ef_construction = 200, one thread, one query at a time), at about 0.97 recall: hnswlib 27,867 queries/s and a 2.2 s
-build, FAISS `IndexHNSWFlat` 25,834 and 3.3 s, Annex 11,873 and 9.8 s (the Python graph: 3,164 and 47 s). Annex is
-about 2.3 times slower to query and 4.4 times slower to build than hnswlib, with equal recall. One run on one machine;
-see RESULTS R23 and `benchmarks/experiments/perf/compare-hnsw-libs-2026-12-03.txt`. The figures above this section are
-from before the native graph.
+ef_construction = 200, one thread, one query at a time), at about 0.97 recall: hnswlib 37,752 queries/s and a 2.1 s
+build, FAISS `IndexHNSWFlat` 20,939 and 3.4 s, Annex 16,150 and 8.4 s (the Python graph: 3,134 and 48 s). Annex is
+about 2.3 times slower to query and 4.0 times slower to build than hnswlib, with equal recall. One run on one machine,
+and the machine drifts: an earlier run of the same script gave hnswlib 27,867 and Annex 11,873 (the same 2.3 times), so
+compare ratios inside a run. See RESULTS R23 and R24 and
+`benchmarks/experiments/perf/compare-hnsw-libs-batched-2026-12-03.txt`. The figures above this section are from before
+the native graph.
