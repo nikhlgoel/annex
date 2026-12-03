@@ -1,0 +1,38 @@
+# python benchmarks/experiments/perf/planner_fit.py planner-grid-2026-12-04.jsonl planner-grid-holdout-2026-12-04.jsonl [--tune ...]
+# Both fits start from the constants that were shipped before T062 (small_collection_threshold 2000, graph_factor 1.4, scan_speedup 12,
+# predicate_cost 1.5, traverse_discount 0.65, exact_preference 1.5) and search by coordinate descent on the training grid only; the
+# holdout grid (other sizes, other selectivities, a different draw of the data) is scored but never searched.
+# Fit 2 found graph_factor 0.98 and exact_preference 0.75 as equivalent to graph_factor 0.5 (the traverse and acorn costs both scale with
+# it), which is what is shipped, rounded, with the small-collection threshold at 500 instead of 0: scored with the shipped values the
+# training grid has 1 wrong of 42 (summed log-slowdown 0.269) and the holdout 1 of 35 (0.232).
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX.
+
+######## fit 1: every constant free
+current constants, training grid: wrong 4 of 42, summed log-slowdown 1.896
+current constants, holdout grid : wrong 6 of 35, summed log-slowdown 3.390
+
+fitted constants (changed ones):
+  small_collection_threshold: 2000 -> 0
+  graph_factor: 1.4 -> 0.9799999999999999
+  traverse_discount: 0.65 -> 0.325
+fitted constants, training grid: wrong 1 of 42, summed log-slowdown 0.217
+fitted constants, holdout grid : wrong 1 of 35, summed log-slowdown 0.232
+
+where the fitted planner is still wrong:
+  train: n=500 filter=50% picks exact_scan, 1.23x slower than the best
+  holdout: n=750 filter=40% picks exact_scan, 1.26x slower than the best
+
+######## fit 2: only the constants the grid can speak to (this one is shipped, in its rounded form)
+current constants, training grid: wrong 4 of 42, summed log-slowdown 1.896
+current constants, holdout grid : wrong 6 of 35, summed log-slowdown 3.390
+
+fitted constants (changed ones):
+  small_collection_threshold: 2000 -> 0
+  graph_factor: 1.4 -> 0.9799999999999999
+  exact_preference: 1.5 -> 0.75
+fitted constants, training grid: wrong 1 of 42, summed log-slowdown 0.217
+fitted constants, holdout grid : wrong 1 of 35, summed log-slowdown 0.232
+
+where the fitted planner is still wrong:
+  train: n=500 filter=50% picks exact_scan, 1.23x slower than the best
+  holdout: n=750 filter=40% picks exact_scan, 1.26x slower than the best

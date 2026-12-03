@@ -87,8 +87,9 @@ and empirically beats tuned linear interpolation on heterogeneous retrievers.
 
 ## 5. The query planner
 
-Cost is measured in distance-computation equivalents (one Python-level graph
-step, about 0.9 microseconds on the development machine).
+Cost is measured in distance-computation equivalents (the unit was one Python-level
+graph step, about 0.9 microseconds, when the constants were first fitted; the graph
+constants were refitted for the native graph, see RESULTS R30).
 
 ```
 tested      = payload-index candidates, else every version
@@ -102,8 +103,11 @@ walk        = (1 + predicate_cost) / (1 + reference_predicate_cost)
 It picks the exact scan when the index is `flat`, when `live` is below the
 small-collection threshold, or when `scan_cost ≤ 1.5 × best graph cost` (an exact
 answer is worth some extra work), and otherwise the cheaper of the two graph walks.
-The constants are public attributes, fitted to `benchmarks/filtered-sift-n20000.json`
-and `benchmarks/filtered-e2e-n20000.json`; re-fit them on your own hardware.
+The constants are public attributes, first fitted to `benchmarks/filtered-sift-n20000.json`
+and `benchmarks/filtered-e2e-n20000.json`, and since the native graph the two that depend on
+it (`small_collection_threshold` 500, `graph_factor` 0.5) refitted on
+`benchmarks/experiments/perf/planner-grid-2026-12-04.jsonl` (RESULTS R30); re-fit them on your
+own hardware with `planner_grid.py` and `planner_fit.py`.
 
 **Selectivity is measured.** If the payload index covers every clause it is the
 exact candidate count. Otherwise it is the pass rate over a sample (a reservoir

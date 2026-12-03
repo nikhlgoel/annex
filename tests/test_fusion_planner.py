@@ -125,3 +125,30 @@ def test_a_narrow_payload_candidate_set_makes_the_scan_win():
 def test_unfiltered_plan_has_no_filter_costs():
     explain = plan().explain
     assert "acorn_cost" not in explain and "filter_mode" not in explain
+
+
+# -- the constants after the native graph (RESULTS R30): measured crossovers --------------------------------------------
+
+
+def test_a_non_selective_filter_on_a_small_collection_uses_the_graph():
+    # measured: at 2,000 vectors a 50% filter costs the scan 0.99 ms and the graph 0.41 ms, so the old rule
+    # "below 2,000 vectors always scan" was wrong here
+    filt = compile_filter({"n": {"$lt": 50}})
+    assert plan(filt=filt, live=2_000, selectivity=0.5).strategy is Strategy.ANN_GRAPH
+    assert plan(filt=filt, live=1_000, selectivity=0.45).strategy is Strategy.ANN_GRAPH
+
+
+def test_a_selective_filter_scans_at_every_size_that_was_measured():
+    # measured: 10% and below, the scan wins from 500 to 16,000 vectors (up to 26x at 1%)
+    for live in (1_000, 4_000, 16_000):
+        filt = compile_filter({"n": {"$lt": 10}})
+        planned = plan(
+            filt=filt, live=live, selectivity=0.1, candidates=int(live * 0.1), versions=live
+        )
+        assert planned.strategy is Strategy.EXACT_SCAN, live
+
+
+def test_an_unfiltered_query_scans_only_below_the_small_collection_floor():
+    assert plan(live=400).strategy is Strategy.EXACT_SCAN
+    assert plan(live=4_000).strategy is Strategy.ANN_GRAPH
+    assert plan(live=16_000).strategy is Strategy.ANN_GRAPH
