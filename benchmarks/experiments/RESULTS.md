@@ -1594,3 +1594,35 @@ after a gather (9.5% of a profiled build), the scan of the neighbour list (about
 per-call floor of a small gather (about 550 ticks for up to eight rows, 2.3 million of the 5.8 million neighbour-selection
 gathers), whose cause is not found. I tried no further change to these without a measurement that points at one.
 
+## R30: the planner's small misses (T062; `perf/planner-grid-2026-12-04.jsonl`, `perf/planner-grid-holdout-2026-12-04.jsonl`, `perf/planner-fit-2026-12-04.txt`, `perf/planner-probe-r30-2026-12-04.txt`)
+
+R23 found that the planner picks the faster strategy in 17 of 20 probed cases and left its constants alone for lack of
+evidence. R24 and R25 kept the same two misses (a 50% filter at 1,000 and 2,000 vectors, where the scan was forced and the
+graph was 1.4x to 2.2x faster). With the planner's own estimates, the question needed more data than 20 points, so
+`perf/planner_grid.py` measures a grid: for 6 sizes (500 to 16,000) and 7 filters (none, then 50%, 25%, 10%, 5%, 2%, 1%) the
+p50 of a search with the strategy forced to the scan and to the graph, with what the planner estimated. A second,
+**holdout** grid (`--holdout`: 5 other sizes, 7 other filters including a 0.5% compound one, a different draw of the data)
+was measured and never searched. `perf/planner_fit.py` replays the planner on the recorded estimates, scores a decision by
+`log(chosen / best)`, and does a coordinate descent on the training grid.
+
+**What the grid says** (the training file, 42 points). With the constants of the Python-graph days the planner was wrong
+in 4 of 42 (summed log-slowdown 1.90) and on the holdout in 6 of 35 (3.39). Every miss was a non-selective query on a
+small collection: the rule "below 2,000 vectors always scan" and a graph cost too high for the native graph. At 2,000
+vectors with a 50% filter the scan costs 0.99 ms and the graph 0.41 ms; at 16,000 the scan costs 6.3 ms and the graph
+0.53 ms. Selective filters (10% and below) are won by the scan at every size, by up to 26x at 1%, and the planner already
+chose that. **Refitted** (all constants free, or only the ones the grid can speak to) the planner is wrong in 1 of 42 and
+1 of 35 (log-slowdown 0.22 and 0.23): the holdout improved as much as the training grid, so this is not overfitting to 42
+points. **Shipped** (the smallest change that gets there): `small_collection_threshold` 2,000 to 500 (a floor, below which
+the scan is exact and the cost model agrees anyway) and `graph_factor` 1.4 to 0.5. `graph_factor` scales the cost of both
+graph walks, so the choice between the two walks (`traverse` against `acorn`) is as it was; I did not retune
+`traverse_discount` or the `acorn` constants, because the grid's graph timings were taken with whichever walk the planner
+chose then and cannot say which walk is faster. **End to end** (`planner_probe.py`, the real engine): 20 of 20 right, from
+18 of 20. Three tests are new (a 50% filter on 1,000 and 2,000 vectors uses the graph, selective filters scan at every
+measured size, an unfiltered query scans only below the floor); the first fails on the old constants. The full suite
+passes.
+
+**Not claimed.** The data are one machine, one dimension (128), one data family (clustered), one `ef` (64) and filters on
+one integer field; the fit is a replay of recorded decisions, so a shift in the engine's own selectivity estimates would
+move it. The remaining miss, a 50% or 40% filter at 500 to 750 vectors, picks the scan and loses by 1.2x to 1.3x on a query
+that takes 0.4 ms. The demo planner on the website (`site/demo.js`) is a separate, simplified model and was not changed.
+

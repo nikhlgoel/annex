@@ -57,17 +57,22 @@ class PlannedQuery:
 class QueryPlanner:
     """Chooses an execution strategy from collection statistics.
 
-    Costs are in "distance-computation equivalents" (one Python-level graph step,
-    about 0.9 microseconds on the development machine).  The constants were fitted
+    Costs are in "distance-computation equivalents".  The constants were first fitted
     to ``benchmarks/filtered-sift-n20000.json`` and the end-to-end measurements in
-    ``docs/plans/0003-filtered-search.md``; they are starting points, not laws, and
+    ``docs/plans/0003-filtered-search.md`` for a graph walked from Python; since the
+    graph moved into the kernel (RESULTS R22) the two that depend on it
+    (``small_collection_threshold`` and ``graph_factor``, which scales both graph
+    walks and so leaves the choice between them as it was) were refitted on a
+    measured grid (``benchmarks/experiments/perf/planner_fit.py``, RESULTS R30) and
+    checked on a holdout grid.  They are starting points, not laws, and
     every one is a public attribute so a deployment can re-fit it.
     """
 
-    #: below this many live vectors an exact scan always wins
-    small_collection_threshold: int = 2_000
+    #: below this many live vectors an exact scan always wins (and is exact). The cost model already prefers it there;
+    #: this is a floor, kept so that a tiny collection never depends on the constants below.
+    small_collection_threshold: int = 500
     #: graph traversal constant: distances evaluated ~= graph_factor * ef * log2(n)
-    graph_factor: float = 1.4
+    graph_factor: float = 0.5
     #: a scan is this many times cheaper per candidate (vectorised, cache friendly)
     scan_speedup: float = 12.0
     #: one ``Collection`` predicate evaluation (visibility + metadata), in distance
