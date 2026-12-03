@@ -122,7 +122,7 @@ In order of value (ids from `docs/TASKS.md`):
 
 1. Run the suite on the new machine (WSL2) and confirm the counts above; run `tests/test_db_lock.py`
    once natively on Windows Python too, since that is the only check of the Windows lock path.
-2. ~~**T043 LongMemEval harness**~~ **Done** (RESULTS R19; it can exercise only parts of R24 and R26: R22, R23 and R25 need data the benchmark lacks). Still to do: check its metrics against the benchmark's own script. Do not
+2. ~~**T043 LongMemEval harness**~~ **Done** (RESULTS R19; it can exercise only parts of R24 and R26: R22, R23 and R25 need data the benchmark lacks). Its metrics were checked against the benchmark's own script (0 mismatches). Do not
    use LoCoMo for comparisons (answer-key problems, see the research note).
 3. ~~**T036 R26**~~ **Measured, not adopted as a default** (RESULTS R19): neighbour groups lose to flat top-N at equal returned turns overall. Open: a per-query or conditional form.
 4. **T037 R27** revocable consolidation; follow the revised rule in MEMORY.md.
