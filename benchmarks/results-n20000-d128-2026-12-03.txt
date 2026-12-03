@@ -1,0 +1,19 @@
+# python -m annex.bench --n 20000 --dim 128 --queries 200   (the command behind issues #1 and #8)
+# 2026-12-03, WSL2 Ubuntu 26.04 on a 16-core machine, Python 3.14.4, annex-kernel 0.2.0 (native, avx2).
+# One run, wall time 23m50s, single-threaded; a few short unrelated jobs ran on other cores meanwhile, so this is
+# not a quiet-machine measurement. The first run of this benchmark (issue #1) was on a cloud VM: do not
+# compare the two machine to machine.
+
+Annex benchmark - n=20000 dim=128 queries=200 k=10
+
+flat (exact)           recall@10= 1.000  qps=   458.0  p50=  1.86ms  p95=  3.88ms  build=  0.07s  mem=  10.4MB
+hnsw ef=32             recall@10= 0.977  qps=  1905.9  p50=  0.46ms  p95=  0.89ms  build= 77.60s  mem=  10.4MB
+hnsw ef=64             recall@10= 0.987  qps=  1236.0  p50=  0.78ms  p95=  1.06ms  build=  0.00s  mem=  10.4MB
+hnsw ef=128            recall@10= 0.994  qps=   673.2  p50=  1.46ms  p95=  1.77ms  build=  0.00s  mem=  10.4MB
+hnsw ef=256            recall@10= 0.997  qps=   339.2  p50=  2.89ms  p95=  3.60ms  build=  0.00s  mem=  10.4MB
+hnsw+pq ef=128         recall@10= 0.986  qps=   123.4  p50=  8.02ms  p95=  8.78ms  build=301.21s  mem=  10.9MB
+hnsw+pq (codes only) ef=128 recall@10= 0.636  qps=    99.3  p50=  9.20ms  p95= 16.66ms  build=1045.82s  mem=   0.6MB
+
+real	23m50.804s
+user	25m38.978s
+sys	0m1.081s
