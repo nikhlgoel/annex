@@ -293,3 +293,7 @@ footer a:hover { color: var(--accent); }
   .cell:hover, .cta { transition: none; }
   .cta:hover { transform: none; }
 }
+
+/* four cards: two columns below desktop width, so they never wrap 3 + 1 */
+@media (max-width: 1040px) { #beyond .grid3 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 560px) { #beyond .grid3 { grid-template-columns: 1fr; } }
