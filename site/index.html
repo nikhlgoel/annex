@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Annex — a vector search engine built from the byte layout up</title>
-<meta name="description" content="Annex is an embedded, transactional, vector-native search engine written from scratch: HNSW, product quantisation, LSM storage with crash recovery, MVCC snapshots, BM25 hybrid search, a cost-based query planner and Raft replication.">
-<meta property="og:title" content="Annex — vector search engine">
-<meta property="og:description" content="HNSW, product quantisation, WAL + crash recovery, MVCC snapshots, BM25 hybrid search, a cost-based query planner and Raft replication — implemented from scratch and measured.">
+<title>Annex — an embedded vector database for AI agents and RAG</title>
+<meta name="description" content="Annex is an embedded vector database for AI agents and RAG: hybrid dense and keyword search, transactions, crash recovery, replication and an MCP memory server. Python, with an optional Rust kernel.">
+<meta property="og:title" content="Annex — an embedded vector database for AI agents and RAG">
+<meta property="og:description" content="Hybrid search, transactions, crash recovery, replication and an MCP memory server. Python, with an optional Rust kernel.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -27,6 +28,7 @@
     <a class="link" href="book/index.html">Book</a>
     <span class="nav-spacer"></span>
     <a class="ghost" href="https://github.com/nikhlgoel/annex">GitHub ↗</a>
+    <button class="theme-btn" id="theme" type="button" aria-label="Switch between light and dark">◐</button>
   </div>
 </nav>
 
@@ -35,19 +37,16 @@
 
   <header class="hero">
     <div class="col">
-      <h1>A vector search engine, built from the byte layout up.</h1>
+      <h1>An embedded vector database for AI agents and RAG.</h1>
       <p class="lede">
-        Annex is an embedded, transactional, vector-native search engine written from
-        scratch. No FAISS, no hnswlib, no SQLite. <strong>NumPy is the only runtime
-        dependency</strong>, with an optional Rust kernel for the hot loop. Every layer a
-        production vector database needs is implemented here — and measured against exact
-        ground truth.
+        Use it as a Python library, an HTTP server or an MCP memory server. Hybrid dense and
+        keyword search, transactions, crash recovery and replication, with
+        <strong>one runtime dependency (NumPy)</strong> and an optional Rust kernel. Every
+        query returns the plan it chose, and every score is computed the same way on every backend.
       </p>
       <div class="chips">
-        <span class="chip hot">Phase 6 of 8 · in progress</span>
-        <span class="chip good">249 python + 15 rust tests</span>
-        <span class="chip good">90% coverage</span>
-        <span class="chip">Python · Rust · zero-build site</span>
+        <span class="chip hot">Pre-1.0 · the API may still change</span>
+        <span class="chip">Python 3.10+</span>
         <span class="chip">Apache-2.0</span>
       </div>
       <div class="cta-row">
@@ -60,16 +59,61 @@
 <pre class="term"><span class="c"># install and index in four lines</span>
 pip install <span class="s">-e</span> <span class="s">"."</span>
 
-<span class="k">import</span> annex, numpy <span class="k">as</span> np
+<span class="k">import</span> annex
 db = annex.Database(<span class="s">"./data"</span>)
-papers = db.create_collection(<span class="s">"papers"</span>, dim=<span class="s">384</span>, metric=<span class="s">"cosine"</span>, index=<span class="s">"hnsw"</span>)
-papers.upsert(<span class="s">"2306.01234"</span>, embedding, {<span class="s">"year"</span>: <span class="s">2023</span>}, text=<span class="s">"learned index partitions"</span>)
+papers = db.create_collection(
+    <span class="s">"papers"</span>, dim=<span class="s">384</span>, metric=<span class="s">"cosine"</span>)
+papers.upsert(<span class="s">"2306.01234"</span>, embedding,
+              {<span class="s">"year"</span>: <span class="s">2023</span>}, text=<span class="s">"learned index"</span>)
 
-<span class="c"># dense + lexical, fused by reciprocal rank fusion, filtered on metadata</span>
-result = papers.search(query_vec, text=<span class="s">"nearest neighbour"</span>, k=<span class="s">10</span>,
-                       filter={<span class="s">"year"</span>: {<span class="s">"$gte"</span>: <span class="s">2020</span>}})
-print(result.plan)  <span class="c"># EXPLAIN: which strategy was chosen, and why</span></pre>
+<span class="c"># dense + keyword, fused, filtered on metadata</span>
+result = papers.search(
+    query_vec, text=<span class="s">"nearest neighbour"</span>, k=<span class="s">10</span>,
+    filter={<span class="s">"year"</span>: {<span class="s">"$gte"</span>: <span class="s">2020</span>}})
+print(result.plan)  <span class="c"># which strategy, and why</span></pre>
   </header>
+
+  <div class="stats" aria-label="Project figures">
+    <div class="stat"><b>1,372</b><span>Python tests, plus 21 for the Rust kernel</span></div>
+    <div class="stat"><b>93%</b><span>line coverage, gated at 80% in CI</span></div>
+    <div class="stat"><b>1</b><span>runtime dependency: NumPy</span></div>
+    <div class="stat"><b>0.977</b><span>recall@10 at 0.5 ms, 20,000 × 128-d vectors</span></div>
+  </div>
+
+  <!-- ================================================================ BEYOND -->
+  <section id="beyond">
+    <div class="col">
+      <p class="eyebrow">Beyond the basics</p>
+      <h2>Built so you can check the results</h2>
+      <p>
+        The engine is also a research project in making retrieval trustworthy. The rules it
+        follows, and the measurements behind each, are in the
+        <a href="https://github.com/nikhlgoel/annex/blob/main/docs/framework/PROVE.md">PROVE framework</a>.
+      </p>
+    </div>
+    <div class="grid3">
+      <div class="cell">
+        <span class="tag">Reproducible</span>
+        <h3>The same score on every backend</h3>
+        <p>Scores are computed one way, in float64. NumPy and the Rust kernel give identical results on all 18 benchmark digests, and the AVX-512, AVX2 and scalar paths agree bit for bit. (The ARM path is not tested yet.)</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Erasure</span>
+        <h3>Deleting that actually deletes</h3>
+        <p>Erase rewrites and shreds the files that held a record, then scans every file to check that no copy is left. It is tested by killing the process at every step.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Agent memory</span>
+        <h3>An MCP server built for isolation</h3>
+        <p>Fixed tool descriptions, per-agent scopes, a record of who wrote what, and corrections stored as new versions instead of overwrites.</p>
+      </div>
+      <div class="cell">
+        <span class="tag">Checked</span>
+        <h3>Tested well past the happy path</h3>
+        <p>Crash tests at every fsync, a 40,000-pattern comparison of the filter regex engine against Python's, and a model-checked edge-sync protocol (TLA+).</p>
+      </div>
+    </div>
+  </section>
 
   <!-- ================================================================ WHY -->
   <section id="why">
