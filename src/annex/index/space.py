@@ -173,7 +173,8 @@ class ExactSpace(VectorSpace):
         ``0..size-1``, so every row is searched and a view replaces the fancy-index copy.
         """
         if keys is not None and keys.size and int(keys[-1]) == keys.size - 1:
-            keys, count = None, int(keys.size)
+            size = int(keys.size)
+            keys, count = None, size
         ranked, dists = kernel.exact_topk(
             self._data,
             self._norms,

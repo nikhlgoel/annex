@@ -1228,9 +1228,13 @@ exact flat index, `BAAI/bge-small-en-v1.5` (384-d, normalised; the query side us
 prefix) on CPU. The ranking covers every turn of the haystack, and is scored against the dataset's own
 labels: sessions by `answer_session_ids`, turns by `has_answer`. No language model is involved, so this is
 retrieval, not answer accuracy. The metrics (recall_any, recall_all, ndcg) follow the benchmark's
-`eval_utils.py`, reimplemented because that file calls `np.asfarray`, which NumPy 2 removed; **they have
-not yet been checked against that script on the same rankings, so they are comparable between the variants
-below, not with published numbers.** The unit (one turn per record) is this harness's choice. Dataset and
+`eval_utils.py`, reimplemented because that file calls `np.asfarray`, which NumPy 2 removed; **they were checked
+against that script** (`check_against_official.py`, official file SHA-256 `c98b8d10...2349`): 48,000
+turn-level and 48,000 session-level random comparisons, 0 mismatches. The numbers still come from this
+harness's choices (one turn per record, this embedder), so compare them with published ones with care. The unit (one turn per record) is this harness's choice. One data fact the check found: in 32 of the 470
+questions (10 multi-session, 20 temporal-reasoning, 2 knowledge-update) `answer_session_ids` names an evidence
+session in which no turn carries `has_answer`, so turn-level scores never ask for anything from it while
+session-level scores do. Dataset and
 embedding model were downloaded for this round; the file is not committed (size).
 
 **Retrieval (470 questions).** One run, digests in `s-bge-small.json`:
