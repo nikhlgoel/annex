@@ -1,0 +1,66 @@
+# The graph profile again after T059 (see graph-profile-2026-12-04.txt for how to run it and how to read it). The counters now use
+# plain adds instead of lock-prefixed ones and `rdtscp` at the end of a section, so a section's own cost is 28 ticks (printed first)
+# and a profiled build takes about 6.2 s. Compare "beam: neighbour list and unvisited filter" with the earlier file: 816 and 800
+# ticks per call in two runs with these counters before the change, 470 after (12.3% of the build, from 19.5%).
+# One run, 2026-12-04, 13th Gen Intel Core i5-13450HX.
+
+cost of an empty section: 28 ticks (subtract it from the small sections)
+
+build of 20000 x 128: 6.18 s (308810 ns per insert); distances 112924515
+section (cycles inclusive)               calls  % build cycles/call  items/call
+insert (whole add)                       20000   100.0%      805865         1.0
+  greedy descent                         19999     1.1%        8507         1.0
+  beam search (insert)                   21381    58.3%      439145         1.0
+  select neighbours (new node)           21381    10.6%       80034         1.0
+  prune an over-full neighbour          146137    29.2%       32173         1.0
+gather in a beam search                3985273    29.6%        1198        11.4
+gather in select neighbours            5801484    31.0%         861        10.6
+gather in a prune                       146137     2.3%        2542        30.6
+gather in descent                       101591     0.8%        1230        13.1
+beam: neighbour list and unvisited filter     4234380    12.3%         470         1.0
+beam: heap updates after the gather     3985273     9.5%         385        11.4
+beam: pop the next candidate           4255761     4.2%         158         1.0
+all gathers together: 63.7% of the build
+everything that is not a gather: 36.3% (heaps, the visited marks, sorting, copying, link updates)
+select checks 5801484: rejected by one of the first 8 chosen 2262910 (39.0%), by a later one 254123 (4.4%), kept 3284451 (56.6%)
+cycles per gather call by batch size (beam search | select neighbours):
+   1:    623 (  623/row) |    592 (  592/row)
+   2:    673 (  337/row) |    595 (  297/row)
+   3:    707 (  236/row) |    572 (  191/row)
+   4:    724 (  181/row) |    574 (  143/row)
+   5:    748 (  150/row) |    589 (  118/row)
+   6:    780 (  130/row) |    581 (   97/row)
+   7:    796 (  114/row) |    583 (   83/row)
+   8:    819 (  102/row) |    589 (   74/row)
+   9:   1158 (  129/row) |    944 (  105/row)
+  10:   1182 (  118/row) |    930 (   93/row)
+  11:   1202 (  109/row) |    928 (   84/row)
+  12:   1259 (  105/row) |    933 (   78/row)
+  13:   1244 (   96/row) |    932 (   72/row)
+  14:   1269 (   91/row) |    940 (   67/row)
+  15:   1301 (   87/row) |    945 (   63/row)
+  16:   1361 (   85/row) |    932 (   58/row)
+  17:   1686 (   99/row) |   1309 (   77/row)
+  18:   1702 (   95/row) |   1279 (   71/row)
+  19:   1745 (   92/row) |   1266 (   67/row)
+  20:   1758 (   88/row) |   1288 (   64/row)
+  21:   1774 (   84/row) |   1311 (   62/row)
+  22:   1823 (   83/row) |   1309 (   59/row)
+  23:   1855 (   81/row) |   1360 (   59/row)
+  24:   1943 (   81/row) |   1298 (   54/row)
+  25:   2354 (   94/row) |   1801 (   72/row)
+  26:   2398 (   92/row) |   1767 (   68/row)
+  27:   2466 (   91/row) |   1755 (   65/row)
+  28:   2520 (   90/row) |   1771 (   63/row)
+  29:   2554 (   88/row) |   1748 (   60/row)
+  30:   2538 (   85/row) |   1772 (   59/row)
+  31:   2558 (   83/row) |   1879 (   61/row)
+  32:   2485 (   78/row) |      0 (    0/row)
+beam-search gather batch sizes (size: calls):
+  1:155749 2:160299 3:172613 4:186289 5:201030 6:212584 7:220467 8:226037 9:228132 10:225783 11:221165 12:209651 13:197270 14:180401 15:162576 16:144088 17:125187 18:110084 19:97139 20:86059 21:76952 22:69181 23:62078 24:54552 25:47546 26:40607 27:33303 28:25611 29:19014 30:13429 31:11535 32:8862
+select-neighbour gather batch sizes:
+  1:191976 2:218517 3:248610 4:279139 5:306648 6:325092 7:339215 8:346990 9:354017 10:356734 11:360497 12:361902 13:360591 14:356784 15:354369 16:165133 17:153904 18:139862 19:123552 20:106871 21:89290 22:71928 23:55956 24:42110 25:30852 26:22101 27:15361 28:10166 29:6672 30:4230 31:2415
+
+query ef=32: 43.6 us each (20000 results); gathers 55.8% of the query; 39.7 gather calls and 599.1 distances per query
+
+query ef=64: 71.7 us each (20000 results); gathers 53.1% of the query; 70.6 gather calls and 890.8 distances per query

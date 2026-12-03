@@ -1,0 +1,36 @@
+# The unvisited filter of the beam search without a branch and without an allocation (T059): the neighbours not yet seen are written
+# into a reused buffer with `len += (not seen)`, instead of `filter().collect()` into a new Vec per expansion.
+# Alternating, three rounds, 20,000 x 128 clustered, cosine, m = 16, ef_construction = 200; native_graph_bench.py (ef = 32 and 64 lines)
+# and distances_per_insert.py (first line). 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4.
+# "t58" = the kernel of T058 (sha256 prefix f59f1b27c5125e8d); "e1" = this change (00d33ec36c4634cd). Recall and the distance
+# count are identical, and a graph built by it has the digest 6701736d210593ba6d9c9399 (the scalar one's).
+# Medians (build s | ns per distance | ef 32 queries/s, p50 ms | ef 64 queries/s):
+#   t58 6.27 | 55 | 19,434, 0.047 | 11,566
+#   e1  5.65 | 50 | 21,177, 0.044 | 13,391
+# Within every round e1 is faster: build -7%, -15%, -9%; ef 64 queries +12%, +12%, +21%. (This machine ran slower on this
+# day than during T058's runs: the same T058 kernel built in 5.6 s then and 6.3 s now. Compare within a round.)
+
+== round 1, t58
+hnsw ef=32     recall@10= 0.977  qps= 18959.3  p50= 0.047ms  p95= 0.089ms  build=   6.27s
+hnsw ef=64     recall@10= 0.987  qps= 11565.9  p50= 0.082ms  p95= 0.124ms  build=   0.00s
+build 6.23 s | distances evaluated 112,541,130 = 5,627 per insert | 55 ns per distance
+== round 1, e1
+hnsw ef=32     recall@10= 0.977  qps= 19941.1  p50= 0.045ms  p95= 0.084ms  build=   5.84s
+hnsw ef=64     recall@10= 0.987  qps= 12928.2  p50= 0.072ms  p95= 0.118ms  build=   0.00s
+build 5.71 s | distances evaluated 112,541,130 = 5,627 per insert | 51 ns per distance
+== round 2, t58
+hnsw ef=32     recall@10= 0.977  qps= 19434.1  p50= 0.048ms  p95= 0.073ms  build=   6.66s
+hnsw ef=64     recall@10= 0.987  qps= 11990.1  p50= 0.080ms  p95= 0.119ms  build=   0.00s
+build 6.25 s | distances evaluated 112,541,130 = 5,627 per insert | 56 ns per distance
+== round 2, e1
+hnsw ef=32     recall@10= 0.977  qps= 21177.3  p50= 0.043ms  p95= 0.073ms  build=   5.65s
+hnsw ef=64     recall@10= 0.987  qps= 13390.6  p50= 0.069ms  p95= 0.112ms  build=   0.00s
+build 5.57 s | distances evaluated 112,541,130 = 5,627 per insert | 49 ns per distance
+== round 3, t58
+hnsw ef=32     recall@10= 0.977  qps= 19937.8  p50= 0.047ms  p95= 0.071ms  build=   6.19s
+hnsw ef=64     recall@10= 0.987  qps= 11334.4  p50= 0.081ms  p95= 0.141ms  build=   0.00s
+build 6.18 s | distances evaluated 112,541,130 = 5,627 per insert | 55 ns per distance
+== round 3, e1
+hnsw ef=32     recall@10= 0.977  qps= 21185.7  p50= 0.044ms  p95= 0.072ms  build=   5.62s
+hnsw ef=64     recall@10= 0.987  qps= 13747.9  p50= 0.069ms  p95= 0.103ms  build=   0.00s
+build 5.68 s | distances evaluated 112,541,130 = 5,627 per insert | 50 ns per distance
