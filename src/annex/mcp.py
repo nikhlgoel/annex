@@ -626,6 +626,7 @@ class McpServer:
             raise _ToolError("SchemaError", f"k exceeds this principal's max_k of {max_k}")
         view = self._open(a["collection"])
         if vector is None and self.embedder is not None:
+            assert text is not None  # supply text or vector: checked above
             vector = self._embed(text, view.collection.config.dim)
         result = view.search(
             vector,
@@ -659,6 +660,7 @@ class McpServer:
                 raise _ToolError(
                     "SchemaError", "a vector or a server-side embedder is required to write"
                 )
+            assert text is not None  # supply text or vector: checked above
             vector = self._embed(text, view.collection.config.dim)
         scope = view._write_scope(a.get("scope"))  # noqa: SLF001 - name the scope written to
         self.limiter.charge(self.principal, "writes")
@@ -700,6 +702,7 @@ class McpServer:
                 raise _ToolError(
                     "SchemaError", "a vector or a server-side embedder is required to write"
                 )
+            assert text is not None  # supply text or vector: checked above
             vector = self._embed(text, view.collection.config.dim)
         self.limiter.charge(self.principal, "writes")
         hit = view.supersede(

@@ -38,7 +38,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -260,7 +260,8 @@ class _LiveView:
     def __init__(self, gen: int, snap: Seq, mask: np.ndarray) -> None:
         mask.flags.writeable = False
         self.gen, self.snap, self.mask = gen, snap, mask
-        self.bits = memoryview(mask)
+        # a memoryview of a bool array yields Python bools; typeshed types its items as int
+        self.bits = cast("memoryview[bool]", memoryview(mask))
         self._keys: np.ndarray | None = None
 
     @property
@@ -316,7 +317,7 @@ class Collection:
             Seq
         ] = []  # sequence numbers of erasures, reported to older snapshots
         self._next_key = 0
-        self._erase_listeners: list[Callable[[list[DocId]], None]] = []
+        self._erase_listeners: list[Callable[[list[DocId]], object]] = []
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
 
@@ -1199,7 +1200,7 @@ class Collection:
             raise failure
         return receipt
 
-    def add_erase_listener(self, fn: Callable[[list[DocId]], None]) -> None:
+    def add_erase_listener(self, fn: Callable[[list[DocId]], object]) -> None:
         """Register ``fn(ids)``, called with the engine ids of every :meth:`erase_many` after its
         erasure has committed and been verified, outside the collection lock. Data kept beside the
         engine (an activation log, a cache) uses it to drop what it holds about those ids. Every
