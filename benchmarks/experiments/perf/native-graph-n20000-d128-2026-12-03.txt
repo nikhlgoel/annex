@@ -1,0 +1,12 @@
+# python benchmarks/experiments/perf/native_graph_bench.py     (20,000 x 128, the data of `python -m annex.bench`)
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.3.0 (native, avx2), one run, single-threaded queries.
+# Same data, metric (cosine), m = 16, ef_construction = 200 and 200 queries as benchmarks/results-n20000-d128-2026-12-03.txt,
+# which has the Python graph at the same settings: build 77.60 s, ef 32: recall 0.977, 1,905.9 queries/s, p50 0.46 ms.
+
+kernel: rust avx2 native_graph=True
+ground truth: 0.2 s  (n=20000, dim=128, queries=200, k=10)
+index class: NativeHNSWIndex
+hnsw ef=32     recall@10= 0.977  qps= 11186.1  p50= 0.085ms  p95= 0.129ms  build=   9.48s
+hnsw ef=64     recall@10= 0.987  qps=  8217.9  p50= 0.116ms  p95= 0.163ms  build=   0.00s
+hnsw ef=128    recall@10= 0.994  qps=  4478.8  p50= 0.209ms  p95= 0.311ms  build=   0.00s
+hnsw ef=256    recall@10= 0.997  qps=  2345.0  p50= 0.415ms  p95= 0.548ms  build=   0.00s

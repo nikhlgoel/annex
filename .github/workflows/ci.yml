@@ -77,7 +77,7 @@ jobs:
           pip install --force-reinstall dist/*.whl
       - name: the whole suite must pass against the native backend
         run: |
-          python -c "from annex import kernel; assert kernel.HAS_NATIVE, kernel.info(); print(kernel.info())"
+          python -c "from annex import kernel; assert kernel.HAS_NATIVE and kernel.HAS_NATIVE_GRAPH, kernel.info(); print(kernel.info())"
           pytest -q
       - uses: actions/upload-artifact@v4
         with:
