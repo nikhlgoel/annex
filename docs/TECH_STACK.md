@@ -9,7 +9,7 @@ in this list because it is popular.
 |---|---|---|
 | Engine language | **Python 3.10+** | The design is the artefact; Python keeps 5,300 lines of storage, index, MVCC and consensus code readable. Everything on the hot path is either NumPy or Rust. |
 | Array storage & BLAS | **NumPy ≥ 1.24** | The *only* runtime dependency of the core. Provides contiguous `float32` matrices and a multi-threaded `sgemv` that no hand-written scalar kernel beats. |
-| Native kernel | **Rust 1.74+ / PyO3 0.23 / maturin** | Optional. Allocation-free gather and bounded top-k. Chosen over C for memory safety across the FFI boundary, and over Cython/numba because a pre-built wheel beats an install-time compiler. See [ADR-0007](adr/0007-rust-kernel-scope.md). |
+| Native kernel | **Rust 1.89+ / PyO3 0.30 / maturin** | Optional. Allocation-free gather and bounded top-k. Chosen over C for memory safety across the FFI boundary, and over Cython/numba because a pre-built wheel beats an install-time compiler. See [ADR-0007](adr/0007-rust-kernel-scope.md). |
 | HTTP API | **FastAPI + Uvicorn + Pydantic v2** | Request validation is declarative and the OpenAPI document is generated, so the API description cannot drift from the API. Optional extra. |
 | CLI | **Typer + Rich** | Type hints become the argument parser; Rich renders the result table and the query plan legibly. Optional extra. |
 

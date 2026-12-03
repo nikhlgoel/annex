@@ -1,0 +1,36 @@
+# PyO3 0.23 / rust-numpy 0.23 (the kernel of T059, "e1") against PyO3 0.30 / rust-numpy 0.30 (T060, "p30"), alternating, three rounds.
+# native_graph_bench.py (ef = 32 and 64 lines) and the first two lines of gather_micro.py (a call of 8 and 16 rows, which is mostly call
+# overhead). 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4. A first set of rounds taken right after WSL restarted was
+# discarded (cold machine: the same kernel built in up to 16 s); these were taken on the warm machine.
+# No change in speed: builds 5.98, 6.00, 5.80 s (e1) against 5.73, 5.76, 6.02 s (p30); an 8-row call 0.71 to 0.72 us against 0.72 to 0.73 us.
+
+== round 1, e1
+hnsw ef=32     recall@10= 0.977  qps= 21548.4  p50= 0.042ms  p95= 0.071ms  build=   5.98s
+hnsw ef=64     recall@10= 0.987  qps= 12597.9  p50= 0.073ms  p95= 0.121ms  build=   0.00s
+batch     8:   88.5 ns per distance (0.71 us per call)
+batch    16:   55.4 ns per distance (0.89 us per call)
+== round 1, p30
+hnsw ef=32     recall@10= 0.977  qps= 20896.5  p50= 0.043ms  p95= 0.077ms  build=   5.73s
+hnsw ef=64     recall@10= 0.987  qps= 13500.7  p50= 0.068ms  p95= 0.104ms  build=   0.00s
+batch     8:   89.8 ns per distance (0.72 us per call)
+batch    16:   55.3 ns per distance (0.88 us per call)
+== round 2, e1
+hnsw ef=32     recall@10= 0.977  qps= 20747.0  p50= 0.044ms  p95= 0.075ms  build=   6.00s
+hnsw ef=64     recall@10= 0.987  qps= 12948.2  p50= 0.074ms  p95= 0.109ms  build=   0.00s
+batch     8:   89.9 ns per distance (0.72 us per call)
+batch    16:   54.2 ns per distance (0.87 us per call)
+== round 2, p30
+hnsw ef=32     recall@10= 0.977  qps= 21515.9  p50= 0.043ms  p95= 0.067ms  build=   5.76s
+hnsw ef=64     recall@10= 0.987  qps= 12698.5  p50= 0.072ms  p95= 0.129ms  build=   0.00s
+batch     8:   91.6 ns per distance (0.73 us per call)
+batch    16:   57.0 ns per distance (0.91 us per call)
+== round 3, e1
+hnsw ef=32     recall@10= 0.977  qps= 21352.6  p50= 0.045ms  p95= 0.071ms  build=   5.80s
+hnsw ef=64     recall@10= 0.987  qps= 12733.3  p50= 0.076ms  p95= 0.105ms  build=   0.00s
+batch     8:   89.1 ns per distance (0.71 us per call)
+batch    16:   55.3 ns per distance (0.89 us per call)
+== round 3, p30
+hnsw ef=32     recall@10= 0.977  qps= 19920.5  p50= 0.046ms  p95= 0.083ms  build=   6.02s
+hnsw ef=64     recall@10= 0.987  qps= 13245.5  p50= 0.067ms  p95= 0.135ms  build=   0.00s
+batch     8:   90.7 ns per distance (0.73 us per call)
+batch    16:   56.3 ns per distance (0.90 us per call)
