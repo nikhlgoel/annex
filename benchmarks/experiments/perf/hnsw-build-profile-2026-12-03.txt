@@ -1,0 +1,33 @@
+# python benchmarks/experiments/perf/profile_hnsw.py     (cProfile over 3,000 inserts)
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.2.0 (native, avx2). Random Gaussian 128-d float32,
+# m = 16, ef_construction = 200, L2. One run; the profiler inflates the total (14.4 s here, about 11 s without it).
+
+3000 inserts in 14.38 s (4.79 ms per insert, with the profiler on)
+
+== sorted by tottime
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+     3177    2.899    0.001    5.985    0.002 hnsw.py:228(_search_layer)
+  1636904    1.842    0.000    1.842    0.000 {built-in method annex_kernel.annex_kernel.canon_gather}
+    27628    1.672    0.000    7.826    0.000 hnsw.py:365(_select_neighbors)
+  1159401    1.186    0.000    5.040    0.000 hnsw.py:202(_dists_from)
+  1636904    0.909    0.000    3.484    0.000 kernel.py:178(canon_gather)
+  9615505    0.748    0.000    0.748    0.000 hnsw.py:381(<genexpr>)
+9257956/9257951    0.616    0.000    0.616    0.000 {built-in method builtins.len}
+  1645903    0.593    0.000    0.593    0.000 {built-in method numpy.ascontiguousarray}
+  1159401    0.579    0.000    0.579    0.000 {built-in method numpy.asarray}
+  1159401    0.569    0.000    3.584    0.000 space.py:155(distances_among)
+  2087975    0.378    0.000    0.378    0.000 {method 'tolist' of 'numpy.ndarray' objects}
+
+== sorted by cumulative
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+     3000    0.181    0.000   14.363    0.005 hnsw.py:96(add)
+    27628    1.672    0.000    7.826    0.000 hnsw.py:365(_select_neighbors)
+     3177    2.899    0.001    5.985    0.002 hnsw.py:228(_search_layer)
+  1159401    1.186    0.000    5.040    0.000 hnsw.py:202(_dists_from)
+  1159401    0.569    0.000    3.584    0.000 space.py:155(distances_among)
+  1636904    0.909    0.000    3.484    0.000 kernel.py:178(canon_gather)
+  1636904    1.842    0.000    1.842    0.000 {built-in method annex_kernel.annex_kernel.canon_gather}
+   477503    0.101    0.000    1.262    0.000 space.py:192(distances_ctx)
+   477503    0.112    0.000    1.161    0.000 space.py:144(distances)
+  9615505    0.748    0.000    0.748    0.000 hnsw.py:381(<genexpr>)
+9257956/9257951    0.616    0.000    0.616    0.000 {built-in method builtins.len}

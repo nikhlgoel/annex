@@ -1304,3 +1304,26 @@ for that mode. (2) HNSW build time is 35% lower than the figure in issue #1 and 
 issue #1 stays open. (3) New: PQ builds are 4 times (301 s) and 13 times (1,046 s) slower than the plain HNSW
 build, which neither issue had measured; it is tracked as its own issue. Build times were not re-profiled, so
 where the time goes is not established here.
+
+## R21: where HNSW construction spends its time (`perf/profile_hnsw.py`, `perf/hnsw-build-profile-2026-12-03.txt`)
+
+Issue #1 (build time) asked for a profile. `cProfile` over 3,000 inserts of random 128-d vectors (m = 16,
+ef_construction = 200, native kernel installed; one run, 14.4 s with the profiler on):
+
+| Where | Calls | Time |
+|---|---|---|
+| `_select_neighbors` (neighbour heuristic, cumulative) | 27,628 | 7.83 s (54%) |
+| `_search_layer` (graph search while inserting, cumulative) | 3,177 | 5.99 s (42%) |
+| `_dists_from` (distances from one node to a few others) | 1,159,401 (386 per insert) | 5.04 s cumulative |
+| `canon_gather` in the **Rust kernel** | 1,636,904 (546 per insert) | **1.84 s (13%)** |
+
+The kernel does its arithmetic in 13% of the build. The other 87% is Python: the loops of the two functions
+above (their own time is 4.6 s), and the conversion of arrays on every one of 1.6 million tiny calls
+(`ascontiguousarray`, `asarray`, `tolist`: 1.6 s). So the cost is the **granularity of the Python-to-Rust
+boundary**, not the speed of the distance code. A graph operation (insert, search) that crosses the boundary
+once, instead of hundreds of times, removes most of it. That is a conclusion about where the time goes; the size
+of the gain is not measured here.
+
+For scale, the committed comparison on SIFT (`benchmarks/baseline-sift-n20000.json`, 20,000 x 128, one thread, ef
+= 32) has Annex at recall 0.987 and 1,182 queries/s with a 130 s build, hnswlib at 0.978 and 28,021 queries/s with
+a 3.5 s build, and FAISS HNSW at 0.980 and 18,478 queries/s with a 3.9 s build.
