@@ -32,6 +32,8 @@ Error bounds (``u = 2**-24``, ``gamma_n = n u / (1 - n u)``, and the same with `
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from .types import Metric
@@ -59,6 +61,11 @@ except ImportError:  # pragma: no cover - the pure-Python path
     _native = None
     HAS_NATIVE = False
     NATIVE_VERSION = None
+
+#: The native HNSW graph (ADR 0009): annex-kernel 0.3.0 and later. ``None`` when the extension is
+#: missing or older, in which case the Python graph is used.
+HnswGraph: Any = getattr(_native, "HnswGraph", None)
+HAS_NATIVE_GRAPH = HnswGraph is not None
 
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"
@@ -349,6 +356,7 @@ def info() -> dict[str, object]:
         "native_version": NATIVE_VERSION,
         "native_reason": _NATIVE_REASON,
         "isa": _native.isa() if HAS_NATIVE else None,
+        "native_graph": HAS_NATIVE_GRAPH,
         "canonical_candidates_last": canonical_candidates_last,
         "accelerated": (
             ["fast_scan", "fast_gather", "canon_gather", "row_norms", "select"]

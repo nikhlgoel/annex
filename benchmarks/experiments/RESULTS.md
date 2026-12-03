@@ -1327,3 +1327,40 @@ of the gain is not measured here.
 For scale, the committed comparison on SIFT (`benchmarks/baseline-sift-n20000.json`, 20,000 x 128, one thread, ef
 = 32) has Annex at recall 0.987 and 1,182 queries/s with a 130 s build, hnswlib at 0.978 and 28,021 queries/s with
 a 3.5 s build, and FAISS HNSW at 0.980 and 18,478 queries/s with a 3.9 s build.
+
+## R22: the HNSW graph in Rust (`kernel/src/graph.rs`, `tests/test_native_graph.py`, `perf/native_graph_bench.py`, `perf/native-graph-n20000-d128-2026-12-03.txt`)
+
+[ADR 0009](../../docs/adr/0009-native-hnsw-graph.md) moves HNSW `add`, `search`, `remove` and `purge` into the kernel,
+one call each, after R21 showed 87% of the build was Python around 1.6 million tiny kernel calls. The determinism
+contract is unchanged: the native graph uses the same canonical distance function, and **a graph built in Rust must
+equal the Python graph neighbour list for neighbour list**.
+
+**Equality, tested.** `tests/test_native_graph.py` (22 tests) builds both graphs from the same vectors and seed and
+compares the entry point, the number of levels, every node's level and neighbour list on every level, the distance
+count, and the results of 12 queries at three beam widths: for L2, cosine and dot product, on Gaussian, clustered,
+duplicate-heavy and integer-grid data (the last two make distances tie, which exposes a wrong heap order or
+tie-break at once). It repeats the comparison after 30 deletes, after purging 20 keys **and the entry point**, and
+after re-adding existing keys; with an arbitrary predicate, with a boolean mask, with a mask shorter than the key
+range, and in the ACORN mode; through a whole `Collection` with filters (`{"g": 2}`, `$or`) with the native graph on
+and off; and under three reader threads against a writer. The tests were checked by breaking the port on purpose:
+`>=` to `>` in the neighbour heuristic, a result tie broken towards the larger key, and the last instead of the
+first inserted key becoming the entry point after a purge; each is caught by at least one test.
+
+**Speed.** The data and settings of R20 (20,000 x 128 clustered, cosine, m = 16, ef_construction = 200, k = 10,
+200 queries, one thread, native kernel with AVX2, one run on a 16-core machine):
+
+| | Python graph (R20) | native graph | |
+|---|---|---|---|
+| build | 77.60 s | **9.48 s** | 8.2x |
+| ef = 32: recall@10, queries/s, p50 | 0.977, 1,906, 0.46 ms | 0.977, **11,186**, **0.085 ms** | 5.9x |
+| ef = 64 | 0.987, 1,236, 0.78 ms | 0.987, 8,218, 0.116 ms | 6.6x |
+| ef = 128 | 0.994, 673, 1.46 ms | 0.994, 4,479, 0.209 ms | 6.7x |
+| ef = 256 | 0.997, 339, 2.89 ms | 0.997, 2,345, 0.415 ms | 6.9x |
+
+Recall is identical to three decimals at every beam width, as it must be for the same graph. **This is not yet a
+like-for-like comparison with hnswlib and FAISS**: their numbers (`benchmarks/baseline-sift-n20000.json`: 3.5 s and
+3.9 s build, 28,021 and 18,478 queries/s at recall 0.98) are on SIFT with L2, this run is on clustered data with
+cosine, and the machines differ. The same-data comparison needs those libraries installed and is the next
+measurement. Not done in this step, by decision: the GIL is held while a search calls back into Python (a mask-based
+search releases it), a SIMD construction distance (ADR 0009, point 5), bitset filters inside the traversal, and
+product-quantised spaces, which keep the Python graph.
