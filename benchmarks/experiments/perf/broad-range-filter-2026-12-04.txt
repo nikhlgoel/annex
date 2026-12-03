@@ -1,0 +1,46 @@
+# A single broad numeric range filter (more than 30% of the versions, so the payload index does not narrow the scan): the planner's
+# selectivity is now the exact count from the payload index's sorted list instead of a sample of up to 256 versions evaluated on every
+# query. python benchmarks/experiments/perf/broad_range_filter.py (p50 of 300 searches, ms, filters g<50, g<40, g>=30 on 20,000 x 128
+# clustered, cosine; the first 30 searches are warm-up). "old" = db.py before this change, "new" = after; alternating, three rounds.
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4, annex-kernel 0.3.0 (native graph, AVX2), BLAS threads pinned to 1.
+# Medians: g<50 0.558 -> 0.437 ms (-22%), g<40 0.637 -> 0.495 ms (-22%), g>=30 0.475 -> 0.337 ms (-29%).
+# The profile of the 50% filter before the change (profile-50-before below, 300 searches, cProfile so inflated): the graph search made
+# 87,961 calls into the Python `allow` predicate (293 a search) and the selectivity estimate evaluated the filter on 126 versions a
+# search (37,800 evaluations); the estimate was 0.3716 where the true fraction is 0.4.
+
+round 1 old  0.564 | 0.635 | 0.472 ms (g<50, g<40, g>=30)
+round 1 new  0.491 | 0.511 | 0.337 ms (g<50, g<40, g>=30)
+round 2 old  0.558 | 0.638 | 0.475 ms (g<50, g<40, g>=30)
+round 2 new  0.415 | 0.495 | 0.354 ms (g<50, g<40, g>=30)
+round 3 old  0.539 | 0.637 | 0.524 ms (g<50, g<40, g>=30)
+round 3 new  0.437 | 0.468 | 0.333 ms (g<50, g<40, g>=30)
+
+##### profile-50-before (cProfile, cumulative, top of the table)
+none p50 ms 0.113 plan {'strategy': 'ann_graph', 'filter_mode': None, 'ef': 64, 'fetch_k': 10, 'selectivity': 1.0}
+50% p50 ms 0.577 plan {'strategy': 'ann_graph', 'filter_mode': 'traverse', 'ef': 64, 'fetch_k': 10, 'selectivity': 0.4883}
+         1622711 function calls (1616711 primitive calls) in 0.475 seconds
+
+   Ordered by: cumulative time
+   List reduced from 99 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      300    0.006    0.000    0.475    0.002 /home/datan/annex/src/annex/db.py:881(search)
+      300    0.002    0.000    0.276    0.001 /home/datan/annex/src/annex/index/hnsw_native.py:108(search)
+      300    0.058    0.000    0.274    0.001 {method 'search' of 'annex_kernel.HnswGraph' objects}
+   164761    0.086    0.000    0.231    0.000 /home/datan/annex/src/annex/query/filter.py:160(run)
+    87961    0.047    0.000    0.216    0.000 /home/datan/annex/src/annex/db.py:714(allow)
+      300    0.016    0.000    0.144    0.000 /home/datan/annex/src/annex/db.py:736(_estimate_selectivity)
+      300    0.004    0.000    0.124    0.000 {built-in method builtins.sum}
+    37800    0.018    0.000    0.120    0.000 /home/datan/annex/src/annex/db.py:761(<genexpr>)
+   164761    0.060    0.000    0.085    0.000 /home/datan/annex/src/annex/query/filter.py:34(_get)
+   329522    0.040    0.000    0.060    0.000 /home/datan/annex/src/annex/query/filter.py:162(<genexpr>)
+    91861    0.028    0.000    0.028    0.000 {method 'get' of 'dict' objects}
+   164761    0.019    0.000    0.019    0.000 /home/datan/annex/src/annex/query/filter.py:45(_cmp)
+     3000    0.004    0.000    0.016    0.000 /home/datan/annex/src/annex/db.py:1086(_to_hit)
+   164761    0.015    0.000    0.015    0.000 {method 'split' of 'str' objects}
+    87961    0.012    0.000    0.012    0.000 /home/datan/annex/src/annex/mvcc.py:43(visible_at)
+      300    0.001    0.000    0.011    0.000 /home/datan/annex/src/annex/db.py:375(_prepare)
+   168361    0.011    0.000    0.011    0.000 {built-in method builtins.isinstance}
+9000/3000    0.004    0.000    0.010    0.000 /usr/lib/python3.14/copy.py:110(deepcopy)
+
+

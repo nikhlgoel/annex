@@ -751,6 +751,13 @@ class Collection:
                 return 0.0
             hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
             return len(cands) * (hits / len(probe)) / total
+        if filt.pure_index and filt.clauses == 1 and len(filt.ranges) == 1:
+            # one numeric range and nothing else: the sorted list of the payload index counts it exactly, with a
+            # bisect and no predicate calls (sampling would evaluate the predicate on up to SAMPLE_SIZE versions
+            # on every query, and only estimate). `_narrow` built the list before the planner asked.
+            ((field_name, bounds),) = filt.ranges.items()
+            if self._payload.has_range(field_name):
+                return self._payload.range_count(field_name, bounds) / total
         if len(self._current) <= self.SAMPLE_SIZE:
             with self._lock:  # a writer resizing the dict mid-iteration would raise
                 probe = list(self._current.values())
