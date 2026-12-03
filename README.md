@@ -100,7 +100,7 @@ The [project site](https://nikhlgoel.github.io/annex/) runs a faithful
 browser port of the retrieval path — HNSW, BM25, rank fusion and the planner —
 over a corpus of 40 real papers, entirely client-side. The plan panel updates
 live: ticking *pad the corpus* takes the planner past its small-collection rule onto the
-cost model, where a small beam width (`ef = 8`) makes it switch from an exact scan to the graph.
+cost model of the demo's simplified planner, where a small beam width (`ef = 8`) makes it switch from an exact scan to the graph.
 
 <p align="center">
   <img src="docs/assets/site-demo.png" alt="The interactive demo: eight ranked results on the left, the live query plan on the right showing strategy exact_scan, scan cost 3.3 against graph cost 476.8" width="880">

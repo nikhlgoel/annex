@@ -1391,10 +1391,19 @@ fixed-lane float32 distance of ADR 0009, point 5, is the lever) and one Python-t
 Caveats: one run; hnswlib is compiled for this CPU; this is clustered cosine data and not SIFT; every library is
 called one query at a time from Python, which costs each of them a few microseconds.
 
-**The crossover moved, and the planner has not noticed.** Where does the exact scan stop beating the graph
-(`crossover-2026-12-03.txt`, p50, ef = 64)? With the native graph the scan wins only up to about 1,000 vectors
-(0.069 ms against 0.080 ms), ties near 1,500, and at 8,000 the graph is 3.4x faster (0.117 ms against 0.401 ms), at
-16,000 6.7x. The Python graph's crossover was above 4,000. The query planner's cost model (scan cost = rows / 12,
-graph cost = 1.4 x ef x log2 n, in distance-evaluation units) was fitted to the Python graph: it keeps choosing
-the exact scan until about 14,900 vectors at ef = 64. Between roughly 2,000 and 15,000 vectors the planner therefore
-picks the slower strategy, by up to a factor of 6. Tracked as an issue.
+**The crossover moved; the planner mostly did not need to.** Where does the exact scan stop beating the graph at
+the index level (`crossover-2026-12-03.txt`, p50, ef = 64)? With the native graph the scan wins only up to about 1,000
+vectors (0.069 ms against 0.080 ms), ties near 1,500, and at 8,000 the graph is 3.4x faster (0.117 ms against 0.401 ms),
+at 16,000 6.7x. With the Python graph the crossover was above 4,000.
+
+*Correction, same day.* The first version of this paragraph said the planner keeps choosing the exact scan until about
+14,900 vectors. **That was wrong**: the figure came from the cost model of the website demo (`site/demo.js`), a
+simplified, older port of the planner, and not from the engine. Measured end to end (`planner_probe.py`,
+`planner-probe-2026-12-03.txt`: `Collection.search` with the strategy forced to the exact scan, forced to the graph,
+and left to the planner, at 1,000 to 16,000 vectors and with no filter and filters keeping 50%, 10% and 1%), the real
+planner picks the faster strategy, or one within 15% of it, in **17 of 20 cases**. The three misses are small: a 50%
+filter at 1,000 and 2,000 vectors (the graph is 1.4x and 1.9x faster; the planner's small-collection rule forces the
+scan), and no filter at 4,000 vectors (the scan is 1.2x faster: 0.135 ms against 0.162 ms). Every miss is on a query
+that takes under 2 ms. The planner's constants were left unchanged on this evidence: the gain is small and a change
+could break the cases it gets right. The demo's planner is the part that is out of date (it lacks the cost of testing
+a filter), and its page now says it is simplified.
