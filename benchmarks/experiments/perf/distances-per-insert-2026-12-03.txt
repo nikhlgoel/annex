@@ -1,0 +1,5 @@
+# python benchmarks/experiments/perf/distances_per_insert.py
+# 2026-12-03, WSL2, 16 cores, Python 3.14.4, annex-kernel 0.3.0 (native, avx2, built from dbe8515), one run.
+
+build 8.13 s | distances evaluated 112,541,130 = 5,627 per insert | 72 ns per distance
+a 128-d row is 512 bytes = 8 cache lines; the matrix is 10.2 MB (L2 is typically 1-2 MB per core)

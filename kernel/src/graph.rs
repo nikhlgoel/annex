@@ -5,8 +5,9 @@
 //! equal the graph built there, neighbour list for neighbour list**. That is why the details that
 //! look incidental are copied exactly:
 //!
-//! * every distance is `core::canon_distance` (canonical f64: sequential sum, no FMA), the function
-//!   `canon_gather` applies row by row, so the bits are the ones Python sees;
+//! * every distance is canonical (f64, a sequential sum with no FMA), so the bits are the ones Python sees.
+//!   A batch of neighbours goes through `core::canon_gather`, which interleaves eight rows so that the
+//!   latency of each row's dependent additions is hidden: same bits as one row at a time, several times faster;
 //! * the candidate heap orders `(distance, key)` ascending and the result heap pops the largest
 //!   distance and, among equal distances, the smallest key, which is what `heapq` does with the
 //!   tuples `(d, k)` and `(-d, k)`;
@@ -20,7 +21,9 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use crate::core::{canon_distance, Metric};
+use crate::core::{canon_distance, canon_gather, Metric};
+
+const KEYS_OK: &str = "every key in the graph is a row of the matrix (checked on entry)";
 
 /// Errors the graph reports; the binding layer maps them to Python exceptions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,7 +469,9 @@ impl Graph {
     fn dists_from(&mut self, data: &[f32], a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
         self.distance_calls += keys.len() as u64;
         let qa = self.row(data, a);
-        keys.iter().map(|&x| (canon_distance(qa, self.row(data, x), self.metric), x)).collect()
+        let mut out = vec![0.0f64; keys.len()];
+        canon_gather(data, self.dim, keys, qa, self.metric, &mut out).expect(KEYS_OK);
+        out.into_iter().zip(keys.iter().copied()).collect()
     }
 
     /// Single-entry greedy walk used on the upper layers.
@@ -484,9 +489,10 @@ impl Graph {
                 break;
             }
             self.distance_calls += nbs.len() as u64;
+            let mut dists = vec![0.0f64; nbs.len()];
+            canon_gather(data, self.dim, nbs, q, self.metric, &mut dists).expect(KEYS_OK);
             let mut best: Option<(u32, f64)> = None;
-            for &n in nbs {
-                let d = canon_distance(q, self.row(data, n), self.metric);
+            for (&n, &d) in nbs.iter().zip(dists.iter()) {
                 if best.is_none_or(|(_, bd)| d < bd) {
                     best = Some((n, d));
                 }
@@ -522,7 +528,6 @@ impl Graph {
         let deleted = &self.deleted;
         let visit = &mut self.visit;
         let calls = &mut self.distance_calls;
-        let row = |k: u32| &data[k as usize * dim..k as usize * dim + dim];
         let acceptable = |k: u32, allow: &mut Allow<'_>| -> bool {
             if skip_deleted && deleted[k as usize] {
                 return false;
@@ -536,6 +541,7 @@ impl Graph {
         let mut candidates: BinaryHeap<Reverse<(Dist, u32)>> =
             entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
         let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
+        let mut dists: Vec<f64> = Vec::new();
         for &(d, k) in entries {
             if acceptable(k, allow) {
                 results.push((Dist(d), Reverse(k)));
@@ -562,9 +568,10 @@ impl Graph {
                 visit[n as usize] = gen;
             }
             *calls += fresh.len() as u64;
+            dists.resize(fresh.len(), 0.0);
+            canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
             let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
-            for &kk in &fresh {
-                let dd = canon_distance(q, row(kk), metric);
+            for (&kk, &dd) in fresh.iter().zip(dists.iter()) {
                 if results.len() >= ef && dd >= worst {
                     continue;
                 }
@@ -595,7 +602,6 @@ impl Graph {
         let layer = &self.links[0];
         let deleted = &self.deleted;
         let calls = &mut self.distance_calls;
-        let row = |k: u32| &data[k as usize * dim..k as usize * dim + dim];
         let mut verdict: HashMap<u32, bool> = HashMap::new();
         let mut ok = |n: u32, allow: &mut Allow<'_>| -> bool {
             *verdict.entry(n).or_insert_with(|| !deleted[n as usize] && allow.ok(n))
@@ -606,6 +612,7 @@ impl Graph {
         let mut candidates: BinaryHeap<Reverse<(Dist, u32)>> =
             entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
         let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
+        let mut dists: Vec<f64> = Vec::new();
         for &(d, k) in entries {
             if ok(k, allow) {
                 results.push((Dist(d), Reverse(k)));
@@ -652,9 +659,10 @@ impl Graph {
                 continue;
             }
             *calls += passing.len() as u64;
+            dists.resize(passing.len(), 0.0);
+            canon_gather(data, dim, &passing, q, metric, &mut dists).expect(KEYS_OK);
             let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
-            for &kk in &passing {
-                let dd = canon_distance(q, row(kk), metric);
+            for (&kk, &dd) in passing.iter().zip(dists.iter()) {
                 if results.len() >= ef && dd >= worst {
                     continue;
                 }
@@ -683,17 +691,23 @@ impl Graph {
         pool.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
         let mut selected: Vec<u32> = Vec::new();
         let mut discarded: Vec<u32> = Vec::new();
+        let mut scratch: Vec<f64> = Vec::new();
         for (dist, cand) in pool {
             if selected.len() >= m {
                 break;
             }
-            // Python evaluates all of `selected` in one batch; count the same, stop at the first miss.
+            // all of `selected` in one batch, as the Python index does, and counted the same
             self.distance_calls += selected.len() as u64;
-            let qc = self.row(data, cand);
-            let keep = selected
-                .iter()
-                .all(|&s| canon_distance(qc, self.row(data, s), self.metric) >= dist);
-            if selected.is_empty() || keep {
+            let keep = if selected.is_empty() {
+                true
+            } else {
+                let qc = self.row(data, cand);
+                scratch.resize(selected.len(), 0.0);
+                canon_gather(data, self.dim, &selected, qc, self.metric, &mut scratch)
+                    .expect(KEYS_OK);
+                scratch.iter().all(|&d| d >= dist)
+            };
+            if keep {
                 selected.push(cand);
             } else {
                 discarded.push(cand);

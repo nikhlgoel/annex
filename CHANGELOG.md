@@ -30,8 +30,8 @@ do.
 ### Added
 - `annex-kernel` 0.3.0 contains the HNSW graph (`HnswGraph`, ADR 0009): `add`, `search`, `remove` and `purge`
   run in Rust with one call each, and a graph built there equals the Python graph neighbour list for neighbour
-  list (22 differential tests). On 20,000 x 128 vectors the index builds in 9.5 s instead of 77.6 s and answers
-  about 6 times faster at identical recall (RESULTS R22). It is used automatically when the kernel is installed
+  list (22 differential tests). On 20,000 x 128 vectors the index builds in 8.4 s instead of 77.6 s and answers
+  about 9 times faster at identical recall (RESULTS R22 and R24). It is used automatically when the kernel is installed
   and the space is exact; `ANNEX_NATIVE_GRAPH=0` switches to the Python graph, which remains the reference and the
   fallback.
 - Source classes (`observed`, `told`, `inferred`, `summarised`) on every record in a scoped
