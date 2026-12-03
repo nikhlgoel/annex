@@ -439,6 +439,15 @@ def test_selectivity_is_measured_not_guessed(numbered):
     assert numbered._estimate_selectivity(compile_filter(None), None) is None
 
 
+def test_a_single_broad_range_gets_its_exact_selectivity_not_a_sampled_one(numbered, vectors):
+    # 200 of the 500 documents have n >= 300. The payload index counts a range with a bisect; a sample of
+    # 256 versions can only give (hits + 0.5) / 257, which is never exactly 0.4. The range is broader than
+    # RANGE_NARROW_FRACTION, so the index does not narrow the scan and the old code fell back to the sample.
+    res = numbered.search(vectors[0], k=5, filter={"n": {"$gte": 300}})
+    assert res.plan["selectivity"] == pytest.approx(0.4, abs=1e-12)
+    assert "payload_candidates" not in res.plan
+
+
 def test_plan_reports_the_measured_selectivity(numbered, vectors):
     res = numbered.search(vectors[0], k=5, filter={"team": "t2"})
     assert res.plan["selectivity"] == pytest.approx(0.2, abs=0.01)

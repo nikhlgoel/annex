@@ -197,11 +197,8 @@ collection falls back to the exact scan on a short answer.
 
 ## Compared with hnswlib and FAISS
 
-Since kernel 0.3.0 the HNSW graph runs in Rust, and its canonical distance in AVX2 where the machine has it. On the same
-clustered data (20,000 x 128, cosine, m = 16, ef_construction = 200, one thread, one query at a time), at about 0.97
-recall, in the second of two runs one after the other: hnswlib 35,772 queries/s and a 2.2 s build, FAISS `IndexHNSWFlat`
-23,704 and 3.3 s, Annex 18,609 and 6.3 s (the Python graph: 3,156 and 48 s). Annex is 1.9 times slower to query and 2.8
-times slower to build than hnswlib, with equal recall; the first run gave 1.8 and 2.8. One machine; it drifts between
-runs (hnswlib's own figure moved 35% between two days with the same code), so read ratios inside a run. See RESULTS R23,
-R24 and R25 and `benchmarks/experiments/perf/compare-hnsw-libs-avx2-2026-12-04.txt`. The figures above this section are
-from before the native graph.
+See [`docs/COMPARISON.md`](COMPARISON.md): unfiltered graph search, filtered search and exact search, with the caveats first. In short, at
+about 0.97 recall on 20,000 x 128 clustered vectors (one thread, median of three runs) Annex's native graph answers 1.5x to 1.7x slower
+than hnswlib and level with FAISS, and builds in 2.2x to 2.6x hnswlib's time; with a selective filter its planner returns the exact answer
+where FAISS's filtered HNSW loses recall; at a 50% filter it is the slowest, which is open work. The figures above this section are from
+before the native graph.

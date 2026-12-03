@@ -120,6 +120,10 @@ class PayloadIndex:
             )
         return pairs, start, max(start, stop)
 
+    def has_range(self, field: str) -> bool:
+        """Whether the sorted list for numeric range filters on ``field`` has been built."""
+        return field in self._sorted
+
     def range_count(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> int:
         _, start, stop = self._span(field, bounds)
         return stop - start
