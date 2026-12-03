@@ -1578,3 +1578,19 @@ against 5.73, 5.76, 6.02 s, ef = 64 queries 12,598 / 12,948 / 12,733 against 13,
 rows costs 0.71 to 0.73 us in both. (A first set of rounds right after WSL restarted was discarded as noise; the machine
 was cold and the same kernel took up to 16 s.)
 
+## R29: prefetching the next candidate's neighbour list (T061; `perf/prefetch-list-ab-2026-12-04.txt`)
+
+R27 measured the fetch of a candidate's neighbour list (the `Vec` header, then its buffer) at about 130 ticks per
+expansion, 3.6% of a build, and said that a layout change would not pay but that hiding the fetch might. The expansion
+already does about a thousand ticks of gather work before the next candidate is popped, so the list of the candidate
+that is nearest now (the heap's top, which is often the one popped next) is fetched during it: its header is read and the
+first line of its buffer prefetched, before the gather. It is a hint and changes no value: the graph digest is the same.
+**Measured, alternating, three rounds** (medians, 20,000 x 128): build 5.62 s to 5.43 s (-3%, -3% and -5% in the three rounds), 50 to 48
+ns per distance. The gain is about the size of the cost it hides, which is the consistency check. **No query claim is made**:
+the rounds disagree on query speed (ef = 64: +6%, -3%, -1%) and the baseline's own ef = 32 figure moved between 15,630
+and 23,358. An earlier prefetch (T057 work, the rows of the next gather group) did nothing; this one works because
+what it hides was measured first. **What is left outside the gathers** is each at most a few percent: the heap updates
+after a gather (9.5% of a profiled build), the scan of the neighbour list (about 300 ticks per expansion), and the
+per-call floor of a small gather (about 550 ticks for up to eight rows, 2.3 million of the 5.8 million neighbour-selection
+gathers), whose cause is not found. I tried no further change to these without a measurement that points at one.
+
