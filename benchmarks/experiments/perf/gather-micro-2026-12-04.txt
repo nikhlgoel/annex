@@ -1,0 +1,93 @@
+# One canonical distance in isolation: kernel.canon_gather over random rows of a 20,000 x 128 matrix (10.2 MB), five
+# kernels, alternating, three rounds. python benchmarks/experiments/perf/gather_micro.py   (cosine, one thread)
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4. The wheels (sha256 prefixes):
+#   old   b5fe43a859a18a73  a16516a: eight rows interleaved, scalar arithmetic
+#   avx   a3d7a0ebdff2c187  0de1fe1 (not kept): AVX2, 8 x 8 float32 transpose, then widen
+#   w1    afc909962e9ed5d4  AVX2, widening load and 4 x 4 float64 transpose, one group of eight rows per call
+#   final 83279af1f35b0961  the same with two groups (16 rows) per call: the kernel of this commit
+#   w4    dae93cae7fb17035  the same with four groups (32 rows) per call
+# Medians of three, ns per distance, by batch size (a call of 8 or 16 rows is mostly Python call overhead):
+#                  batch 16   batch 32   batch 4096
+#   old               72.3       56.7        45.0
+#   avx               61.1       45.6        35.3
+#   w1                56.7       39.6        28.1
+#   final             53.4       36.5        23.8
+#   w4                56.2       37.1        25.6
+# Reading: widening in the load (no shuffle) and transposing doubles beat transposing floats; two groups per call beat
+# one (more independent chains of additions in flight); four did not beat two. Every kernel returns the same bits.
+
+== round 1, old
+batch     8:  108.0 ns per distance (0.86 us per call)
+batch    16:   72.2 ns per distance (1.16 us per call)
+batch    32:   56.7 ns per distance (1.81 us per call)
+batch  4096:   45.5 ns per distance (186.55 us per call)
+== round 1, avx
+batch     8:   91.2 ns per distance (0.73 us per call)
+batch    16:   61.7 ns per distance (0.99 us per call)
+batch    32:   46.1 ns per distance (1.47 us per call)
+batch  4096:   35.3 ns per distance (144.70 us per call)
+== round 1, w1
+batch     8:   89.5 ns per distance (0.72 us per call)
+batch    16:   56.7 ns per distance (0.91 us per call)
+batch    32:   39.3 ns per distance (1.26 us per call)
+batch  4096:   27.2 ns per distance (111.22 us per call)
+== round 1, final
+batch     8:   86.1 ns per distance (0.69 us per call)
+batch    16:   53.4 ns per distance (0.85 us per call)
+batch    32:   36.5 ns per distance (1.17 us per call)
+batch  4096:   23.6 ns per distance (96.80 us per call)
+== round 1, w4
+batch     8:   86.9 ns per distance (0.70 us per call)
+batch    16:   56.2 ns per distance (0.90 us per call)
+batch    32:   35.8 ns per distance (1.15 us per call)
+batch  4096:   25.2 ns per distance (103.40 us per call)
+== round 2, old
+batch     8:  104.0 ns per distance (0.83 us per call)
+batch    16:   73.2 ns per distance (1.17 us per call)
+batch    32:   56.1 ns per distance (1.79 us per call)
+batch  4096:   44.8 ns per distance (183.45 us per call)
+== round 2, avx
+batch     8:   90.0 ns per distance (0.72 us per call)
+batch    16:   60.8 ns per distance (0.97 us per call)
+batch    32:   45.6 ns per distance (1.46 us per call)
+batch  4096:   35.4 ns per distance (144.85 us per call)
+== round 2, w1
+batch     8:   85.6 ns per distance (0.68 us per call)
+batch    16:   56.9 ns per distance (0.91 us per call)
+batch    32:   39.6 ns per distance (1.27 us per call)
+batch  4096:   28.5 ns per distance (116.78 us per call)
+== round 2, final
+batch     8:   84.9 ns per distance (0.68 us per call)
+batch    16:   52.3 ns per distance (0.84 us per call)
+batch    32:   36.2 ns per distance (1.16 us per call)
+batch  4096:   24.0 ns per distance (98.19 us per call)
+== round 2, w4
+batch     8:   85.6 ns per distance (0.68 us per call)
+batch    16:   55.7 ns per distance (0.89 us per call)
+batch    32:   37.1 ns per distance (1.19 us per call)
+batch  4096:   25.6 ns per distance (104.96 us per call)
+== round 3, old
+batch     8:  103.1 ns per distance (0.82 us per call)
+batch    16:   72.3 ns per distance (1.16 us per call)
+batch    32:   63.8 ns per distance (2.04 us per call)
+batch  4096:   45.0 ns per distance (184.30 us per call)
+== round 3, avx
+batch     8:   94.5 ns per distance (0.76 us per call)
+batch    16:   61.1 ns per distance (0.98 us per call)
+batch    32:   45.5 ns per distance (1.46 us per call)
+batch  4096:   35.3 ns per distance (144.50 us per call)
+== round 3, w1
+batch     8:   87.6 ns per distance (0.70 us per call)
+batch    16:   56.6 ns per distance (0.91 us per call)
+batch    32:   40.1 ns per distance (1.28 us per call)
+batch  4096:   28.1 ns per distance (115.26 us per call)
+== round 3, final
+batch     8:   84.6 ns per distance (0.68 us per call)
+batch    16:   53.4 ns per distance (0.85 us per call)
+batch    32:   37.0 ns per distance (1.18 us per call)
+batch  4096:   23.8 ns per distance (97.55 us per call)
+== round 3, w4
+batch     8:   86.3 ns per distance (0.69 us per call)
+batch    16:   56.5 ns per distance (0.90 us per call)
+batch    32:   37.1 ns per distance (1.19 us per call)
+batch  4096:   26.4 ns per distance (108.29 us per call)

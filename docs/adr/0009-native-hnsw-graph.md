@@ -79,4 +79,8 @@ distances one row at a time where the Python index evaluates a batch; using `can
 interleaved) took the build from 9.52 s to 8.24 s and ef = 32 queries from 11,753 to 16,185 per second, medians of an
 alternating old-against-new run. Against hnswlib the build is still 4.0 times slower (the target was 3), because an
 insert makes 5,627 distance evaluations at 72 ns each. Decision (b), the fixed-lane float32 construction distance,
-stays deferred; the next step that keeps the graph identical is an AVX2 canonical gather.
+stays deferred. The AVX2 canonical gather (T057, RESULTS R25) followed: the same bits and the same graph, the build
+8.37 s to 5.98 s and ef = 64 queries +30% in an alternating run, and the build 2.84 times hnswlib's in two same-run
+comparisons, inside the target of 3. It is `canon_groups` in `kernel/src/core.rs`, selected at run time, and
+`ANNEX_KERNEL_ISA=scalar` still gives the reference arithmetic. Decision (b) is not needed for the target and stays
+deferred.

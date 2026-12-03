@@ -1,0 +1,12 @@
+# python benchmarks/experiments/perf/native_graph_bench.py     (20,000 x 128, the data of `python -m annex.bench`)
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4, annex-kernel 0.3.0 (native, avx2; T057), one run,
+# single-threaded queries. Same data and settings as native-graph-n20000-d128-2026-12-03.txt (ef 32: 11,186 queries/s,
+# build 9.48 s) and native-graph-n20000-d128-batched-2026-12-03.txt (ef 32: 17,007, build 8.35 s).
+
+kernel: rust avx2 native_graph=True
+ground truth: 0.1 s  (n=20000, dim=128, queries=200, k=10)
+index class: NativeHNSWIndex
+hnsw ef=32     recall@10= 0.977  qps= 19724.2  p50= 0.045ms  p95= 0.079ms  build=   5.99s
+hnsw ef=64     recall@10= 0.987  qps= 12650.9  p50= 0.074ms  p95= 0.109ms  build=   0.00s
+hnsw ef=128    recall@10= 0.994  qps=  7154.1  p50= 0.133ms  p95= 0.194ms  build=   0.00s
+hnsw ef=256    recall@10= 0.997  qps=  3832.6  p50= 0.255ms  p95= 0.321ms  build=   0.00s

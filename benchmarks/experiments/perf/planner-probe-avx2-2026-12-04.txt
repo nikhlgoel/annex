@@ -1,0 +1,29 @@
+# python benchmarks/experiments/perf/planner_probe.py     (the engine end to end: Collection.search)
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4, annex-kernel 0.3.0 (native graph, avx2; T057), one run,
+# one thread, p50 per query. The earlier runs are planner-probe-2026-12-03.txt and planner-probe-batched-2026-12-03.txt.
+# For each size and filter the strategy is forced to the exact scan and to the graph (as tests/test_collection.py does,
+# through the planner's constants), then left to the planner. "WRONG" means the strategy the planner picked was more
+# than 15% slower than the other one. Metadata g = i % 100; filters: none, g < 50 (50%), g < 10 (10%), g = 5 (1%).
+
+kernel: rust native_graph=True | dim=128 k=10 queries=150, cosine, one thread
+     n filter |  exact ms  graph ms |  planner picks      ms | verdict
+  1000   none |     0.077     0.084 |     exact_scan   0.076 | ok
+  1000    50% |     0.581     0.386 |     exact_scan   0.578 | WRONG: ann_graph is 1.5x faster
+  1000    10% |     0.122     0.271 |     exact_scan   0.119 | ok
+  1000     1% |     0.056     0.248 |     exact_scan   0.055 | ok
+  2000   none |     0.104     0.099 |     exact_scan   0.098 | ok
+  2000    50% |     0.962     0.441 |     exact_scan   0.958 | WRONG: ann_graph is 2.2x faster
+  2000    10% |     0.124     0.376 |     exact_scan   0.124 | ok
+  2000     1% |     0.075     0.460 |     exact_scan   0.074 | ok
+  4000   none |     0.134     0.111 |      ann_graph   0.108 | ok
+  4000    50% |     1.731     0.497 |      ann_graph   0.474 | ok
+  4000    10% |     0.150     0.521 |     exact_scan   0.149 | ok
+  4000     1% |     0.075     0.917 |     exact_scan   0.077 | ok
+  8000   none |     0.204     0.111 |      ann_graph   0.116 | ok
+  8000    50% |     3.275     0.506 |      ann_graph   0.516 | ok
+  8000    10% |     0.185     1.535 |     exact_scan   0.183 | ok
+  8000     1% |     0.083     1.757 |     exact_scan   0.087 | ok
+ 16000   none |     0.393     0.127 |      ann_graph   0.126 | ok
+ 16000    50% |     6.528     0.616 |      ann_graph   0.572 | ok
+ 16000    10% |     0.273     1.810 |     exact_scan   0.268 | ok
+ 16000     1% |     0.092     2.973 |     exact_scan   0.094 | ok

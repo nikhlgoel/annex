@@ -1,0 +1,13 @@
+# python benchmarks/experiments/perf/crossover.py    (where the exact scan stops beating the graph)
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX, Python 3.14.4, annex-kernel 0.3.0 (native, avx2; T057), one run, one
+# thread, p50 per query. The earlier runs are crossover-2026-12-03.txt and crossover-batched-2026-12-03.txt.
+# The 2,000 row is higher than the 4,000 one: p50 of 300 queries on one run; the neighbouring rows are the trend.
+
+dim=128 k=10 queries=300 ef=64 (hnsw m=16, ef_construction=200), cosine, one thread, p50 per query
+      n |  flat p50 |  native hnsw p50  recall |  python hnsw p50
+    500 |  0.040 ms |         0.038 ms   1.000 |         0.304 ms
+   1000 |  0.065 ms |         0.049 ms   1.000 |         0.363 ms
+   2000 |  0.122 ms |         0.094 ms   0.998 |         0.404 ms
+   4000 |  0.217 ms |         0.061 ms   0.996 |         0.433 ms
+   8000 |  0.407 ms |         0.071 ms   0.993 |      (not built)
+  16000 |  0.812 ms |         0.071 ms   0.983 |      (not built)
