@@ -1283,3 +1283,24 @@ or conditional on the query (expand only when one session dominates the candidat
 same comparison; that conditional form has not been tested. Limits of this test: it counts turns returned,
 not tokens read by a model, and it scores retrieval of labelled evidence turns, so a neighbour that merely
 helps a reader understand the evidence is not rewarded.
+
+## R20: the two benchmark issues re-measured (`benchmarks/results-n20000-d128-2026-12-03.txt`)
+
+Issues #1 (HNSW build 119 s) and #8 (PQ recall 0.461) quoted `python -m annex.bench --n 20000 --dim 128
+--queries 200`. Re-run on 2026-12-03 (WSL2, 16 cores, Python 3.14.4, native kernel with AVX2; one run; not a
+quiet machine; the original numbers came from a cloud VM):
+
+| Index | recall@10 | p50 | build | memory |
+|---|---|---|---|---|
+| flat (exact) | 1.000 | 1.86 ms | 0.07 s | 10.4 MB |
+| HNSW, ef = 32 | 0.977 | 0.46 ms | **77.6 s** (was 119.4 s) | 10.4 MB |
+| HNSW, ef = 128 | 0.994 | 1.46 ms | | 10.4 MB |
+| HNSW + PQ, originals kept, rerank, ef = 128 | **0.986** (was 0.461) | 8.0 ms | **301 s** | 10.9 MB |
+| HNSW + PQ, codes only, ef = 128 | **0.636** | 9.2 ms | **1,046 s** | 0.6 MB |
+
+What this changes. (1) The default PQ configuration no longer has the recall problem of issue #8: 0.986 with
+the originals kept for the rerank. The memory-saving codes-only mode reaches 0.636, so the issue stays open
+for that mode. (2) HNSW build time is 35% lower than the figure in issue #1 and still about 3.9 ms per insert;
+issue #1 stays open. (3) New: PQ builds are 4 times (301 s) and 13 times (1,046 s) slower than the plain HNSW
+build, which neither issue had measured; it is tracked as its own issue. Build times were not re-profiled, so
+where the time goes is not established here.

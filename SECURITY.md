@@ -36,7 +36,7 @@ transport** (`annex.cluster`). In scope:
 | Crashes or unbounded memory from a malformed request body | Including the filter DSL and the Raft wire codec |
 | Path traversal through a collection name | Names are validated in `CollectionConfig` |
 | A malformed segment or WAL file causing code execution | Corruption must raise `CorruptionError`, never execute |
-| Raft envelopes accepted from an unauthenticated peer causing state divergence | See the limitation below |
+| Raft envelopes accepted from an unauthenticated peer causing state divergence | Raft traffic carries the bearer key (limitation 2); there is no transport encryption |
 | In authority mode, a caller reading, writing, erasing or inferring anything about a scope its principal does not hold | See "Principals and scopes" below, including the residual side channels |
 | The MCP server (`annex mcp`) returning a tool list that varies, or text from the database reaching a tool descriptor, or a tool call reaching beyond its principal's scopes | See "MCP server" below |
 
@@ -73,6 +73,17 @@ an untrusted network until they are closed:
    crash but not against power loss. Set `StorageConfig(wal_sync=True)` for a
    system of record.
 4. **No encryption at rest.** Vectors and metadata are stored in the clear.
+
+## Automated code scanning
+
+CodeQL runs on every push. It reports `py/path-injection` on the storage layer; these alerts were reviewed and
+dismissed as false positives, and the reasoning is recorded here so a real finding is not lost among them.
+Every collection name is checked by `check_name` (`src/annex/config.py`: letters, digits, `_` and `-`, at most 64
+characters) at the point where it becomes a directory name (`Database._dir_for`), and
+`tests/test_safety.py::test_collection_names_cannot_escape_the_data_dir` pins the escape attempts. Document ids
+never become file names, and the data directory is chosen by the operator (`ANNEX_DATA_DIR` or `--data`), not by
+a request. CodeQL does not model `check_name` as a sanitizer. A new finding of this kind in code that does not go
+through `check_name` is real and should be reported.
 
 ## Principals and scopes
 
