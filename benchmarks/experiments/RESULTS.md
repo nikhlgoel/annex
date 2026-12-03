@@ -1563,3 +1563,18 @@ layout change is not supported by the evidence; the next candidates are the same
 allocations and unpredictable branches in the code around the gather (`select_neighbors` builds and sorts vectors per
 call, `add` clones lists), each to be measured before it is changed.
 
+## R28: PyO3 0.23 to 0.30 (T060; `perf/pyo3-30-ab-2026-12-04.txt`)
+
+The kernel's extension layer moved from PyO3 0.23 and rust-numpy 0.23 to 0.30 (0.30.1 and 0.30.0). The reasons: three
+Dependabot advisories against PyO3 below 0.29 (none of the affected APIs, `PyList` and `PyTuple` iterators,
+`PyString::from_object` and `PyCFunction::new_closure`, is used here, so none was reachable), and that 0.23 does not
+support Python 3.14, which the kernel needed an environment variable to build on. **The one source change** is the
+rename of `Python::allow_threads` to `Python::detach` (ten call sites in `kernel/src/lib.rs`); clippy and the 32 unit tests
+pass. **Verified**: wheels build for Python 3.14 (without the variable) and 3.12; the differential tests and the kernel
+tests pass under the default instruction set and `ANNEX_KERNEL_ISA=scalar`; the full Python suite passes; the graph
+digest is the one of every earlier kernel (`6701736d210593ba6d9c9399`). **Speed is unchanged**, which matters because
+every call crosses the layer: alternating the T059 kernel and this one, three rounds, the build is 5.98, 6.00, 5.80 s
+against 5.73, 5.76, 6.02 s, ef = 64 queries 12,598 / 12,948 / 12,733 against 13,501 / 12,699 / 13,246, and a call of 8
+rows costs 0.71 to 0.73 us in both. (A first set of rounds right after WSL restarted was discarded as noise; the machine
+was cold and the same kernel took up to 16 s.)
+

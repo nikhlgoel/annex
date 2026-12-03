@@ -9,6 +9,11 @@ do.
 ## [Unreleased]
 
 ### Changed
+- `annex-kernel` is built with PyO3 0.30 and rust-numpy 0.30 (it was 0.23). That clears the three PyO3 advisories
+  Dependabot raised (an out-of-bounds read in list and tuple iterators, a missing `Sync` bound on closures, a buffer
+  overflow in `PyString::from_object`; none of the affected APIs was used) and lets the kernel build on Python 3.14
+  without `PYO3_USE_ABI3_FORWARD_COMPATIBILITY`. The only code change is `allow_threads` becoming `detach`. The
+  differential tests and a graph digest are unchanged, and speed is the same (RESULTS R28).
 - Every score the engine returns is now one canonical float64 value (sequential sum in index
   order, no FMA), identical with and without `annex-kernel`, on any CPU, instruction set or thread
   count and however many candidates a query had. Exact search is two-stage: a fast pass, a

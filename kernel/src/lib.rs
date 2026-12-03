@@ -71,7 +71,7 @@ fn fast_gather<'py>(
     let query = contiguous(&query, "query")?;
     let isa = selected_isa();
     let mut out = vec![0.0f32; keys.len()];
-    py.allow_threads(|| fast_gather_rows(isa, rows, dim, keys, query, metric, &mut out))
+    py.detach(|| fast_gather_rows(isa, rows, dim, keys, query, metric, &mut out))
         .map_err(map_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
@@ -90,8 +90,7 @@ fn fast_scan<'py>(
     let query = contiguous(&query, "query")?;
     let isa = selected_isa();
     let mut out = vec![0.0f32; data.shape()[0]];
-    py.allow_threads(|| fast_scan_rows(isa, rows, dim, query, metric, &mut out))
-        .map_err(map_err)?;
+    py.detach(|| fast_scan_rows(isa, rows, dim, query, metric, &mut out)).map_err(map_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
 
@@ -111,8 +110,7 @@ fn canon_gather<'py>(
     let keys = contiguous(&keys, "keys")?;
     let query = contiguous(&query, "query")?;
     let mut out = vec![0.0f64; keys.len()];
-    py.allow_threads(|| canon_gather_rows(rows, dim, keys, query, metric, &mut out))
-        .map_err(map_err)?;
+    py.detach(|| canon_gather_rows(rows, dim, keys, query, metric, &mut out)).map_err(map_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
 
@@ -125,7 +123,7 @@ fn row_norms<'py>(
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let (rows, dim) = matrix(&data)?;
     let mut out = vec![0.0f64; data.shape()[0]];
-    py.allow_threads(|| row_norms_of(rows, dim, &mut out)).map_err(map_err)?;
+    py.detach(|| row_norms_of(rows, dim, &mut out)).map_err(map_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
 
@@ -151,7 +149,7 @@ fn select<'py>(
 ) -> PyResult<Selection<'py>> {
     let values =
         dists.as_slice().map_err(|_| PyValueError::new_err("dists must be C-contiguous"))?;
-    let picked = py.allow_threads(|| top_k(values, k));
+    let picked = py.detach(|| top_k(values, k));
     let (idx, val): (Vec<u32>, Vec<f32>) = picked.into_iter().unzip();
     Ok((PyArray1::from_vec(py, idx), PyArray1::from_vec(py, val)))
 }
@@ -181,7 +179,7 @@ impl PyGraph {
             match self.inner.try_lock() {
                 Ok(guard) => return guard,
                 Err(TryLockError::Poisoned(p)) => return p.into_inner(),
-                Err(TryLockError::WouldBlock) => py.allow_threads(std::thread::yield_now),
+                Err(TryLockError::WouldBlock) => py.detach(std::thread::yield_now),
             }
         }
     }
@@ -221,7 +219,7 @@ impl PyGraph {
             return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
         }
         let g = &mut *g;
-        py.allow_threads(|| g.add(rows, key, level)).map_err(graph_err)
+        py.detach(|| g.add(rows, key, level)).map_err(graph_err)
     }
 
     /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
@@ -234,7 +232,7 @@ impl PyGraph {
         let (rows, _) = matrix(&data)?;
         let mut g = self.lock(py);
         let g = &mut *g;
-        py.allow_threads(|| g.purge(rows, key)).map_err(graph_err)
+        py.detach(|| g.purge(rows, key)).map_err(graph_err)
     }
 
     /// The `k` nearest accepted keys as `(key, canonical distance)`. `mask` (a bool array indexed by
@@ -283,9 +281,9 @@ impl PyGraph {
         match mask {
             Some(m) => {
                 let m = contiguous(&m, "mask")?;
-                py.allow_threads(|| g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn))
+                py.detach(|| g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn))
             }
-            None => py.allow_threads(|| g.search(rows, q, k, ef, &mut Allow::All, acorn)),
+            None => py.detach(|| g.search(rows, q, k, ef, &mut Allow::All, acorn)),
         }
         .map_err(graph_err)
     }
