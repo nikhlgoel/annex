@@ -78,7 +78,7 @@ Two causes, both in code before the index is reached:
 3. Sampled selectivity estimate (evaluate the predicate on a random sample of live versions).
 4. Equality/`$in` payload index so a selective filter yields candidate keys without scanning every version.
 5. Planner: three-way cost choice (scan, traverse, acorn) calibrated from the measurements above.
-6. Re-run both benchmarks; record before/after; book chapter.
+6. Re-run both benchmarks; record before/after.
 
 ## Outcome
 All six steps shipped (plus a numeric range index, added after measurement showed range filters still
