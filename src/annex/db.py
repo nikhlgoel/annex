@@ -369,6 +369,11 @@ class Collection:
         self._scope_disk = dict(ceilings)
         write_sealed(self._scope_file, {"scopes": ceilings})
 
+    def _scope_label(self, scope: str) -> str:
+        """The name a scope goes by in ``scope_versions.json``: a keyed digest, so that the file never holds the scope's
+        own name (a tenant or data-subject identifier that an erasure is meant to leave no trace of)."""
+        return self._store.digest("scope\x00" + scope).hex()
+
     def _next_scope_version(self, scope: str) -> int:
         """The next version serial of ``scope``: 1, 2, 3 ... counting only that scope's own writes.
 
@@ -378,14 +383,15 @@ class Collection:
         restart is gapless and a crash skips at most ``SCOPE_SERIAL_BLOCK`` numbers (which shows a scope that the
         process crashed, nothing about anyone else). Callers hold the collection lock.
         """
-        n = self._scope_next.get(scope)
+        label = self._scope_label(scope)
+        n = self._scope_next.get(label)
         if n is None:
-            n = self._scope_disk.get(scope, 0) + 1  # above everything a past run could have issued
-            self._scope_ceiling[scope] = n - 1
-        if n > self._scope_ceiling[scope]:
-            self._scope_ceiling[scope] = n + self.SCOPE_SERIAL_BLOCK - 1
+            n = self._scope_disk.get(label, 0) + 1  # above everything a past run could have issued
+            self._scope_ceiling[label] = n - 1
+        if n > self._scope_ceiling[label]:
+            self._scope_ceiling[label] = n + self.SCOPE_SERIAL_BLOCK - 1
             self._save_scope_ceilings({**self._scope_disk, **self._scope_ceiling})
-        self._scope_next[scope] = n + 1
+        self._scope_next[label] = n + 1
         return n
 
     def _rebuild_from_store(self) -> None:
@@ -418,12 +424,10 @@ class Collection:
     def _note_serial(self, metadata: Metadata) -> None:
         """A record read back from disk: its serial raises the floor for its scope (belt and braces beside the file)."""
         scope, serial = metadata.get("_scope"), metadata.get("_sv")
-        if (
-            isinstance(scope, str)
-            and isinstance(serial, int)
-            and serial > self._scope_disk.get(scope, 0)
-        ):
-            self._scope_disk[scope] = serial
+        if isinstance(scope, str) and isinstance(serial, int):
+            label = self._scope_label(scope)
+            if serial > self._scope_disk.get(label, 0):
+                self._scope_disk[label] = serial
 
     def _prepare(self, vector) -> np.ndarray:
         vec = validate_vector(vector, self.config.dim, self.config.dtype)
@@ -809,6 +813,8 @@ class Collection:
     #: the key array behind the mask costs O(n) in Python to build, so it is built on this many broad-range queries
     #: about the same field, not on the first one; after that it is kept current by every write
     RANGE_MASK_AFTER = 2
+    #: masks kept per state of the visibility arrays (oldest dropped first): each is one byte per key
+    RANGE_MASK_CACHE = 16
 
     def _broad_range_mask(self, snap: Seq, filt: Filter) -> np.ndarray | None:
         """Which keys ``filt`` (one numeric range, more than ``RANGE_NARROW_FRACTION`` of the versions) lets through at
@@ -841,6 +847,10 @@ class Collection:
             mask[keys[keys < len(mask)]] = True
             mask &= view.mask
         mask.flags.writeable = False
+        if (
+            len(self._range_masks) >= self.RANGE_MASK_CACHE
+        ):  # a caller that varies the bounds must not grow memory
+            self._range_masks.pop(next(iter(self._range_masks)))
         self._range_masks[cache_key] = mask
         return mask
 

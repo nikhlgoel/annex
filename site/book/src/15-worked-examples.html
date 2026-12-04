@@ -1,0 +1,110 @@
+<!-- chapter: 15 | Worked examples -->
+<section class="page opener">
+<h1>Worked examples</h1>
+<p class="lead">Five ideas done with small numbers you can check on paper. Where a page shows engine output, a script run for this book produced it.</p>
+</section>
+
+<section class="page" data-title="Fusing two rankings by hand">
+<h2>Fusing two rankings by hand</h2>
+<p>A question is answered twice: by meaning (dense vectors) and by words (BM25). The two scores live on different scales, so ANNEX fuses <b>ranks</b>, not scores (ADR 0005). The rule is reciprocal rank fusion:</p>
+<p><code>score(d) = sum over lists of weight / (60 + rank)</code>, with rank counted from 1.</p>
+<table>
+<tr><th>List</th><th>1st</th><th>2nd</th><th>3rd</th><th>4th</th></tr>
+<tr><td>by meaning</td><td>d3</td><td>d1</td><td>d7</td><td>d2</td></tr>
+<tr><td>by words</td><td>d1</td><td>d9</td><td>d3</td><td>d4</td></tr>
+</table>
+<table>
+<tr><th>Doc</th><th>Working</th><th>Score</th></tr>
+<tr><td>d1</td><td>1/62 + 1/61</td><td>0.03252</td></tr>
+<tr><td>d3</td><td>1/61 + 1/63</td><td>0.03227</td></tr>
+<tr><td>d9</td><td>1/62</td><td>0.01613</td></tr>
+<tr><td>d7</td><td>1/63</td><td>0.01587</td></tr>
+<tr><td>d2, d4</td><td>1/64 each</td><td>0.01562</td></tr>
+</table>
+<p><b>d1</b> wins: it was high in both lists. d3 was first by meaning but third by words, so it is a close second. Weight 2 on the meaning list flips them: d3 0.04866, d1 0.04865.</p>
+</section>
+
+<section class="page" data-title="How small a vector gets">
+<h2>How small a vector gets</h2>
+<p>Product quantisation (PQ) cuts a vector into <b>m</b> pieces and replaces each piece by the number of its nearest "typical piece" in a small book of 2<sup>bits</sup> entries.</p>
+<table>
+<tr><th>Setting</th><th>Bytes per vector</th><th>Smaller by</th></tr>
+<tr><td>float32, 384 numbers</td><td>384 &times; 4 = 1,536</td><td>1x</td></tr>
+<tr><td>PQ, m = 48, 8 bits</td><td>48 &times; 1 = 48</td><td>32x</td></tr>
+<tr><td>PQ, m = 8, 8 bits (default)</td><td>8 &times; 1 = 8</td><td>192x</td></tr></table>
+<p>Fewer, shorter codes lose more detail. The books cost 256 entries &times; 384 numbers &times; 4 bytes = <b>393,216 bytes</b> whatever m is, paid once, not per vector. That is why PQ pays off with many vectors and not with a few hundred.</p>
+<div class="note">By default ANNEX keeps the full-precision vectors beside the codes (<code>keep_originals</code>), so the codes find candidates and exact numbers rank them. Dropping them gives the full saving at some recall cost.</div>
+</section>
+
+<section class="page" data-title="Compressing a vector by hand">
+<h2>Compressing a vector by hand</h2>
+<h3>A tiny case: 4 numbers, 2 pieces, 2 entries each</h3>
+<table>
+<tr><th>Book</th><th>entry 0</th><th>entry 1</th></tr>
+<tr><td>piece 1</td><td>(0, 0)</td><td>(2, 2)</td></tr>
+<tr><td>piece 2</td><td>(0, 0)</td><td>(4, 0)</td></tr>
+</table>
+<p>Store <code>x = (1.8, 2.1, 3.9, 0.2)</code>. Piece 1, (1.8, 2.1), is nearest (2, 2): code 1. Piece 2, (3.9, 0.2), is nearest (4, 0): code 1. Stored: <b>[1, 1]</b>, standing for (2, 2, 4, 0).</p>
+<p>Query <code>q = (2, 1, 3, 1)</code>. Build a table of squared distances from each piece of q to each entry: piece 1: 5 and 1; piece 2: 10 and 2. The estimate for x is table lookups: 1 + 2 = <b>3</b>. The true squared distance is 0.04 + 1.21 + 0.81 + 0.64 = <b>2.70</b>.</p>
+<div class="note">Close, not equal. That gap is why the best few candidates are re-ranked exactly (<code>rerank_factor</code>).</div>
+</section>
+
+<section class="page" data-title="A version table, step by step">
+<h2>A version table, step by step</h2>
+<p>Four writes. A version is visible to a snapshot <code>s</code> when <code>born &le; s &lt; dead</code>.</p>
+<table>
+<tr><th>Seq</th><th>Write</th><th>Effect</th></tr>
+<tr><td>1</td><td>put a = "red"</td><td>key 1 born 1</td></tr>
+<tr><td>2</td><td>put b = "x"</td><td>key 2 born 2</td></tr>
+<tr><td>3</td><td>put a = "blue"</td><td>key 1 dead 3; key 3 born 3</td></tr>
+<tr><td>4</td><td>delete b</td><td>key 2 dead 4</td></tr>
+</table>
+<table>
+<tr><th>Snapshot</th><th>Sees</th><th>Why</th></tr>
+<tr><td>2</td><td>a = red, b</td><td>key 1 (1&le;2&lt;3), key 2</td></tr>
+<tr><td>3</td><td>a = blue, b</td><td>key 1 gone (3&lt;3 is false)</td></tr>
+<tr><td>4</td><td>a = blue</td><td>key 2 gone (4&lt;4 is false)</td></tr>
+</table>
+<p>A reader holding snapshot 2 keeps seeing "red" while writers move on, with no lock. <b>Vacuum</b> may drop a version once its <code>dead</code> is at or below the oldest open snapshot: with snapshot 2 still open, nothing can go; once it closes and the oldest is 4, keys 1 and 2 are removed.</p>
+<div class="note">Two integers decide visibility, so the test can run inside the graph walk. Asked once per record in Python it had cost 85% of a scan (chapter 2).</div>
+</section>
+
+<section class="page" data-title="Reading a query plan">
+<h2>Reading a query plan</h2>
+<p>The same collection of random 16-dimension vectors (ten groups, <code>g</code>, and 25 years), three filters, two sizes. Every row is real <code>result.plan</code> output.</p>
+<table>
+<tr><th>Live</th><th>Filter</th><th>Keeps</th><th>Scan cost</th><th>Graph cost</th><th>Plan</th></tr>
+<tr><td>400</td><td>g = 3</td><td>10%</td><td>63.3</td><td>1,000</td><td>exact_scan</td></tr>
+<tr><td>400</td><td>none</td><td>100%</td><td>633.3</td><td>276.6</td><td>exact_scan</td></tr>
+<tr><td>5,000</td><td>g = 3</td><td>10%</td><td>791.7</td><td>4,558.8</td><td>exact_scan</td></tr>
+<tr><td>5,000</td><td>year &ge; 2010</td><td>60%</td><td>7,750</td><td>910.2</td><td>ann_graph</td></tr>
+<tr><td>5,000</td><td>none</td><td>100%</td><td>7,916.7</td><td>393.2</td><td>ann_graph</td></tr>
+</table>
+<h3>How to read it</h3>
+<ul>
+<li>Rows 1 and 2: 400 records is under the small-collection threshold (500), so the planner scans without comparing costs. In the second row the graph is cheaper on paper, yet the rule wins: it applies before any cost is compared.</li>
+<li>Row 3: a strict filter leaves 500 candidates; scanning 500 costs 791.7 against 4,558.8 for the graph.</li>
+<li>Row 4: a loose filter keeps 3,000 of 5,000; scanning them all costs 7,750, so the graph, which stops early, wins at 910.2.</li>
+</ul>
+<div class="note">Costs are in distance computations, not milliseconds. The graph's is <code>graph_factor &times; ef &times; log2(n)</code>.</div>
+</section>
+
+<section class="page" data-title="Raft with three nodes">
+<h2>Raft with three nodes</h2>
+<p>To keep replicas identical, ANNEX replicates <b>commands</b> through a log that a majority must hold (Raft; ADR 0006). Nodes A, B and C; A is leader in term 2.</p>
+<figure class="fig">
+<svg viewBox="0 0 400 170" font-family="IBM Plex Sans, sans-serif" font-size="10" role="img" aria-label="Leader A sends entry 5 to B and C; two of three hold it, so it commits">
+<g fill="#fff" stroke="#0a6a67" stroke-width="1.3"><rect x="150" y="8" width="100" height="40" rx="8"/><rect x="20" y="112" width="100" height="40" rx="8"/><rect x="280" y="112" width="100" height="40" rx="8"/></g>
+<g text-anchor="middle" fill="#1c2422"><text x="200" y="26" font-weight="600">A  (leader)</text><text x="200" y="40" fill="#5d6b67">log: 1 2 3 4 5</text><text x="70" y="130" font-weight="600">B</text><text x="70" y="144" fill="#5d6b67">log: 1 2 3 4 5</text><text x="330" y="130" font-weight="600">C</text><text x="330" y="144" fill="#9c540a">log: 1 2 3 4  (slow)</text></g>
+<g stroke="#5d6b67" stroke-width="1.2" fill="none"><path d="M170 48 L100 110"/><path d="M230 48 L300 110" stroke-dasharray="4 3"/></g>
+<g fill="#5d6b67"><text x="106" y="80">add 5</text><text x="262" y="80">add 5 (late)</text></g>
+<text x="200" y="100" text-anchor="middle" fill="#0a6a67" font-weight="600">A and B hold entry 5: 2 of 3, a majority, so it is committed</text>
+</svg>
+<figcaption>A client is told "done" only after a majority holds the entry.</figcaption>
+</figure>
+<ol class="steps">
+<li>A client sends a command to A. A appends it as entry 5 and tells B and C.</li>
+<li>B stores it and answers. That makes two copies of three: <b>committed</b>. Every node applies committed entries, in order.</li>
+<li>C was slow and catches up later. If A dies now, C cannot become leader: a voter refuses any candidate whose log is shorter than its own, so the committed entry 5 cannot be lost.</li>
+</ol>
+</section>

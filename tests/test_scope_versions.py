@@ -134,7 +134,7 @@ def test_a_crash_skips_serials_but_never_repeats_one(tmp_path):
     on_disk = json.loads(
         (tmp_path / "db" / "m" / "scope_versions.json").read_text().split("\n", 1)[1]
     )
-    assert on_disk["scopes"]["user:alice"] >= last
+    assert on_disk["scopes"][coll._scope_label("user:alice")] >= last  # noqa: SLF001
     coll._store.close()  # noqa: SLF001 - release the files without the clean-close bookkeeping
     db._release_lock()  # noqa: SLF001
     db2 = Database(tmp_path / "db")
@@ -174,3 +174,14 @@ def test_records_without_a_scope_keep_the_commit_sequence_as_their_version(tmp_p
     seq = coll.upsert("a", vec(1), {"k": 1})
     assert coll.get("a").version == seq
     db.close()
+
+
+def test_the_serial_file_never_holds_a_scope_name(tmp_path):
+    # an erasure is meant to leave no trace of an identifier; a tenant's name in a sidecar would be one
+    db, coll = new_collection(tmp_path / "db")
+    ScopedCollection(
+        coll, Principal("p", write=("patient:30789",), read=("patient:30789",))
+    ).upsert_many([doc(0)])
+    db.close()
+    raw = (tmp_path / "db" / "m" / "scope_versions.json").read_bytes()
+    assert b"patient" not in raw and b"30789" not in raw

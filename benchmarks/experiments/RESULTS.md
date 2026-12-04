@@ -1666,7 +1666,7 @@ a collection with updates, deletes, booleans, floats, strings and missing fields
 boundaries; compare whole search results (ids and scores) with and without the mask on the graph path; and check that a write, a move out
 of the range and a delete are seen by the next query and that the key array stays in step with the sorted list. They assert that the mask
 path ran, so that they do not compare the predicate with itself (my first version did, and passed for that reason). Two deliberate
-mistakes, the mask ignoring visibility and a write not updating the key array, each fail them. The full suite passes (1,421 tests).
+mistakes, the mask ignoring visibility and a write not updating the key array, each fail them. The full suite passes (1,421 tests). The cache of masks is bounded (`Collection.RANGE_MASK_CACHE`, 16 per state of the data): a first version kept every mask, and a caller who varied the bounds grew memory by a mask per query (72 masks after 79 queries in the test that now fails without the bound).
 
 **Measured**, alternating old and new, five rounds, medians (`broad_range_filter.py`, 20,000 x 128): the 50% filter 0.659 to 0.246 ms
 (-63%), 40% 0.670 to 0.249 ms (-63%), 70% 0.454 to 0.235 ms (-48%). The first two rounds were disturbed (both variants spiked) and are kept in
