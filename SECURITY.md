@@ -164,9 +164,12 @@ What a scope confines:
 
 Residual side channels, not closed:
 
-* **Version numbers.** Record versions come from one collection-wide sequence, so
-  a tenant can estimate other tenants' write volume from gaps in the versions it
-  sees.
+* **Version numbers** (closed in T041). A scoped write now carries its scope's own
+  serial as its version (`_sv`: 1, 2, 3 ... counting only that scope's writes), and a scoped
+  caller is no longer shown the collection-wide commit sequence, so the gaps that
+  showed other tenants' write volume are gone. A crash can skip up to 64 serials of the
+  scope that crashed (numbers are reserved from disk in blocks), which shows nothing about
+  anyone else. Records written before this change keep their old version until rewritten.
 * **Timing.** Response time is not equalised between callers or scopes.
 * **Crowding within a quota.** A tenant can still fill another tenant's query
   neighbourhoods up to its own record quota. Results stay correct (recall 0.98 to

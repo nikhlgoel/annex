@@ -404,7 +404,7 @@ def create_app(
                 }
                 for d in body.documents
             )
-            return UpsertResponse(upserted=count, seq=view.collection.current_seq)
+            return UpsertResponse(upserted=count, seq=None)
         for d in body.documents:
             refuse_scope(d.scope)
             refuse_authority_field("source", d.source)

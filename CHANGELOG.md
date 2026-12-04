@@ -9,6 +9,13 @@ do.
 ## [Unreleased]
 
 ### Changed
+- **Versions of scoped records are per scope.** A write that carries a `_scope` (every write through the authority layer) now
+  gets that scope's own serial as its version (`_sv`, 1, 2, 3 ... counting only that scope's writes), which is what a read
+  returns and what `if_version` compares. Before, versions came from one collection-wide sequence, so a tenant could read other
+  tenants' write volume off the gaps (issue #34). A scoped HTTP upsert no longer returns the collection-wide `seq` (it is
+  `null`). Records without a scope are unchanged. The serials are kept in `scope_versions.json` in the collection directory; a crash
+  can skip up to 64 numbers of a scope but never repeats one. Records written before this change keep their old version number until
+  they are rewritten.
 - `annex-kernel` is built with PyO3 0.30 and rust-numpy 0.30 (it was 0.23). That clears the three PyO3 advisories
   Dependabot raised (an out-of-bounds read in list and tuple iterators, a missing `Sync` bound on closures, a buffer
   overflow in `PyString::from_object`; none of the affected APIs was used) and lets the kernel build on Python 3.14

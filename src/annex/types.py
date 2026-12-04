@@ -63,7 +63,8 @@ class Hit:
     metadata: Metadata = field(default_factory=dict)
     text: str | None = None
     vector: np.ndarray | None = None
-    #: sequence number of the write that produced this version; pass it back as ``if_version``
+    #: the version of the record: the writing scope's own serial for a scoped record, else the sequence number of the
+    #: write that produced it; pass it back as ``if_version``
     version: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
