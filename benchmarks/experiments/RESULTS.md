@@ -1649,3 +1649,35 @@ hnswlib (0.107 ms) and 7x than FAISS (0.068 ms) at about equal recall. Removing 
 payload index's sorted list as an array kept current under writes (a rebuild after each write would turn the gain into a cliff for
 a write-heavy collection), a design question of its own.
 
+## R32: the broad-range mask (T064, issue #44; `perf/broad-range-mask-ab-2026-12-04.txt`, `perf/compare-filtered-mask-2026-12-04.txt`)
+
+R31 left a broad numeric range filter 4x to 7x slower than the libraries because the native graph called a Python predicate for every
+node it visited (293 times a search). A filter that is exactly one numeric range (`Filter.pure_index`) is already known to the payload
+index: the keys it keeps are a slice of the sorted list. So the keys of that slice are now put into a boolean array, AND'ed with the
+keys visible at the snapshot, and handed to the native graph as `allow.mask` (the path an unfiltered search already takes), so that the
+search makes no call into Python. The slice's keys come from an array kept beside the sorted list: built on the second broad-range query
+about a field (`Collection.RANGE_MASK_AFTER`; it is O(n) in Python, so the first query is left to the predicate), then kept current by
+every write with `np.insert` / `np.delete`. Masks are cached for one state of the visibility arrays, which any write replaces, and built
+under the collection lock so that a write cannot move the list under the slice. The predicate stays: `Collection.BROAD_RANGE_MASK = False`
+selects it, and it is what the tests compare against.
+
+**Correctness**: 14 tests (`tests/test_broad_range_mask.py`) compare the mask with the predicate on every key at four snapshots over
+a collection with updates, deletes, booleans, floats, strings and missing fields, for eight filters and for 60 random ranges and
+boundaries; compare whole search results (ids and scores) with and without the mask on the graph path; and check that a write, a move out
+of the range and a delete are seen by the next query and that the key array stays in step with the sorted list. They assert that the mask
+path ran, so that they do not compare the predicate with itself (my first version did, and passed for that reason). Two deliberate
+mistakes, the mask ignoring visibility and a write not updating the key array, each fail them. The full suite passes (1,421 tests).
+
+**Measured**, alternating old and new, five rounds, medians (`broad_range_filter.py`, 20,000 x 128): the 50% filter 0.659 to 0.246 ms
+(-63%), 40% 0.670 to 0.249 ms (-63%), 70% 0.454 to 0.235 ms (-48%). The first two rounds were disturbed (both variants spiked) and are kept in
+the median. In the comparison harness Annex at a 50% filter went from 0.436 and 0.454 ms to **0.205 and 0.192 ms**, at recall 0.984: inside a
+run that is 1.68x and 1.63x of hnswlib's time at `ef` = 64 (0.122 and 0.118 ms; the target of issue #44 was within 2x) and 2.6x and
+2.1x of FAISS's (0.079 and 0.090 ms). It was 0.59 ms before T063.
+
+**What it costs a write-heavy collection** (`broad_range_writes.py`, one upsert that changes a document's metadata, then Q searches, three
+rounds, medians): a write takes about 0% to 20% longer once the array exists (391 to 470 us with no searches; 476 to 536 us, 535 to 573 us
+within the noise), and it only exists for a field a broad-range query has asked about twice. The whole cycle is cheaper from one search per write
+(1,089 to 989 us), and much cheaper with more (1,828 to 1,076 us at two, 3,429 to 1,941 us at five, 13,107 to 5,256 us at twenty). A
+workload that alternates one write with one search sees no cliff. Not measured: collections far larger than 20,000 versions, where `np.insert`
+copies the whole array on each write (about 8 MB, about a millisecond, at a million versions).
+

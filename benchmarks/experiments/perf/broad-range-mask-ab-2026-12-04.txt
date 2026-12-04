@@ -1,0 +1,70 @@
+# The broad-range mask (T064, issue #44): a single numeric range that more than 30% of the versions satisfy is answered with a boolean
+# mask (the payload index's keys for the range AND the snapshot's visible keys) handed to the native graph, instead of a Python predicate
+# called for every node the search visits. broad_range_filter.py: p50 of 300 searches in ms, filters g<50, g<40, g>=30 (50%, 40%, 70%), 20,000 x 128
+# clustered, cosine, k = 10. "old" = db.py and payload.py before the change, "new" = after; alternating, five rounds. 2026-12-04, WSL2, 13th Gen
+# Intel Core i5-13450HX, Python 3.14.4, native graph, BLAS threads pinned to 1. The machine was not settled in rounds 1 and 2 (both variants spiked:
+# old 2.8 ms, new 4.4 ms); the medians of all five rounds are quoted, none dropped.
+# Medians: g<50 0.659 -> 0.246 ms (-63%), g<40 0.670 -> 0.249 ms (-63%), g>=30 0.454 -> 0.235 ms (-48%).
+
+round 1 old  0.659 | 0.857 | 1.512 ms (g<50, g<40, g>=30)
+round 1 new  4.397 | 5.210 | 3.660 ms (g<50, g<40, g>=30)
+round 2 old  2.843 | 3.269 | 2.173 ms (g<50, g<40, g>=30)
+round 2 new  0.951 | 1.287 | 0.861 ms (g<50, g<40, g>=30)
+round 3 old  0.724 | 0.670 | 0.454 ms (g<50, g<40, g>=30)
+round 3 new  0.246 | 0.249 | 0.235 ms (g<50, g<40, g>=30)
+round 4 old  0.515 | 0.649 | 0.358 ms (g<50, g<40, g>=30)
+round 4 new  0.216 | 0.248 | 0.196 ms (g<50, g<40, g>=30)
+round 5 old  0.518 | 0.629 | 0.410 ms (g<50, g<40, g>=30)
+round 5 new  0.195 | 0.230 | 0.162 ms (g<50, g<40, g>=30)
+
+# Mixed writes and searches (broad_range_writes.py: one upsert that changes a document's metadata, then Q broad-range searches, repeated; mean
+# microseconds; medians of three alternating rounds). The mask keeps an array of keys beside the sorted list and every write updates it (np.insert):
+#    0 searches per write: write  391 ->  470 us, whole cycle   391 ->   470 us
+#    1 searches per write: write  476 ->  536 us, whole cycle  1089 ->   989 us
+#    2 searches per write: write  545 ->  520 us, whole cycle  1828 ->  1076 us
+#    5 searches per write: write  535 ->  573 us, whole cycle  3429 ->  1941 us
+#   20 searches per write: write  615 ->  582 us, whole cycle 13107 ->  5256 us
+# (raw rounds follow)
+
+== round 1 old (predicate)
+searches/write |  write us | search us |  cycle us
+             0 |       391 |         0 |       391
+             1 |       406 |       534 |       940
+             2 |       496 |       614 |      1725
+             5 |       557 |       617 |      3642
+            20 |       628 |       624 |     13107
+== round 1 new (mask)
+searches/write |  write us | search us |  cycle us
+             0 |       470 |         0 |       470
+             1 |       555 |       500 |      1055
+             2 |       520 |       278 |      1076
+             5 |       588 |       270 |      1941
+            20 |       595 |       247 |      5544
+== round 2 old (predicate)
+searches/write |  write us | search us |  cycle us
+             0 |       418 |         0 |       418
+             1 |       493 |       643 |      1136
+             2 |       545 |       641 |      1828
+             5 |       535 |       579 |      3429
+            20 |       552 |       564 |     11826
+== round 2 new (mask)
+searches/write |  write us | search us |  cycle us
+             0 |       694 |         0 |       694
+             1 |       536 |       443 |       978
+             2 |       452 |       247 |       946
+             5 |       513 |       255 |      1789
+            20 |       582 |       234 |      5256
+== round 3 old (predicate)
+searches/write |  write us | search us |  cycle us
+             0 |       358 |         0 |       358
+             1 |       476 |       612 |      1089
+             2 |       554 |       677 |      1909
+             5 |       523 |       544 |      3244
+            20 |       615 |       632 |     13250
+== round 3 new (mask)
+searches/write |  write us | search us |  cycle us
+             0 |       421 |         0 |       421
+             1 |       517 |       473 |       989
+             2 |       616 |       339 |      1295
+             5 |       573 |       278 |      1963
+            20 |       502 |       207 |      4652

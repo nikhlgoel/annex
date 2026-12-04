@@ -200,5 +200,5 @@ collection falls back to the exact scan on a short answer.
 See [`docs/COMPARISON.md`](COMPARISON.md): unfiltered graph search, filtered search and exact search, with the caveats first. In short, at
 about 0.97 recall on 20,000 x 128 clustered vectors (one thread, median of three runs) Annex's native graph answers 1.5x to 1.7x slower
 than hnswlib and level with FAISS, and builds in 2.2x to 2.6x hnswlib's time; with a selective filter its planner returns the exact answer
-where FAISS's filtered HNSW loses recall; at a 50% filter it is the slowest, which is open work. The figures above this section are from
+where FAISS's filtered HNSW loses recall; at a 50% filter it is 1.6x to 1.7x hnswlib's time and 2.1x to 2.6x FAISS's (0.19 to 0.21 ms, down from 0.59 ms). The figures above this section are from
 before the native graph.
