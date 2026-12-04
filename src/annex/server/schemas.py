@@ -81,7 +81,8 @@ class UsedRequest(BaseModel):
 
 class UpsertResponse(BaseModel):
     upserted: int
-    seq: int
+    #: the collection's commit sequence number; ``None`` for a scoped caller, to whom it would show other scopes' writes
+    seq: int | None = None
 
 
 class SearchRequest(BaseModel):

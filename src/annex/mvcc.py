@@ -44,6 +44,17 @@ class Version:
         return self.born <= snapshot < self.dead
 
     @property
+    def version(self) -> int:
+        """The version number callers see and pass back as ``if_version``.
+
+        A record that carries a per-scope serial (``_sv``, assigned by the collection to every write that has a ``_scope``)
+        shows that, so that a scope sees only the count of its own writes; any other record shows the commit sequence
+        number of its write, which is collection-wide.
+        """
+        serial = self.metadata.get("_sv")
+        return serial if isinstance(serial, int) and not isinstance(serial, bool) else self.born
+
+    @property
     def is_live(self) -> bool:
         return self.dead == INF
 

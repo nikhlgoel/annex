@@ -561,3 +561,16 @@ def test_randomized_scope_isolation(env, seed):
                 model.pop((scope, id_), None)
         if step % 10 == 0:
             check()
+
+
+def test_a_scoped_upsert_does_not_return_the_collection_wide_sequence_and_versions_are_per_scope(
+    env,
+):
+    # T041: the commit sequence counts every tenant's writes, so a scoped caller must not be shown it
+    r = put(env, "alice", doc("a1"))
+    assert r.status_code == 200 and r.json()["upserted"] == 1 and r.json()["seq"] is None
+    for i in range(5):  # another tenant writes in between
+        assert put(env, "mallory", doc(f"m{i}")).status_code == 200
+    assert put(env, "alice", doc("a2")).status_code == 200
+    hits = search(env, "alice").json()["hits"]
+    assert sorted(h_["version"] for h_ in hits) == [1, 2]
