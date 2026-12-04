@@ -56,10 +56,7 @@ Rules the owner set (all still in force):
 - Zero-trust verification of every claim under real conditions: a fix lands with a test that fails on
   the old code; benchmark claims come from committed result files; a worker's report is verified
   independently before it is accepted. Several real bugs were found only in that review step.
-- Keep improving the framework (PROVE, PROVE-M) alongside the code, and **update the book**
-  (`site/book/`) side by side so the owner can learn from it. Build and check:
-  `python scripts/build_book.py && node scripts/check_book.js` must end with " 0 problems".
-  Open the book by opening `site/book/index.html` in a browser (it is self-contained).
+- Keep improving the framework (PROVE, PROVE-M) alongside the code.
 - Model use, to spend the subscription well: the strongest model does research, architecture, design,
   review and bug-hunting; bulk and well-specified code or document writing goes to cheaper models
   (Sonnet, Haiku) with precise specs. Never sit idle while background jobs run.
@@ -81,7 +78,6 @@ Rules the owner set (all still in force):
 | Architecture, storage, algorithms | `docs/ARCHITECTURE.md`, `docs/STORAGE.md`, `docs/ALGORITHMS.md` |
 | Older plans and decisions | `docs/plans/`, `docs/adr/`, `docs/ROADMAP.md`, `docs/PROGRESS.md` |
 | Rust prototype of exact proof search | `benchmarks/experiments/proofscan/` |
-| The book | `site/book/src/*.html` (sources), `site/book/index.html` (built) |
 | TLA+ specification (edge sync) | `docs/framework/tla/` |
 
 ## 5. State at handover
@@ -151,7 +147,7 @@ In order of value (ids from `docs/TASKS.md`):
   results) before accepting it. Examples caught in review: the BM25 cross-tenant leak, aliased metadata,
   a route that hid ids ending in `/history`, a prior that collapsed to almost zero at hour-scale ages.
 - Many publisher sites block scripts with bot checks; official APIs (Europe PMC REST, eLife API) work.
-- Every number in the docs and the book must trace to a committed file or a test.
+- Every number in the docs must trace to a committed file or a test.
 
 ## 8. Setting up on Windows
 
@@ -171,8 +167,6 @@ make install                       # .venv with annex[all]
 # optional: the Rust kernel (recommended)
 curl https://sh.rustup.rs -sSf | sh -s -- -y && . "$HOME/.cargo/env"
 make kernel && make kernel-test
-# the book
-.venv/bin/python scripts/build_book.py && node scripts/check_book.js
 # research papers that are free to fetch
 .venv/bin/python docs/research/fetch_papers.py
 ```
@@ -185,10 +179,7 @@ Notes from the first local setup (WSL2, Ubuntu 26.04):
   clippy on a lint new in Rust 1.100 (`chunks_exact_to_as_chunks`, `kernel/src/core.rs:168-169`).
 - Clone onto WSL's own disk, not `/mnt/d` (slow, and the single-writer lock is for a real filesystem).
   A `git clone` over HTTPS can wait for credentials with no output; clone the local checkout instead.
-- The book check needs `npm install --no-save playwright` and
-  `node node_modules/playwright/cli.js install chromium`. In WSL, `npx` can resolve to the Windows
-  install; call node directly. The check depends on fonts: with the web fonts blocked it reports 25
-  overflows, with them 2 (pages 33 and 80), so "0 problems" is a property of the font environment.
+
 - pytest's own `-q` is already in `addopts`; a second `-q` hides the summary line.
 - TLC: Java 21+ and `workbench/bin/tla2tools.jar` (check its SHA-256 against the release digest); run
   with `unshare -rn` for no network. Results: `docs/framework/tla/tlc-results.txt`.

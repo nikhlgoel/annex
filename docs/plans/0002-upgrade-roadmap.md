@@ -12,7 +12,7 @@ benchmarked before and after; nothing is claimed without a logged measurement.
 4. Run lint, types, tests (and clippy for kernel work) before committing.
 5. One logical change per commit, with the real time it was made.
 6. Append measurements to `logs/` (JSONL) and a short entry to `docs/PROGRESS.md`.
-7. Record setbacks. Update the book chapter for the feature.
+7. Record setbacks.
 
 ## Stages
 | Stage | Work | Proof |
