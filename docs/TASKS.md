@@ -31,7 +31,7 @@ something outside the project).
 | T017 | Fix engine/API bugs found by the agent suite | done | `87ab4d8` |
 | T018 | Erasure end to end | done | `87ab4d8`, `fe05e07` |
 | T019 | Filter diagnostics, auth default, compare-and-set | done | `87ab4d8` |
-| T020 | The book: data, diagrams, worked examples | done (ongoing per round) | `8a565ce` |
+| T020 | Teaching material: data, diagrams, worked examples (kept outside this repository) | done (ongoing per round) | `8a565ce` |
 | T021 | Phase A4: kernels, any k, range, inner product | done | `7167179` to `2c834d7` |
 | T022 | Security audit: exploits, loopholes, patches | active (standing) | `bdf7d55` to `fd19d43`, `f3f2c75` |
 | T023 | Native inner-product bounds | done | `ec4279b`, `c087bc3`, `75fd892` |
@@ -45,7 +45,7 @@ something outside the project).
 | T031 | Human-memory research and PROVE-M rules R22-R27 | done | `7ab32cf`, `93cdc57` |
 | T032 | R22 source classes and R24 event time | done | `6c48a94` |
 | T033 | R23 supersede, never overwrite | done | `2853969`, `835cac1`, `06fca21` |
-| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY, book | done | `2f437cd`, `4f3deb0`, `7aebc5b`, `d0a59b9` |
+| T034 | Round 14 write-up: RESULTS, PROVE, SECURITY | done | `2f437cd`, `4f3deb0`, `7aebc5b`, `d0a59b9` |
 | T035 | R25 activation as a per-principal ranking prior | done | `9cb0ad7`, `b8fecff`, `6573ec4` |
 | T036 | R26 neighbours arrive together (session expansion, capped groups) | done (measured, not adopted as a default) | RESULTS R19: loses to flat top-N at equal returned turns on LongMemEval-S; helps single-session questions only. A conditional or per-query form is open and untested |
 | T037 | R27 revocable consolidation | open | |
@@ -57,7 +57,7 @@ something outside the project).
 | T043 | LongMemEval harness: measure memory rules on a public benchmark | done | harness, 14 tests and the full S run (470 questions): RESULTS R19, `benchmarks/experiments/longmemeval/`. Measures retrieval, and R24 and R26 only in part; R22, R23 and R25 need data the benchmark lacks. Metrics checked against the official script: 0 mismatches in 96,000 random comparisons |
 | T044 | Single-writer lock: refuse a second `Database` opened on the same directory | done | `1a10e7d`, `fa6673b` | found in T035 review |
 | T045 | Compaction deleted the live segment when two segment names collided in one millisecond; two crash tests depended on unbuffered stdout | done | RESULTS R18; found on the first run on a fast local machine |
-| T046 | Getting-started and entry-point files brought up to date: repository name, counts measured on 2026-12-02, platform and Python notes, branch model, commit convention | done | README, CONTRIBUTING, `docs/DEVELOPMENT.md`, the book's setup page, metadata URLs |
+| T046 | Getting-started and entry-point files brought up to date: repository name, counts measured on 2026-12-02, platform and Python notes, branch model, commit convention | done | README, CONTRIBUTING, `docs/DEVELOPMENT.md`, metadata URLs |
 | T047 | CI is red on the default branch | done | Clippy lint (`kernel/src/core.rs`, `as_chunks`); the 13 mypy errors (types and local names only, `memoryview[bool]` cast for the visibility bits; mypy 2.4.1 reports no issues in 53 files); ruff; the Pages deploy (`pages.yml` runs only when the repository is public); and the website demo check. The demo's planner was right and the claim wrong: padding with 2,400 documents passes the 2,000-document small-collection rule but the scan stays cheaper at ef = 64 until 14,907 documents (indexing 16,000 takes 22 s, so a bigger pad is not an option). The page gains an `ef = 8` option, where the graph wins at 2,440 documents, its copy and the README say so, and the CI check asserts both outcomes |
 | T048 | Dependency bumps Dependabot proposed and that were closed unmerged (its branches were removed on 2026-12-02): actions/checkout 5 to 7, setup-python 6 to 7, upload-pages-artifact 3 to 5, configure-pages 5 to 6, softprops/action-gh-release 2 to 3; numpy >= 2.2.6, pydantic >= 2.14.1, httpx >= 0.28.1, rich >= 15.0.0; a dev-tooling group of four | open | Dependabot re-proposes against `main` on its schedule; judge each with CI, after T047 makes CI meaningful |
 | T049 | The two benchmark issues re-measured (RESULTS R20): HNSW build 77.6 s for 20,000 x 128; PQ recall 0.986 with rerank, 0.636 codes only; PQ builds 301 s and 1,046 s | done | `benchmarks/results-n20000-d128-2026-12-03.txt`; the remaining work is in the public issues (#1, #8 and the PQ build time) |
