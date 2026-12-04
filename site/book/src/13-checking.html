@@ -91,7 +91,7 @@
 <h2>What is still open</h2>
 <ul>
 <li><b>Encryption with destroyed keys</b>, for SSDs, copy-on-write filesystems and storage snapshots, where zero-filling cannot reach.</li>
-<li><b>The last gaps of scoped memory</b>: per-scope version sequences, an index per scope, byte quotas, limits shared across replicas. Scopes (R20), budgets and the MCP server are built (chapter 11).</li>
+<li><b>The last gaps of scoped memory</b>: an index per scope, byte quotas, limits shared across replicas. Scopes (R20), budgets, the MCP server and per-scope version numbers (a scope sees only the count of its own writes) are built (chapter 11).</li>
 <li><b>Canonical scores</b> and index-answered <code>$or</code> are done; what they leave open is in chapter 7.</li>
 <li><b>Memory rules R23, R25 to R27</b>: designs only (chapter 14).</li>
 <li><b>The tuner in Rust</b>, on a second, real machine (ARM was only emulated, so NEON's speed is unmeasured).</li>
