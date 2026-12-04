@@ -53,7 +53,7 @@ A field `g` = i mod 100; the filter keeps `g < s`. Recall against the exact filt
 |---|---|---|---|
 | 50% | hnswlib, `ef` 64 / 256 | 0.983 / 0.998 | 0.105-0.113 / 0.391-0.414 ms |
 | | FAISS HNSW, `ef` 64 / 256 | 0.975 / 0.998 | 0.066-0.069 / 0.232-0.241 ms |
-| | **Annex** (planner: graph walk) | 0.984 | **0.436-0.454 ms** |
+| | **Annex** (planner: graph walk), with the mask of T064 | 0.984 | **0.192-0.205 ms** (0.436-0.454 before it, 0.59 before T063) |
 | 10% | hnswlib, `ef` 64 / 256 | 0.991 / 1.000 | 0.469-0.485 / 1.60-1.63 ms |
 | | FAISS HNSW, `ef` 64 / 256 | **0.899 / 0.977** | 0.056-0.062 / 0.203-0.229 ms |
 | | **Annex** (planner: exact scan) | **1.000** | **0.303 ms** |
@@ -64,10 +64,13 @@ A field `g` = i mod 100; the filter keeps `g < s`. Recall against the exact filt
 What it says. When the filter is selective, the fast library path is wrong or slow: FAISS's HNSW with a selector returns 0.41 recall at
 a 1% filter (the graph strands before it finds allowed nodes), and hnswlib is exact but needs 3 ms for the callable. Annex's planner
 measures the filter's selectivity, sees that a pre-filtered exact scan is cheaper than a graph walk, and returns the exact answer in
-0.14 ms at 1% and 0.30 ms at 10%. **At a 50% filter Annex is the slowest** (0.44 ms against 0.07-0.11 ms), and this comparison is
-where that was found: the graph search calls back into a Python predicate for every node it visits. A first fix is in (the planner's
-selectivity estimate for a broad range is now exact; the same query was 0.59 ms before; RESULTS R31), the callbacks remain, and that
-gap is open work.
+0.14 ms at 1% and 0.30 ms at 10%. **At a 50% filter Annex was the slowest** (0.59 ms against 0.07-0.11 ms), and this comparison is where that
+was found: the graph search called back into a Python predicate for every node it visited. Two fixes are in (the planner's selectivity
+estimate for a broad range is now exact, RESULTS R31; and a broad single range is answered with a boolean mask, so the search makes no
+call into Python, RESULTS R32). It is now 0.19-0.21 ms: inside the run that took these numbers, 1.6x to 1.7x of hnswlib's time at
+`ef` = 64 (0.118-0.122 ms) and 2.1x to 2.6x of FAISS's (0.079-0.090 ms), at recall 0.984 against their 0.983 and 0.975. The other
+rows of this table are from the earlier runs (hnswlib 0.105-0.113 ms at 50%); the machine was slightly slower on the day of the
+mask runs, which is why ratios inside a run are the figure to read (`perf/compare-filtered-mask-2026-12-04.txt`).
 
 ## 3. Exact search, no filter
 
@@ -96,7 +99,7 @@ which those two index libraries set out to do (each item points to where it is s
   nothing, FMA that did not help, an early exit that would save 7%) are recorded beside the successes.
 
 Where Annex is behind, as measured here: unfiltered graph queries 1.5x to 1.7x slower than hnswlib and about level with FAISS, a build
-2x to 2.6x slower than hnswlib, a broad filter 4x to 7x slower than the libraries' filtered search, and an exact scan twice as slow
+2x to 2.6x slower than hnswlib, a broad filter 1.6x to 1.7x slower than hnswlib's and 2.1x to 2.6x slower than FAISS's filtered search (it was 4x to 7x before the mask), and an exact scan twice as slow
 as FAISS's. Not measured here, and so not claimed: scale (millions of vectors), SIFT or GloVe, memory use, multi-threaded throughput,
 recall at the very high end, the product-quantised index against FAISS's.
 

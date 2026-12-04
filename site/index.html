@@ -347,8 +347,8 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
         <strong>1.5–1.7× slower than hnswlib</strong> and builds <strong>2.2–2.6× slower</strong>; against FAISS it is
         level on queries (0.95–1.21×) and builds 1.5–1.75× slower. With a selective filter the picture changes:
         FAISS's filtered HNSW drops to 0.41 recall at a 1% filter and hnswlib takes 3 ms, while Annex's planner
-        returns the exact answer in 0.14 ms; at a 50% filter Annex is the slowest (0.44 ms against 0.07–0.11 ms),
-        which is open work. What Annex adds on top is the database: transactions, snapshots, filters inside the
+        returns the exact answer in 0.14 ms; at a 50% filter Annex takes 0.19–0.21 ms (0.59 before a mask replaced a Python predicate
+        per visited node), 1.6–1.7× hnswlib's time and 2.1–2.6× FAISS's. What Annex adds on top is the database: transactions, snapshots, filters inside the
         search, hybrid search, real erasure and the agent-memory server, and scores that are the same bits on
         every machine. <a href="https://github.com/nikhlgoel/annex/blob/main/docs/COMPARISON.md">The full comparison,
         with its caveats</a>.

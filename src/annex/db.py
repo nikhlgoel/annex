@@ -626,6 +626,10 @@ class Collection:
         self._vis_n = n
         self._vis_gen = getattr(self, "_vis_gen", 0)
         self._live_cache: _LiveView | None = None
+        # masks of broad range filters, valid for one state of the visibility arrays (see `_broad_range_mask`)
+        self._range_masks: dict[tuple, np.ndarray] = {}
+        self._range_mask_gen = -1
+        self._range_asks: dict[str, int] = {}
         self._vis_publish()
 
     def _vis_publish(self) -> None:
@@ -709,6 +713,25 @@ class Collection:
             allow_visible.mask = view.mask  # type: ignore[attr-defined]
             return allow_visible
 
+        if (
+            self.BROAD_RANGE_MASK
+            and filt.pure_index
+            and filt.clauses == 1
+            and len(filt.ranges) == 1
+            and (range_mask := self._broad_range_mask(snap, filt)) is not None
+        ):
+            range_bits = cast("memoryview[bool]", memoryview(range_mask))
+
+            def allow_range(key: int) -> bool:
+                try:
+                    return range_bits[key]
+                except IndexError:  # born after ``snap``, as above
+                    return False
+
+            # the same test as an array, so a native graph search needs no callback into Python
+            allow_range.mask = range_mask  # type: ignore[attr-defined]
+            return allow_range
+
         versions = self._versions
 
         def allow(key: int) -> bool:
@@ -722,6 +745,46 @@ class Collection:
     SAMPLE_SIZE = 256
     #: ranges matching more than this fraction of versions are left to the predicate
     RANGE_NARROW_FRACTION = 0.3
+    #: answer a broad single-range filter with a boolean mask (no Python call per visited node); ``False`` keeps the
+    #: predicate, which is what the mask is tested against
+    BROAD_RANGE_MASK = True
+    #: the key array behind the mask costs O(n) in Python to build, so it is built on this many broad-range queries
+    #: about the same field, not on the first one; after that it is kept current by every write
+    RANGE_MASK_AFTER = 2
+
+    def _broad_range_mask(self, snap: Seq, filt: Filter) -> np.ndarray | None:
+        """Which keys ``filt`` (one numeric range, more than ``RANGE_NARROW_FRACTION`` of the versions) lets through at
+        ``snap``, as a boolean array indexed by key; ``None`` when the predicate should decide instead.
+
+        The payload index holds the matching keys themselves (``Filter.pure_index``, the reasoning of ``_narrow``), so the
+        mask is those keys AND'ed with the keys visible at ``snap``: exactly what the predicate computes node by node,
+        for a few microseconds. Masks are cached per state of the visibility arrays, which any write replaces.
+        """
+        ((field, bounds),) = filt.ranges.items()
+        view = self._live_view(snap)
+        if self._range_mask_gen != view.gen:
+            self._range_masks = {}
+            self._range_mask_gen = view.gen
+        cache_key = (snap, field, bounds)
+        hit = self._range_masks.get(cache_key)
+        if hit is not None:
+            return hit
+        with self._lock:  # a write must not move the sorted list under the slice
+            if not self._payload.has_range(field):
+                return None
+            if not self._payload.has_key_array(field):
+                asks = self._range_asks.get(field, 0) + 1
+                self._range_asks[field] = asks
+                if asks < self.RANGE_MASK_AFTER:
+                    return None
+            keys = self._payload.range_key_array(field, bounds)
+            assert keys is not None
+            mask = np.zeros(len(view.mask), dtype=bool)
+            mask[keys[keys < len(mask)]] = True
+            mask &= view.mask
+        mask.flags.writeable = False
+        self._range_masks[cache_key] = mask
+        return mask
 
     def _note_sample(self, key: int) -> None:
         """Reservoir sampling (Algorithm R): O(1) per write, uniform over all keys seen."""
