@@ -18,6 +18,8 @@ import bisect
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import numpy as np
+
 from ..types import Metadata
 
 _MISSING = object()
@@ -62,6 +64,9 @@ class PayloadIndex:
         self._fields: dict[str, dict[Any, set[int]]] = {}
         self._refused: set[str] = set()
         self._sorted: dict[str, list[tuple[float, int]]] = {}
+        # the keys of ``_sorted[field]`` in the same order, as an array, for the fields a broad range filter has asked
+        # about; kept in step by ``add`` and ``remove`` (an O(n) copy per write, only for those fields)
+        self._key_arrays: dict[str, np.ndarray] = {}
 
     def has(self, field: str) -> bool:
         return field in self._fields
@@ -100,6 +105,7 @@ class PayloadIndex:
                 pairs.append((v, key))
         pairs.sort()
         self._sorted[field] = pairs
+        self._key_arrays.pop(field, None)
 
     def _span(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> tuple[list, int, int]:
         pairs = self._sorted[field]
@@ -132,11 +138,35 @@ class PayloadIndex:
         pairs, start, stop = self._span(field, bounds)
         return {k for _, k in pairs[start:stop]}
 
+    def has_key_array(self, field: str) -> bool:
+        return field in self._key_arrays
+
+    def range_key_array(
+        self, field: str, bounds: tuple[Any, bool, Any, bool], *, build: bool = True
+    ) -> np.ndarray | None:
+        """The keys of the versions whose ``field`` lies in ``bounds``, as an array (unordered by key).
+
+        Builds the array of the field's keys on first use, O(n) in Python; ``build=False`` returns ``None`` instead of
+        building it. The caller must hold the collection lock, so that a write cannot move the list under the slice.
+        """
+        pairs, start, stop = self._span(field, bounds)
+        arr = self._key_arrays.get(field)
+        if arr is None:
+            if not build:
+                return None
+            arr = np.fromiter((k for _, k in pairs), dtype=np.int64, count=len(pairs))
+            self._key_arrays[field] = arr
+        return arr[start:stop]
+
     def add(self, key: int, meta: Metadata) -> None:
         for field, pairs in self._sorted.items():
             v = _value(meta, field)
             if v is not _MISSING and _numeric(v):
-                bisect.insort(pairs, (v, key))
+                i = bisect.bisect_left(pairs, (v, key))
+                pairs.insert(i, (v, key))
+                arr = self._key_arrays.get(field)
+                if arr is not None:
+                    self._key_arrays[field] = np.insert(arr, i, key)
         for field, lists in self._fields.items():
             v = _value(meta, field)
             if v is not _MISSING and _hashable(v):
@@ -149,6 +179,9 @@ class PayloadIndex:
                 i = bisect.bisect_left(pairs, (v, key))
                 if i < len(pairs) and pairs[i] == (v, key):
                     del pairs[i]
+                    arr = self._key_arrays.get(field)
+                    if arr is not None:
+                        self._key_arrays[field] = np.delete(arr, i)
         for field, lists in self._fields.items():
             v = _value(meta, field)
             if v is _MISSING or not _hashable(v):
@@ -175,3 +208,4 @@ class PayloadIndex:
         self._fields.clear()
         self._refused.clear()
         self._sorted.clear()
+        self._key_arrays.clear()

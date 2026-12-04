@@ -1,0 +1,58 @@
+# docs/COMPARISON.md section 2 again with the broad-range mask (T064): python benchmarks/experiments/perf/compare_filtered.py 20000, two runs, BLAS threads pinned
+# to 1, 2026-12-04, Python 3.12.16, hnswlib 0.8.0, faiss-cpu 1.16.0, annex-kernel 0.3.0 (AVX2). Annex at a 50% filter: 0.205 and 0.192 ms (0.436 and 0.454 ms
+# before the mask, 0.597 and 0.590 ms before T063; compare-filtered-2026-12-04.txt). Inside a run Annex is 1.68x and 1.63x of hnswlib at ef = 64 (0.122
+# and 0.118 ms) and 2.6x and 2.1x of FAISS (0.079 and 0.090 ms). The machine was a little slower than on the earlier day (hnswlib 0.105-0.113 then).
+
+##### run 5
+annex kernel rust avx2 native_graph=True | hnswlib | faiss 1.16.0 | n=20000 dim=128 queries=300 k=10 cosine, one thread
+
+ filter | engine                             recall@10   p50 ms
+    50% | hnswlib, filter callable, ef=64        0.983    0.122
+    50% | hnswlib, filter callable, ef=256       0.998    0.456
+    50% | FAISS HNSW, IDSelectorBatch, ef=64     0.975    0.079
+    50% | FAISS HNSW, IDSelectorBatch, ef=256     0.998    0.276
+    50% | Annex, planner picks ann_graph         0.984    0.205
+    10% | hnswlib, filter callable, ef=64        0.991    0.590
+    10% | hnswlib, filter callable, ef=256       1.000    2.021
+    10% | FAISS HNSW, IDSelectorBatch, ef=64     0.899    0.074
+    10% | FAISS HNSW, IDSelectorBatch, ef=256     0.977    0.250
+    10% | Annex, planner picks exact_scan        1.000    0.310
+     1% | hnswlib, filter callable, ef=64        1.000    3.454
+     1% | hnswlib, filter callable, ef=256       1.000    7.083
+     1% | FAISS HNSW, IDSelectorBatch, ef=64     0.412    0.066
+     1% | FAISS HNSW, IDSelectorBatch, ef=256     0.683    0.228
+     1% | Annex, planner picks exact_scan        1.000    0.139
+
+  exact | engine                             recall@10   p50 ms
+   none | FAISS IndexFlatIP                      1.000    0.275
+   none | NumPy matvec + argpartition            1.000    0.280
+   none | Annex flat (canonical re-scoring)      1.000    0.707
+
+[{"filter": "50%", "engine": "hnswlib, filter callable, ef=64", "recall": 0.983, "p50_ms": 0.1219}, {"filter": "50%", "engine": "hnswlib, filter callable, ef=256", "recall": 0.998, "p50_ms": 0.4565}, {"filter": "50%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.9747, "p50_ms": 0.0789}, {"filter": "50%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.9977, "p50_ms": 0.2757}, {"filter": "50%", "engine": "Annex, planner picks ann_graph", "recall": 0.984, "p50_ms": 0.2049}, {"filter": "10%", "engine": "hnswlib, filter callable, ef=64", "recall": 0.9907, "p50_ms": 0.5899}, {"filter": "10%", "engine": "hnswlib, filter callable, ef=256", "recall": 1.0, "p50_ms": 2.0215}, {"filter": "10%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.8993, "p50_ms": 0.0738}, {"filter": "10%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.977, "p50_ms": 0.2504}, {"filter": "10%", "engine": "Annex, planner picks exact_scan", "recall": 1.0, "p50_ms": 0.3102}, {"filter": "1%", "engine": "hnswlib, filter callable, ef=64", "recall": 1.0, "p50_ms": 3.4537}, {"filter": "1%", "engine": "hnswlib, filter callable, ef=256", "recall": 1.0, "p50_ms": 7.0829}, {"filter": "1%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.4117, "p50_ms": 0.0662}, {"filter": "1%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.6833, "p50_ms": 0.2276}, {"filter": "1%", "engine": "Annex, planner picks exact_scan", "recall": 1.0, "p50_ms": 0.1395}, {"filter": "exact", "engine": "FAISS IndexFlatIP", "recall": 1.0, "p50_ms": 0.275}, {"filter": "exact", "engine": "NumPy matvec + argpartition", "recall": 1.0, "p50_ms": 0.2803}, {"filter": "exact", "engine": "Annex flat (canonical re-scoring)", "recall": 1.0, "p50_ms": 0.7068}]
+
+##### run 6
+annex kernel rust avx2 native_graph=True | hnswlib | faiss 1.16.0 | n=20000 dim=128 queries=300 k=10 cosine, one thread
+
+ filter | engine                             recall@10   p50 ms
+    50% | hnswlib, filter callable, ef=64        0.983    0.118
+    50% | hnswlib, filter callable, ef=256       0.998    0.554
+    50% | FAISS HNSW, IDSelectorBatch, ef=64     0.975    0.090
+    50% | FAISS HNSW, IDSelectorBatch, ef=256     0.998    0.292
+    50% | Annex, planner picks ann_graph         0.984    0.192
+    10% | hnswlib, filter callable, ef=64        0.991    0.570
+    10% | hnswlib, filter callable, ef=256       1.000    2.058
+    10% | FAISS HNSW, IDSelectorBatch, ef=64     0.899    0.069
+    10% | FAISS HNSW, IDSelectorBatch, ef=256     0.977    0.266
+    10% | Annex, planner picks exact_scan        1.000    0.320
+     1% | hnswlib, filter callable, ef=64        1.000    3.596
+     1% | hnswlib, filter callable, ef=256       1.000    6.731
+     1% | FAISS HNSW, IDSelectorBatch, ef=64     0.412    0.059
+     1% | FAISS HNSW, IDSelectorBatch, ef=256     0.683    0.219
+     1% | Annex, planner picks exact_scan        1.000    0.150
+
+  exact | engine                             recall@10   p50 ms
+   none | FAISS IndexFlatIP                      1.000    0.272
+   none | NumPy matvec + argpartition            1.000    0.281
+   none | Annex flat (canonical re-scoring)      1.000    0.565
+
+[{"filter": "50%", "engine": "hnswlib, filter callable, ef=64", "recall": 0.983, "p50_ms": 0.1179}, {"filter": "50%", "engine": "hnswlib, filter callable, ef=256", "recall": 0.998, "p50_ms": 0.5537}, {"filter": "50%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.9747, "p50_ms": 0.0904}, {"filter": "50%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.9977, "p50_ms": 0.2922}, {"filter": "50%", "engine": "Annex, planner picks ann_graph", "recall": 0.984, "p50_ms": 0.1917}, {"filter": "10%", "engine": "hnswlib, filter callable, ef=64", "recall": 0.9907, "p50_ms": 0.5697}, {"filter": "10%", "engine": "hnswlib, filter callable, ef=256", "recall": 1.0, "p50_ms": 2.0578}, {"filter": "10%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.8993, "p50_ms": 0.0689}, {"filter": "10%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.977, "p50_ms": 0.2656}, {"filter": "10%", "engine": "Annex, planner picks exact_scan", "recall": 1.0, "p50_ms": 0.3204}, {"filter": "1%", "engine": "hnswlib, filter callable, ef=64", "recall": 1.0, "p50_ms": 3.5962}, {"filter": "1%", "engine": "hnswlib, filter callable, ef=256", "recall": 1.0, "p50_ms": 6.731}, {"filter": "1%", "engine": "FAISS HNSW, IDSelectorBatch, ef=64", "recall": 0.4117, "p50_ms": 0.0592}, {"filter": "1%", "engine": "FAISS HNSW, IDSelectorBatch, ef=256", "recall": 0.6833, "p50_ms": 0.2193}, {"filter": "1%", "engine": "Annex, planner picks exact_scan", "recall": 1.0, "p50_ms": 0.15}, {"filter": "exact", "engine": "FAISS IndexFlatIP", "recall": 1.0, "p50_ms": 0.2717}, {"filter": "exact", "engine": "NumPy matvec + argpartition", "recall": 1.0, "p50_ms": 0.2811}, {"filter": "exact", "engine": "Annex flat (canonical re-scoring)", "recall": 1.0, "p50_ms": 0.5645}]
