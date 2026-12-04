@@ -26,9 +26,6 @@ python -c "from annex import kernel; print(kernel.info())"
 - **Python 3.14.** The suite passes and the native kernel builds with plain `make kernel` (PyO3 0.30;
   with 0.23 it needed `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`).
 - **pytest.** `-q` is already in `addopts`; a second `-q` hides the summary line.
-- **The book check** (`node scripts/check_book.js`) needs `npm install --no-save playwright` and
-  `node node_modules/playwright/cli.js install chromium`. It depends on fonts, so run it where the
-  web fonts load.
 - **Branches.** `main` is the default and holds product work; `workbench` holds run outputs and
   scratch tools. Commit messages start with a task id from `docs/TASKS.md`.
 

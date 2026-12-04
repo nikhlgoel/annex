@@ -510,7 +510,7 @@ Still open:
 - The HTTP API is unauthenticated by default.
 - Stateless HTTP agents still need compare-and-set on the version they read.
 
-# Round 6: erasure end to end, the remaining checks, and the book (2026-10-27)
+# Round 6: erasure end to end and the remaining checks (2026-10-27)
 
 ## R6-E: erasure (`tests/test_erasure.py`, `erasure/`)
 
@@ -557,14 +557,7 @@ answer); freed process memory; copies outside the engine.
 
 All 37 new tests (20 erasure, 17 interfaces) fail on the engine before this round. Full suite: 340 passed.
 
-## R6-B: the book
-
-Ten chapters added (PROVE, proofs, the tuner, determinism, memory semantics, erasure, edge sync, attacks,
-defects, checking), with diagrams and charts drawn from the result files by `scripts/book_charts.py`
-(palette validated for colour-vision deficiency on the paper colour). Building them exposed a reader bug:
-in single-page mode (phones, narrow windows) **every odd page was blank**, because the back face kept its
-180° rotation after the slide animation. `check_book.js` measured overflow but not visibility; it now
-checks that each page is what the reader sees, and that no code block or SVG label is cut off.
+## R6-B: a side finding
 
 Side finding: the Python engine accepts about 130 writes per second (pure-Python HNSW insertion), one more
 reason the hot path moves to the Rust prototype.
@@ -1158,7 +1151,7 @@ idle machine the old `data @ query` for dot is faster than every fast pass here 
 20,000 x 128). The next section explains why that did not decide the design.
 
 **Correction to R13.** R13 reported NumPy's matrix-vector product through OpenBLAS at 7,881 us for
-20,000 x 128 against 205-369 us with one or two threads, and the book's chapter 12 repeated it. That read
+20,000 x 128 against 205-369 us with one or two threads, and a teaching text repeated it. That read
 as "BLAS is slow". It is not. On an idle machine `rows @ query` ran at 6.58 ns per vector (`blas[old]`, dot,
 20,000 x 128 in `kernel-bench-results.json`), about 130 us for the whole pass: faster than both the
 `einsum` and the SIMD fast passes. The 7.9 ms figure was contention. OpenBLAS starts one thread per core on
