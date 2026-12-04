@@ -1,0 +1,56 @@
+<!-- chapter: 17 | Glossary -->
+<section class="page opener">
+<h1>Glossary</h1>
+<p class="lead">Every term the book uses, in plain words, in alphabetical order.</p>
+</section>
+
+<section class="page" data-title="A to H">
+<h2>A to H</h2>
+<dl class="kv">
+<dt>ADC</dt><dd>Asymmetric distance computation: a query kept exact, stored vectors as codes, distances read from a table.</dd>
+<dt>ANN</dt><dd>Approximate nearest neighbour search.</dd>
+<dt>BM25</dt><dd>A word-matching score: rare words count more (IDF), long documents are damped.</dd>
+<dt>Canonical score</dt><dd>The one float64 definition of a distance that every machine must reproduce bit for bit.</dd>
+<dt>Certificate</dt><dd>The record that comes with an exact answer: what was read, what was skipped, what was checked.</dd>
+<dt>Compaction</dt><dd>Merging segments into one and dropping what is dead.</dd>
+<dt>Dot</dt><dd>A write's identity, (device, counter), used to tell which writes saw which.</dd>
+<dt>Embedding</dt><dd>The list of numbers an AI model gives a text, image or sound, so similar meanings sit close.</dd>
+<dt>Erase</dt><dd>Removing the bytes of a record from every place they hide, unlike delete.</dd>
+<dt>HNSW</dt><dd>A layered graph where a query walks from long links to short ones.</dd>
+<dt>Horizon</dt><dd>The oldest snapshot still open; versions dead before it may be vacuumed.</dd>
+</dl>
+</section>
+
+<section class="page" data-title="I to R">
+<h2>I to R</h2>
+<dl class="kv">
+<dt>Kernel</dt><dd>The optional Rust code for hot loops: the SIMD fast pass and, since 0.3.0, the graph.</dd>
+<dt>LSM</dt><dd>Log-structured merge: write to memory and a log, flush to immutable files, merge later.</dd>
+<dt>MCP</dt><dd>Model Context Protocol: how an agent is given a list of tools.</dd>
+<dt>Memtable</dt><dd>The in-memory buffer of recent writes, flushed to a segment when it grows.</dd>
+<dt>MVCC</dt><dd>Multi-version concurrency control: updates make new versions; readers never block.</dd>
+<dt>Payload index</dt><dd>A map from a metadata value to the keys that have it, so filters need not scan.</dd>
+<dt>Planner</dt><dd>The part that prices an exact scan against a graph walk and explains the choice.</dd>
+<dt>PQ</dt><dd>Product quantisation: a vector stored as one small code per piece.</dd>
+<dt>PROVE</dt><dd>The framework of exact answers you can check, and the rules learned building it.</dd>
+<dt>Raft</dt><dd>A consensus protocol: a majority must hold a log entry before it counts.</dd>
+<dt>Recall</dt><dd>Of the true top k, the share the search returned.</dd>
+<dt>RRF</dt><dd>Reciprocal rank fusion: merging ranked lists by 1/(60 + rank).</dd>
+</dl>
+</section>
+
+<section class="page" data-title="S to Z">
+<h2>S to Z</h2>
+<dl class="kv">
+<dt>Scope</dt><dd>A named place a key may write or read, which keeps tenants apart.</dd>
+<dt>Segment</dt><dd>An immutable file of records, installed atomically.</dd>
+<dt>Selectivity</dt><dd>The share of records a filter keeps; the planner measures it.</dd>
+<dt>Snapshot</dt><dd>A log position you can hold; reads at it do not change.</dd>
+<dt>Tombstone</dt><dd>A small mark that a record was erased, so late copies of it can be dropped.</dd>
+<dt>Vacuum</dt><dd>Dropping versions no open snapshot can see.</dd>
+<dt>Verifier</dt><dd>A separate float64 code path that re-checks an answer.</dd>
+<dt>WAL</dt><dd>Write-ahead log: a change is made durable here before anything else.</dd>
+<dt>&tau; (tau)</dt><dd>The score a candidate must beat to stay in the answer; bounds skip vectors against it.</dd>
+</dl>
+<div class="note">Not here? Press <code>/</code> and search every page.</div>
+</section>

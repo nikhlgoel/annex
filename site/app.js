@@ -125,7 +125,7 @@ if (document.readyState === "loading") {
   if (!button) return;
   button.addEventListener("click", () => {
     const root = document.documentElement;
-    const current = root.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    const current = root.dataset.theme || "light";
     const next = current === "dark" ? "light" : "dark";
     root.dataset.theme = next;
     try { localStorage.setItem("theme", next); } catch { /* storage may be blocked: the choice lasts for this visit */ }

@@ -8,7 +8,11 @@ count, and numbers every page.
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import html
+import subprocess
+import json
 import re
 import sys
 from pathlib import Path
@@ -41,6 +45,107 @@ MARK = (
 )
 
 
+REPO = ROOT.parent.parent
+PATH_RE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w*.-]+\.(?:jsonl|json|txt|md|py))(?![\w])")
+REFS_RE = re.compile(r"\s+(R\d+(?:\s*[,–-]\s*R?\d+)*)")
+SRC_CAP = 60_000
+_files: list[str] | None = None
+SOURCES: dict[str, dict] = {}  # id -> {"title", "path", "text"}
+
+
+def repo_files() -> list[str]:
+    global _files
+    if _files is None:
+        out = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True, check=True).stdout
+        _files = [f for f in out.splitlines() if not f.startswith("site/book/")]
+    return _files
+
+
+def resolve(token: str) -> list[str]:
+    """Find the repository file(s) a shorthand such as ``proofscan/a4-scale-results.json`` names."""
+    files = repo_files()
+    if "*" in token:
+        return sorted(f for f in files if fnmatch.fnmatch(f, token) or fnmatch.fnmatch(f, "*/" + token))
+    hits = [f for f in files if f == token or f.endswith("/" + token)]
+    if len(hits) > 1:
+        pref = [f for f in hits if f.startswith(("benchmarks/experiments/", "docs/framework/"))]
+        hits = pref or hits
+    return sorted(hits)[:1]
+
+
+def results_sections(text: str, refs: str) -> str:
+    nums: set[int] = set()
+    parts = re.split(r"\s*,\s*", refs)
+    for p in parts:
+        m = re.fullmatch(r"R?(\d+)\s*[–-]\s*R?(\d+)", p.strip())
+        if m:
+            nums.update(range(int(m.group(1)), int(m.group(2)) + 1))
+        else:
+            nums.add(int(re.sub(r"\D", "", p)))
+    lines = text.splitlines()
+    out: list[str] = []
+    keep = False
+    for ln in lines:
+        h = re.match(r"^#{1,2} (R(\d+)\b|\S)", ln)
+        if h and ln.startswith("#"):
+            keep = bool(h.group(2)) and int(h.group(2)) in nums
+        if keep:
+            out.append(ln)
+    if not out:
+        sys.exit(f"RESULTS.md has no section for {refs}")
+    return "\n".join(out)
+
+
+def pretty(path: str, refs: str = "") -> str:
+    stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("*", "").strip("-_")
+    if path.endswith("RESULTS.md"):
+        return "Results log" + (f", {refs}" if refs else "")
+    if path.startswith("tests/"):
+        return "Test: " + re.sub(r"^test_", "", stem).replace("_", " ")
+    if path.startswith("src/"):
+        return "Code: " + stem.replace("_", " ")
+    name = re.sub(r"[-_]+", " ", stem)
+    return name[:1].upper() + name[1:]
+
+
+def add_source(paths: list[str], refs: str) -> str:
+    ids = []
+    for p in paths:
+        text = (REPO / p).read_text(encoding="utf-8", errors="replace")
+        if refs and p.endswith("RESULTS.md"):
+            text = results_sections(text, refs)
+        if len(text) > SRC_CAP:
+            text = text[:SRC_CAP] + f"\n\n[... cut here: {len(text) - SRC_CAP:,} more characters in the repository file]"
+        sid = f"s{len(SOURCES)}"
+        SOURCES[sid] = {"path": p + (f" ({refs})" if refs else ""), "text": text}
+        ids.append(sid)
+    return " ".join(ids)
+
+
+def link_sources(body: str) -> str:
+    def para(m: re.Match) -> str:
+        text = m.group(2)
+        out, pos = [], 0
+        for pm in PATH_RE.finditer(text):
+            paths = resolve(pm.group(1))
+            if not paths:
+                sys.exit(f"source not found in the repository: {pm.group(1)}")
+            end = pm.end()
+            refs = ""
+            if paths[0].endswith("RESULTS.md"):
+                rm = REFS_RE.match(text, end)
+                if rm:
+                    refs, end = rm.group(1), rm.end()
+            label = pretty(paths[0] if len(paths) == 1 else pm.group(1), refs)
+            out.append(text[pos : pm.start()])
+            out.append(f'<a class="src" href="#" data-src="{add_source(paths, refs)}">{html.escape(label)}</a>')
+            pos = end
+        out.append(text[pos:])
+        return m.group(1) + "".join(out) + "</p>"
+
+    return re.sub(r'(<p class="kicker">Sources?: )(.*?)</p>', para, body)
+
+
 def page(cls: str, inner: str, *, title: str = "", chapter: str = "", foot: bool = True) -> dict:
     return {"cls": cls, "inner": inner, "title": title, "chapter": chapter, "foot": foot}
 
@@ -58,7 +163,7 @@ def load_chapters() -> list[dict]:
             attrs = pm.group("attrs")
             tm = TITLE_RE.search(attrs)
             cls = "opener" if "opener" in attrs else ""
-            pages.append(page(cls, pm.group("body"), title=tm.group(1) if tm else ""))
+            pages.append(page(cls, link_sources(pm.group("body")), title=tm.group(1) if tm else ""))
         if not pages:
             sys.exit(f"{path.name}: no pages found")
         chapters.append({"num": m.group(1), "title": m.group(2), "pages": pages})
@@ -105,6 +210,10 @@ def toc_entries(pages: list[dict], chapters: list[dict]) -> list[tuple[str, str,
     return out
 
 
+def _in(pages: list[dict], ch: dict, n: int) -> bool:
+    return pages[n].get("ch") is ch
+
+
 def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_chapters: int) -> str:
     cls = p["cls"]
     foot = ""
@@ -125,8 +234,8 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
             "<p>This is the working notebook of the ANNEX project, written alongside the code. "
             "Every number in it comes from a file in <code>benchmarks/</code> or <code>logs/</code>; "
             "every claim about behaviour is backed by a test.</p>"
-            "<p>Turn pages with the arrow keys, by clicking the page edges, by swiping, or from the "
-            "Contents. Links like <code>#p12</code> open a given page.</p>"
+            "<p>Drag a page to turn it, click its right or left half, use the arrow keys, or jump from the "
+            "contents drawer, which also searches every page. A link ending <code>#p12</code> opens page 12.</p>"
             '<p class="note">Chapters are added as the work they describe is done. Where a page describes a '
             "design that is not built yet, it says so on that page.</p>"
         )
@@ -152,37 +261,117 @@ def render_page(i: int, p: dict, entries, toc_start: int, toc_pages: int, total_
     return f"<section {attrs}>{inner}{foot}</section>"
 
 
-SHELL = """<!doctype html>
+def icon(path: str) -> str:
+    return f'<svg viewBox="0 0 24 24" aria-hidden="true">{path}</svg>'
+
+
+I_LIST = icon('<path d="M4 6h16M4 12h10M4 18h16"/>')
+I_PREV = icon('<path d="m14 6-6 6 6 6"/>')
+I_NEXT = icon('<path d="m10 6 6 6-6 6"/>')
+I_FULL = icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')
+I_SUN = '<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>'
+I_MOON = '<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/></svg>'
+I_GLOBE = icon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.9 5.6 3.9 9s-1.3 6.4-3.9 9c-2.6-2.6-3.9-5.6-3.9-9S9.4 5.6 12 3z"/>')
+I_GH = '<svg viewBox="0 0 24 24" aria-hidden="true" class="gh"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>'
+I_HELP = icon('<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/>')
+
+# The page is not for search engines or archives: robots meta, no referrer, no external requests (fonts are local).
+SHELL = (
+    """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#e4ddcb">
 <title>ANNEX: The Book</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,wght@0,400;0,500;1,400&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b2229'/%3E%3Cpath d='M16 5 6 11v10l10 6 10-6V11Z' fill='none' stroke='%239cc3c0' stroke-width='1.4'/%3E%3Ccircle cx='16' cy='16' r='3.2' fill='%23d4b483'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="book.css">
 </head>
 <body>
-<div id="stage"><div id="book" aria-live="polite"></div></div>
-<div class="hot" id="hot-l" aria-label="Previous page"></div>
-<div class="hot" id="hot-r" aria-label="Next page"></div>
-<nav id="bar">
-  <a href="../index.html" title="Project site">site</a>
-  <a href="setup.html" title="Setup guide">setup</a>
-  <button id="toc" title="Contents">contents</button>
-  <button id="prev" title="Previous">&larr;</button>
-  <span>page <input id="pg" type="number" min="0" max="{last}" value="0" aria-label="Page number"> / {last}</span>
-  <button id="next" title="Next">&rarr;</button>
+<div id="wordmark" aria-hidden="true">ANNEX<i></i>the book</div>
+<main id="stage" aria-label="Book"><div id="book"><div id="spread">
+  <div class="slot empty" id="slot-l"><div class="shade" id="sh-l"></div></div>
+  <div class="slot empty" id="slot-r"><div class="shade" id="sh-r"></div></div>
+  <div id="leaf" hidden>
+    <div class="face" id="f-front"><div class="shade" id="sh-f"></div></div>
+    <div class="face" id="f-back"><div class="shade" id="sh-b"></div></div>
+  </div>
+</div></div></main>
+<nav id="dock" aria-label="Book controls">
+  <button id="toc" title="Contents and search (c or /)" aria-label="Contents and search" aria-expanded="false">"""
+    + I_LIST
+    + """</button>
+  <span class="sep opt"></span>
+  <button id="prev" title="Previous spread (left arrow)" aria-label="Previous">"""
+    + I_PREV
+    + """</button>
+  <div id="mid">
+    <div id="meta"><span id="where"></span><span id="plabel">cover</span></div>
+    <div class="track"><div id="ticks"></div><input id="scrub" type="range" min="0" max="{spreads}" value="0" step="1" aria-label="Position in the book"></div>
+  </div>
+  <button id="next" title="Next spread (right arrow)" aria-label="Next">"""
+    + I_NEXT
+    + """</button>
+  <span class="sep opt"></span>
+  <a class="btn opt" href="https://nikhlgoel.github.io/annex/" target="_blank" rel="noopener noreferrer" title="ANNEX project site" aria-label="ANNEX project site">"""
+    + I_GLOBE
+    + """</a>
+  <a class="btn opt" href="https://github.com/nikhlgoel/annex" target="_blank" rel="noopener noreferrer" title="Source on GitHub" aria-label="Source on GitHub">"""
+    + I_GH
+    + """</a>
+  <button id="theme" title="Day or night (t)" aria-label="Switch between day and night" aria-pressed="false">"""
+    + I_SUN
+    + I_MOON
+    + """</button>
+  <button id="fs" class="opt" title="Full screen (f)" aria-label="Full screen">"""
+    + I_FULL
+    + """</button>
+  <button id="help" class="opt" title="Keys and gestures (?)" aria-label="Help">"""
+    + I_HELP
+    + """</button>
 </nav>
+<div id="scrim"></div>
+<aside id="drawer" aria-label="Contents and search">
+  <header><h2>Contents</h2><button id="close" aria-label="Close">&times;</button></header>
+  <div class="brandrow"><span class="brand">ANNEX</span><span class="links">
+    <a href="https://nikhlgoel.github.io/annex/" target="_blank" rel="noopener noreferrer">"""
+    + I_GLOBE
+    + """Project site</a>
+    <a href="https://github.com/nikhlgoel/annex" target="_blank" rel="noopener noreferrer">"""
+    + I_GH
+    + """Repository</a></span></div>
+  <input id="search" type="search" placeholder="Search every page" autocomplete="off" spellcheck="false" aria-label="Search the book">
+  <div class="scroll"><ul id="chapters"></ul><div id="results"></div></div>
+</aside>
+<div id="helpbox"><div>
+  <b>drag a page</b> turn it, let go to throw it<br>
+  <b>click a page</b> right half forward, left half back<br>
+  <b>on a phone</b> swipe sideways; scroll up and down<br>
+  <b>t</b> day or night<br>
+  <b>&larr; &rarr; space</b> one spread at a time<br>
+  <b>Home End</b> first or last page<br>
+  <b>c or /</b> contents, or search<br>
+  <b>f</b> full screen &nbsp; <b>?</b> this card
+</div></div>
+<div id="srcbox" aria-hidden="true"><div class="card" role="dialog" aria-modal="true" aria-labelledby="srctitle">
+  <header><div><h3 id="srctitle"></h3><span id="srcpath"></span></div><button id="srcclose" aria-label="Close">&times;</button></header>
+  <pre id="srctext" tabindex="0"></pre>
+</div></div>
+<script type="application/json" id="toc-data">{toc}</script>
+<script type="application/json" id="src-data">{sources}</script>
 <div id="pages" hidden>
 {pages}
 </div>
-<script src="book.js"></script>
+<script src="book.js" defer></script>
 </body>
 </html>
 """
+)
 
 
 def main() -> None:
@@ -190,8 +379,22 @@ def main() -> None:
     pages, toc_start, toc_pages = layout(chapters)
     entries = toc_entries(pages, chapters)
     body = "\n".join(render_page(i, p, entries, toc_start, toc_pages, len(chapters)) for i, p in enumerate(pages))
+    toc = []
+    for ch in chapters:
+        first = next(i for i, p in enumerate(pages) if p.get("ch") is ch)
+        subs = [{"title": t, "page": n} for k, t, n in entries if k == "pg" and _in(pages, ch, n)]
+        toc.append({"num": int(ch["num"]), "title": ch["title"], "page": first, "pages": subs})
+    toc_json = json.dumps(toc, ensure_ascii=False).replace("</", "<\\/")
     out = ROOT / "index.html"
-    out.write_text(SHELL.replace("{pages}", body).replace("{last}", str(len(pages) - 1)), encoding="utf-8")
+    shell = SHELL
+    for name in ("book.css", "book.js"):  # a changed file gets a new URL, so no browser keeps serving the old one
+        digest = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()[:8]
+        shell = shell.replace(f'"{name}"', f'"{name}?v={digest}"')
+    out.write_text(
+        shell.replace("{toc}", toc_json).replace("{spreads}", str(len(pages) // 2)).replace("{pages}", body)
+        .replace("{sources}", json.dumps(SOURCES, ensure_ascii=False).replace("</", "<\\/")),
+        encoding="utf-8",
+    )
     print(f"{out.relative_to(ROOT.parent.parent)}: {len(pages)} pages, {len(chapters)} chapters")
 
 

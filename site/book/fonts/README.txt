@@ -1,0 +1,1 @@
+Latin subsets of Archivo, IBM Plex Sans, IBM Plex Mono and Newsreader, all licensed under the SIL Open Font License 1.1 (https://openfontlicense.org). Kept here so the book loads no third-party resource.

@@ -169,7 +169,8 @@ Residual side channels, not closed:
   caller is no longer shown the collection-wide commit sequence, so the gaps that
   showed other tenants' write volume are gone. A crash can skip up to 64 serials of the
   scope that crashed (numbers are reserved from disk in blocks), which shows nothing about
-  anyone else. Records written before this change keep their old version until rewritten.
+  anyone else. The serial file names scopes by keyed digest, never in clear, so it holds no tenant identifier an
+  erasure should have removed. Records written before this change keep their old version until rewritten.
 * **Timing.** Response time is not equalised between callers or scopes.
 * **Crowding within a quota.** A tenant can still fill another tenant's query
   neighbourhoods up to its own record quota. Results stay correct (recall 0.98 to

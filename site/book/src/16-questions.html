@@ -1,0 +1,52 @@
+<!-- chapter: 16 | Questions and answers -->
+<section class="page opener">
+<h1>Questions and answers</h1>
+<p class="lead">The questions people ask most, answered in a few lines, each pointing to the chapter that holds the evidence.</p>
+</section>
+
+<section class="page" data-title="The basics">
+<h2>The basics</h2>
+<div class="qa"><b>What is ANNEX in one sentence?</b><p>An embedded vector search engine written from scratch, with NumPy as its only required dependency, built so that answers can be checked and every layer read. (Chapter 1)</p></div>
+<div class="qa"><b>Why not wrap FAISS and SQLite?</b><p>That is the right call for a product with a deadline. Here the aim is understanding, and a wrapper shows only that you can read a README. The cost is speed: established engines are faster. (ADR 0001, chapter 1)</p></div>
+<div class="qa"><b>What does "approximate" cost?</b><p>A graph walk can stop at a local best and miss a true neighbour. The measure is recall: of the real top 10, how many came back. Faster and more recall pull against each other. (Chapter 1)</p></div>
+<div class="qa"><b>exact_scan or ann_graph: what is the difference?</b><p>A scan compares the query with every candidate, so it is exact. A graph walk visits a few hundred and may miss. The planner prices both and shows its reasoning. (Chapters 3 and 15)</p></div>
+</section>
+
+<section class="page" data-title="Storage and speed">
+<h2>Storage and speed</h2>
+<div class="qa"><b>What if the power fails mid-write?</b><p>Every log frame carries a CRC. On reopening, a half-written last frame is cut off, since it was never acknowledged. Chapter 12 tells how recovery once also cut valid later writes after a damaged middle record, and the fix. (Chapters 2 and 12)</p></div>
+<div class="qa"><b>Why was a flat scan slow?</b><p>Not the arithmetic. About 85% of the time went on one Python call per stored version asking whether a snapshot may see it. Moving that test to arrays, with three smaller changes, made the scan 3.2 times faster. (Chapter 2)</p></div>
+<div class="qa"><b>Why is a filtered search hard?</b><p>The nearest vectors may all be excluded, so a graph walk throws most of its work away; and a filter written in Python was called for every document. A payload index and measured selectivity cut a 50% filter from 26.1 to 3.3 ms. (Chapter 3)</p></div>
+<div class="qa"><b>Does the Rust kernel change answers?</b><p>No. Its fast pass only estimates, with a proven error bound; scores come from one canonical float64 definition. All 18 benchmark cases gave identical digests with and without it. It is recommended for speed. (Chapters 7 and 12)</p></div>
+</section>
+
+<section class="page" data-title="Proof and trust">
+<h2>Proof and trust</h2>
+<div class="qa"><b>What is a "proof" here?</b><p>A vector is skipped only when a true lower bound on its distance already exceeds the threshold. An independent float64 verifier re-checks the answer. The engine does not return certificates yet; the prototype does. (Chapters 4 and 5)</p></div>
+<div class="qa"><b>Is the proof always faster than scanning?</b><p>No. A plain scan is also a proof and has no setup cost. On SIFT the crossover is near 100,000 vectors; at 1 million the progressive proof was 7.3 times faster. The autotuner chooses. (Chapters 5 and 6)</p></div>
+<div class="qa"><b>Why is a score the same on every machine?</b><p>Floating-point addition depends on order. ANNEX fixes one order and width for the final score, and lets the fast pass guess in any order because the guess is bounded. Cross-architecture runs: 456 runs, 0 mismatches. (Chapters 7 and 13)</p></div>
+<div class="qa"><b>What does determinism leave open?</b><p>The NEON kernel is compiled but untested; product-quantisation training and graph walks on its codes are not bit-reproducible; scores are canonical after the rerank, but candidates may vary with thread count. (Chapter 7)</p></div>
+</section>
+
+<section class="page" data-title="Many agents, and forgetting">
+<h2>Many agents, and forgetting</h2>
+<div class="qa"><b>Two agents add 1 to a counter. What goes wrong?</b><p>With eight agents and 200 increments, read-then-write kept 95 and lost 105. Opening a transaction first and then reading and writing kept all 200. (Chapter 8)</p></div>
+<div class="qa"><b>What does a snapshot give me?</b><p>A point in the log that you can hold. Reads at that point return the same answer while writers move on, because a version is visible when born &le; snapshot &lt; dead. (Chapters 8 and 15)</p></div>
+<div class="qa"><b>Is delete the same as erase?</b><p>No. Delete hides a record; its bytes stay in nine places. Erase removes them from files, replicas, backups and, with <code>shred_freed</code> (now the default), freed disk blocks. A raw disk image was searched to check. (Chapter 9)</p></div>
+<div class="qa"><b>How do two offline phones merge one memory?</b><p>Each write gets a dot (device, counter) and the dots its device had seen. That tells which write saw which, without a clock. A tombstone rule found by exhaustive search brought erased data back; the fix remembers collected tombstones. (Chapter 10)</p></div>
+</section>
+
+<section class="page" data-title="Attacks and their limits">
+<h2>Attacks and their limits</h2>
+<div class="qa"><b>Can someone poison memory just by chatting?</b><p>That is MINJA. Geometry cannot tell an injected record from a genuine one, so the defence is scopes: a key writes only where its principal allows, and a scoped caller reads only its own scopes. (Chapter 11)</p></div>
+<div class="qa"><b>What leaked through keyword scores?</b><p>BM25 weights words by counts over the whole index, so one document the attacker may write could probe a victim's vocabulary. A scoped caller's statistics are now those of the index it could see. (Chapter 11)</p></div>
+<div class="qa"><b>What can an attacker still do?</b><p>Slow things down. With 24,000 junk records the victim's query went from 1.57 to 5.34 ms, with no foreign hit. A quota counts what is stored; a token bucket counts what arrives and answers HTTP 429. (Chapter 11)</p></div>
+</section>
+
+<section class="page" data-title="Tool lists and honest doubts">
+<h2>Tool lists and honest doubts</h2>
+<div class="qa"><b>Can stored data change the tool list an agent trusts?</b><p>No: the five tool descriptors are constants and a golden test pins their digest. But a retrieved record is text the model reads, and that channel stays open. (Chapter 11)</p></div>
+<div class="qa"><b>Why trust the numbers in this book?</b><p>Each one comes from a result file or a test in the repository, and the checks themselves were tested: a verifier that cannot reject, or a stale result file, would have passed silently. (Chapter 13)</p></div>
+<div class="qa"><b>What is not built yet?</b><p>The engine does not return proof certificates (the prototype does). The NEON kernel is untested. Encrypted storage with destroyed keys, which erasure on SSDs and copy-on-write disks needs, is open. (Chapters 4, 7 and 13)</p></div>
+<div class="qa"><b>Where do I look when I do not know?</b><p>Press <code>/</code> to search every page, open the contents with <code>c</code>, or follow the mind map at the start of the book.</p></div>
+</section>

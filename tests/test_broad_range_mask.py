@@ -185,3 +185,10 @@ def test_randomised_ranges_and_boundaries_agree_with_the_predicate(coll):
             _, _, with_predicate = allow_table(c, spec, snap)
             assert with_mask == with_predicate, (spec, snap)
     assert engaged > 20, "too few of the random filters were broad enough to use the mask"
+
+
+def test_the_mask_cache_is_bounded_when_a_caller_varies_the_bounds(coll):
+    c, vecs = coll
+    for bound in range(1, 80):  # 79 different broad ranges against one state of the data
+        c.search(vecs[0], k=3, filter={"n": {"$lt": 20 + bound}})
+    assert len(c._range_masks) <= c.RANGE_MASK_CACHE  # noqa: SLF001
