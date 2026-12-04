@@ -1,0 +1,66 @@
+# T038: the fast pass of an exact search four ways (python benchmarks/experiments/perf/fastpass_blas.py [--load N]), with OPENBLAS_NUM_THREADS=1 and =16,
+# with the machine idle and with 16 busy processes (as many as there are hardware threads). One matrix-vector product over all rows, p50 / p95 / max in
+# microseconds of 300 repetitions. einsum = what the engine uses without the native kernel; blas = `rows @ query`; kernel = the Rust AVX2 fast scan.
+# 2026-12-04, WSL2, 13th Gen Intel Core i5-13450HX (16 hardware threads), Python 3.14.4, NumPy with OpenBLAS 0.3.34 (Haswell kernels), annex-kernel 0.3.0.
+
+cores: 16
+##### OPENBLAS_NUM_THREADS=1, load 0
+busy processes: 0
+     n x dim |  method |   p50 us   p95 us   max us
+  20000 x 128 |  einsum |      375      567      758
+  20000 x 128 |    blas |      273      535      724
+  20000 x 128 |  kernel |      339      569      679
+ 100000 x 128 |  einsum |     3609     4541     5789
+ 100000 x 128 |    blas |     2943     3943     8975
+ 100000 x 128 |  kernel |     2933     3684     4210
+  20000 x 768 |  einsum |     3768     5330    11508
+  20000 x 768 |    blas |     2860     3709     4411
+  20000 x 768 |  kernel |     3252     3881     4689
+ 200000 x 128 |  einsum |     6308     7441    11398
+ 200000 x 128 |    blas |     5046     5668     7918
+ 200000 x 128 |  kernel |     5491     6032     7437
+##### OPENBLAS_NUM_THREADS=1, load 16
+busy processes: 16
+     n x dim |  method |   p50 us   p95 us   max us
+  20000 x 128 |  einsum |      510      701      958
+  20000 x 128 |    blas |      402      665     1540
+  20000 x 128 |  kernel |      418      636     1572
+ 100000 x 128 |  einsum |     4078     5075     7734
+ 100000 x 128 |    blas |     3143     3983     8150
+ 100000 x 128 |  kernel |     3399     4383     5925
+  20000 x 768 |  einsum |     4215     5250     8392
+  20000 x 768 |    blas |     3177     3909     4807
+  20000 x 768 |  kernel |     3654     4694     6173
+ 200000 x 128 |  einsum |     7186     8320     9840
+ 200000 x 128 |    blas |     6588     8315    11179
+ 200000 x 128 |  kernel |     6625     8276     8989
+##### OPENBLAS_NUM_THREADS=16, load 0
+busy processes: 0
+     n x dim |  method |   p50 us   p95 us   max us
+  20000 x 128 |  einsum |      307      432      560
+  20000 x 128 |    blas |       56     3498     5865
+  20000 x 128 |  kernel |      301      477      942
+ 100000 x 128 |  einsum |     3224     4003     9109
+ 100000 x 128 |    blas |     3438     9455    18858
+ 100000 x 128 |  kernel |     2933     4258     7133
+  20000 x 768 |  einsum |     4079     5708     8552
+  20000 x 768 |    blas |     5668    11621    21172
+  20000 x 768 |  kernel |     3432     4690     6100
+ 200000 x 128 |  einsum |     6559     7635    13852
+ 200000 x 128 |    blas |     5882    13455    15351
+ 200000 x 128 |  kernel |     5906     7210     9195
+##### OPENBLAS_NUM_THREADS=16, load 16
+busy processes: 16
+     n x dim |  method |   p50 us   p95 us   max us
+  20000 x 128 |  einsum |      655      956     2269
+  20000 x 128 |    blas |     3173     8538    20548
+  20000 x 128 |  kernel |      295      912     5094
+ 100000 x 128 |  einsum |     3518     4462     5504
+ 100000 x 128 |    blas |     3229     7499    21486
+ 100000 x 128 |  kernel |     3289     4121     5352
+  20000 x 768 |  einsum |     3810     4710    15427
+  20000 x 768 |    blas |     3437     8673    16528
+  20000 x 768 |  kernel |     3341     4372     5642
+ 200000 x 128 |  einsum |     6847     8178    10011
+ 200000 x 128 |    blas |     4734     8383    21902
+ 200000 x 128 |  kernel |     6273     7360     8085

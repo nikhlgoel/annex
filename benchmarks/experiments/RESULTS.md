@@ -1681,3 +1681,27 @@ within the noise), and it only exists for a field a broad-range query has asked 
 workload that alternates one write with one search sees no cliff. Not measured: collections far larger than 20,000 versions, where `np.insert`
 copies the whole array on each write (about 8 MB, about a millisecond, at a million versions).
 
+## R33: BLAS threads against the single-threaded fast pass (T038; `perf/fastpass-blas-2026-12-04.txt`, `perf/fastpass_blas.py`)
+
+R17 corrected R13: NumPy's matrix-vector product through OpenBLAS was not slow, a 7.9 ms reading was contention, and left open whether a
+server should run the fast pass of an exact search through BLAS pinned to one thread instead of `einsum` or the kernel. Measured now, one
+product over all rows, p50 in microseconds, four sizes, OpenBLAS with 1 and with 16 threads, the machine idle and with 16 busy processes.
+
+**The single-threaded methods are close, and BLAS pinned to one thread is the best of them by a little.** Idle, 1 thread, 20,000 x 128:
+einsum 375, BLAS 273, kernel 339; 100,000 x 128: 3,609, 2,943, 2,933; 20,000 x 768: 3,768, 2,860, 3,252; 200,000 x 128: 6,308, 5,046, 5,491.
+BLAS at one thread is 18% to 27% faster than `einsum` (the engine's fallback without the kernel) and level with the kernel, and under 16 busy
+processes the ordering holds (200,000 x 128: 7,186, 6,588, 6,625).
+
+**BLAS with its default threads is the problem the correction described, and it is not only a loaded-machine problem.** At 20,000 x 128 with 16
+threads and an idle machine the median is 56 us (a real gain from the threads) but the 95th percentile is 3,498 us and the maximum 5,865 us, 60x
+and 100x the median; the kernel's p95 there is 477 us. At 100,000 x 128 BLAS with 16 threads is slower than one thread (3,438 against 2,943 us at the
+median, 9,455 at p95), at 20,000 x 768 it is 5,668 against 2,860. **Under 16 busy processes the 20,000 x 128 median becomes 3,173 us**, against the
+kernel's 295 and einsum's 655 in the same run. So an exact search that depends on multi-threaded BLAS has the median of an idle machine and the latency of
+a loaded one, which is the property a server cannot accept.
+
+**Decision: no change.** The engine uses the kernel where it is installed and `einsum` otherwise, both single-threaded, and neither blocks on other
+processes. Switching the fallback to BLAS pinned to one thread would gain 18% to 27% only on a machine without the kernel, and pinning needs
+either `threadpoolctl` (a new dependency) or an environment variable set before NumPy is imported, which a library cannot do. Where the product-quantised
+index trains (k-means uses BLAS `gemm`) and a deployment shares the machine, set `OPENBLAS_NUM_THREADS=1`. Not measured: other BLAS builds (MKL,
+Accelerate) and other CPUs.
+

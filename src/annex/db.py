@@ -85,6 +85,8 @@ else:
     import fcntl
 
 CONFIG_FILE = "collection.json"
+#: per-scope version serials: the highest number each scope may have issued (see `Collection._next_scope_version`)
+SCOPE_VERSIONS_FILE = "scope_versions.json"
 #: the directory lock. It lives in the database root, never in a collection directory, and it is
 #: never deleted: removing a lock file that a holder has open lets a second holder lock a new inode.
 LOCK_FILE = "annex.lock"
@@ -318,6 +320,11 @@ class Collection:
         ] = []  # sequence numbers of erasures, reported to older snapshots
         self._next_key = 0
         self._erase_listeners: list[Callable[[list[DocId]], object]] = []
+        # per-scope version serials (see `_next_scope_version`): the next to issue, the highest the disk allows
+        self._scope_next: dict[str, int] = {}
+        self._scope_ceiling: dict[str, int] = {}
+        self._scope_file = self.dir / SCOPE_VERSIONS_FILE
+        self._scope_disk: dict[str, int] = self._load_scope_ceilings()
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
 
@@ -346,6 +353,41 @@ class Collection:
     def _write_config(self) -> None:
         write_sealed(self.dir / CONFIG_FILE, self.config.to_dict())
 
+    # ------------------------------------------------------------------
+    # per-scope version serials (T041)
+    # ------------------------------------------------------------------
+    #: serials are reserved from disk this many at a time, so a crash can skip at most this many numbers
+    SCOPE_SERIAL_BLOCK = 64
+
+    def _load_scope_ceilings(self) -> dict[str, int]:
+        if not self._scope_file.exists():
+            return {}
+        payload, _ = read_sealed(self._scope_file)
+        return {str(k): int(v) for k, v in payload.get("scopes", {}).items()}
+
+    def _save_scope_ceilings(self, ceilings: dict[str, int]) -> None:
+        self._scope_disk = dict(ceilings)
+        write_sealed(self._scope_file, {"scopes": ceilings})
+
+    def _next_scope_version(self, scope: str) -> int:
+        """The next version serial of ``scope``: 1, 2, 3 ... counting only that scope's own writes.
+
+        Record versions used to be the collection-wide commit sequence, so a tenant reading its versions back saw
+        gaps that equalled other tenants' writes. The serial never goes backwards and is never reused, across
+        restarts too: numbers are reserved from disk in blocks, and a clean close writes the exact next number, so a
+        restart is gapless and a crash skips at most ``SCOPE_SERIAL_BLOCK`` numbers (which shows a scope that the
+        process crashed, nothing about anyone else). Callers hold the collection lock.
+        """
+        n = self._scope_next.get(scope)
+        if n is None:
+            n = self._scope_disk.get(scope, 0) + 1  # above everything a past run could have issued
+            self._scope_ceiling[scope] = n - 1
+        if n > self._scope_ceiling[scope]:
+            self._scope_ceiling[scope] = n + self.SCOPE_SERIAL_BLOCK - 1
+            self._save_scope_ceilings({**self._scope_disk, **self._scope_ceiling})
+        self._scope_next[scope] = n + 1
+        return n
+
     def _rebuild_from_store(self) -> None:
         """Reconstruct MVCC tables and in-memory indexes after a restart."""
         records = sorted(self._store.iter_live(), key=lambda r: r.seq)
@@ -365,12 +407,23 @@ class Collection:
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
+            self._note_serial(rec.metadata)
             self._vis_set(key, rec.seq, INF)
             self._payload.add(key, rec.metadata)
             self._stats_add(rec.metadata)
             self._owner_add(rec.metadata)
             self._note_sample(key)
             self._current[rec.id] = key
+
+    def _note_serial(self, metadata: Metadata) -> None:
+        """A record read back from disk: its serial raises the floor for its scope (belt and braces beside the file)."""
+        scope, serial = metadata.get("_scope"), metadata.get("_sv")
+        if (
+            isinstance(scope, str)
+            and isinstance(serial, int)
+            and serial > self._scope_disk.get(scope, 0)
+        ):
+            self._scope_disk[scope] = serial
 
     def _prepare(self, vector) -> np.ndarray:
         vec = validate_vector(vector, self.config.dim, self.config.dtype)
@@ -422,6 +475,11 @@ class Collection:
         if not ready:
             metadata = _check_record(doc_id, metadata, text)
             vector = self._prepare(vector)
+        scope = metadata.get("_scope")
+        if isinstance(scope, str):
+            # a scoped write gets its scope's next serial as its version; one carried over from another record (a
+            # promotion, a correction) is replaced
+            metadata = {**metadata, "_sv": self._next_scope_version(scope)}
         vec = vector
         seq = self._store.next_seq()
         self._store.put(doc_id, vec, metadata, text, seq=seq, txn=txn)
@@ -462,7 +520,7 @@ class Collection:
         if expected is None:
             return
         key = self._current.get(doc_id)
-        have = self._versions[key].born if key is not None else 0
+        have = self._versions[key].version if key is not None else 0
         if have != expected:
             raise ConflictError(f"document {doc_id!r} is at version {have}, not {expected}")
 
@@ -591,7 +649,7 @@ class Collection:
             if include_vector:
                 rec = self._store.get(doc_id)
                 vec = None if rec is None else rec.vector
-            return Hit(doc_id, 1.0, copy.deepcopy(ver.metadata), ver.text, vec, ver.born)
+            return Hit(doc_id, 1.0, copy.deepcopy(ver.metadata), ver.text, vec, ver.version)
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
@@ -1156,7 +1214,7 @@ class Collection:
     def _to_hit(self, key: int, score: float, include_vector: bool) -> Hit:
         ver = self._versions[key]
         vec = np.array(self._index.space.get(key)) if include_vector else None
-        return Hit(ver.doc_id, score, copy.deepcopy(ver.metadata), ver.text, vec, ver.born)
+        return Hit(ver.doc_id, score, copy.deepcopy(ver.metadata), ver.text, vec, ver.version)
 
     # ------------------------------------------------------------------
     # maintenance
@@ -1361,6 +1419,10 @@ class Collection:
 
     def close(self) -> None:
         with self._lock:
+            if self._scope_next:  # a clean close writes the exact next serial, so the next run continues without a gap
+                exact = {**self._scope_disk, **{s: n - 1 for s, n in self._scope_next.items()}}
+                with contextlib.suppress(OSError):
+                    self._save_scope_ceilings(exact)
             self._store.close()
 
     def stats(self) -> dict[str, Any]:
