@@ -35,6 +35,11 @@ from .space import PQSpace, VectorSpace
 
 FILTER_MODES = ("traverse", "acorn")
 
+#: a bulk build commits batches of at most ``1 / BATCH_SHARE`` of the nodes already in the graph and ``BATCH_MAX`` points
+#: (the same numbers as ``BatchPlan::default()`` in the kernel; the differential tests fail if they ever differ)
+BATCH_SHARE = 8
+BATCH_MAX = 512
+
 
 class HNSWIndex(VectorIndex):
     """Graph-based ANN index over an arbitrary :class:`VectorSpace`."""
@@ -99,8 +104,9 @@ class HNSWIndex(VectorIndex):
             self._unlink(key)
         self.space.set(key, vector)
         self._deleted.discard(key)
+        self._insert(key, vector, self._random_level())
 
-        level = self._random_level()
+    def _insert(self, key: int, vector: np.ndarray, level: int) -> None:
         self._levels[key] = level
         self._ensure_levels(level)
         for lv in range(level + 1):
@@ -142,6 +148,117 @@ class HNSWIndex(VectorIndex):
         if level > self._max_level:
             self._max_level = level
             self._entry = key
+
+    def add_many(
+        self,
+        keys,
+        vectors,
+        *,
+        threads: int = 0,
+        share: int = BATCH_SHARE,
+        max_batch: int = BATCH_MAX,
+    ) -> None:
+        """Insert many vectors in planned batches (the specification of the native bulk build; ``threads`` is ignored here).
+
+        A batch is planned all at once against the graph as it stood when the batch began, with each point also measured,
+        exactly, against the earlier points of its own batch, and then committed in key order: a point's own links, the links
+        back to it (a node's list over its cap is chosen again once, not after every link), and the entry point. The result is
+        a function of the graph, the keys, their levels and the plan alone, not of how the work is divided. A batch of one
+        point is :meth:`add`. The keys must be new and distinct.
+        """
+        from .space import ExactSpace
+
+        keys = [int(k) for k in keys]
+        n = len(keys)
+        if not isinstance(self.space, ExactSpace):
+            for key, vector in zip(keys, vectors, strict=True):
+                self.add(key, vector)
+            return
+        matrix = np.ascontiguousarray(vectors, dtype=np.float32).reshape(n, -1)
+        if len(set(keys)) != n or any(k in self._levels for k in keys):
+            raise IndexError_("add_many takes keys that are new and distinct")
+        levels = [self._random_level() for _ in keys]
+        for key, vector in zip(keys, matrix, strict=True):
+            self.space.set(key, vector)
+            self._deleted.discard(key)
+        i = 0
+        while i < n:
+            if self._entry is None:
+                b = 1
+            else:
+                b = min(max(1, min(len(self._levels) // max(share, 1), max(max_batch, 1))), n - i)
+            if b == 1:
+                self._insert(keys[i], matrix[i], levels[i])
+            else:
+                self._commit_batch(keys[i : i + b], matrix[i : i + b], levels[i : i + b])
+            i += b
+
+    def _plan_point(
+        self,
+        keys: list[int],
+        matrix: np.ndarray,
+        levels: list[int],
+        i: int,
+        entry: int,
+        max_level: int,
+    ) -> list[list[int]]:
+        """The neighbours point ``i`` of a batch chooses on each of its layers, from the graph as it is (nothing is changed)."""
+        key, level = keys[i], levels[i]
+        ctx = self.space.query_context(matrix[i])
+        ep = entry
+        ep_dist = float(self.space.distances_ctx(ctx, np.array([ep], dtype=np.int64))[0])
+        for lv in range(max_level, level, -1):
+            ep, ep_dist = self._greedy_descend(ctx, ep, ep_dist, lv)
+        cands: list[list[tuple[float, int]]] = [[] for _ in range(level + 1)]
+        for lv in range(min(level, max(max_level, 0)), -1, -1):
+            found = self._search_layer(ctx, [(ep_dist, ep)], self.cfg.ef_construction, lv)
+            if found:
+                ep_dist, ep = min(found)
+            cands[lv] = found
+        for lv in range(level + 1):
+            earlier = [keys[j] for j in range(i) if levels[j] >= lv]
+            if earlier:
+                cands[lv] = sorted(cands[lv] + self._dists_from(key, earlier))[
+                    : self.cfg.ef_construction
+                ]
+        return [self._select_neighbors(key, cands[lv], self.cfg.m) for lv in range(level + 1)]
+
+    def _commit_batch(self, keys: list[int], matrix: np.ndarray, levels: list[int]) -> None:
+        entry, max_level = self._entry, self._max_level
+        assert entry is not None
+        for key, level in zip(keys, levels, strict=True):
+            self._levels[key] = level
+            self._ensure_levels(level)
+            for lv in range(level + 1):
+                self._links[lv][key] = []
+        plans = [
+            self._plan_point(keys, matrix, levels, i, entry, max_level) for i in range(len(keys))
+        ]
+        for key, plan in zip(keys, plans, strict=True):
+            for lv, chosen in enumerate(plan):
+                self._links[lv][key] = list(chosen)
+        for lv in range(max(levels) + 1):
+            cap = self.cfg.m_max0 if lv == 0 else self.cfg.m
+            groups: dict[int, list[int]] = {}
+            for key, plan in zip(keys, plans, strict=True):
+                if lv < len(plan):
+                    for target in plan[lv]:
+                        groups.setdefault(target, []).append(key)
+            lists: dict[int, list[int]] = {}
+            for target in sorted(groups):
+                chosen = list(self._links[lv][target])
+                for p in groups[target]:
+                    if p not in chosen:
+                        chosen.append(p)
+                if len(chosen) > cap:
+                    chosen = self._select_neighbors(target, self._dists_from(target, chosen), cap)
+                lists[target] = chosen
+            for target, chosen in lists.items():
+                self._links[lv][target] = chosen
+        for key, level in zip(keys, levels, strict=True):
+            if level > self._max_level:
+                self._max_level = level
+                self._entry = key
 
     def _unlink(self, key: int) -> None:
         """Detach ``key`` from the graph entirely (used on overwrite)."""

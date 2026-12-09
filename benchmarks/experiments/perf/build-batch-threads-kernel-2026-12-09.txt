@@ -1,0 +1,8 @@
+# batch build, kernel only (cargo test build_time with ANNEX_PROF_THREADS), SIFT 20,000 x 128, L2: the graph digest must not change with the thread count
+# 2026-12-09T15:27:57Z
+sequential add: BUILD 20000x128 3.822 s  graph digest 8976e4454948136b  distance_calls 94527710
+batch, 1 threads: BUILD 20000x128 3.680 s  graph digest c4e342bfee806823  distance_calls 84985476
+batch, 2 threads: BUILD 20000x128 1.879 s  graph digest c4e342bfee806823  distance_calls 84985476
+batch, 4 threads: BUILD 20000x128 0.988 s  graph digest c4e342bfee806823  distance_calls 84985476
+batch, 8 threads: BUILD 20000x128 0.668 s  graph digest c4e342bfee806823  distance_calls 84985476
+batch, 16 threads: BUILD 20000x128 0.570 s  graph digest c4e342bfee806823  distance_calls 84985476

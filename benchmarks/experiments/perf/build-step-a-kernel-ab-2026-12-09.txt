@@ -1,0 +1,8 @@
+# kernel-only build, SIFT 20,000 x 128, L2: OLD = kernel at HEAD, NEW = step A (graph digest must be equal)
+# 2026-12-09T15:27:32Z
+OLD BUILD 20000x128 4.637 s  graph digest 8976e4454948136b  distance_calls 94527710
+NEW BUILD 20000x128 3.852 s  graph digest 8976e4454948136b  distance_calls 94527710
+OLD BUILD 20000x128 4.669 s  graph digest 8976e4454948136b  distance_calls 94527710
+NEW BUILD 20000x128 3.919 s  graph digest 8976e4454948136b  distance_calls 94527710
+OLD BUILD 20000x128 4.658 s  graph digest 8976e4454948136b  distance_calls 94527710
+NEW BUILD 20000x128 3.844 s  graph digest 8976e4454948136b  distance_calls 94527710

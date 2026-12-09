@@ -1,0 +1,9 @@
+# annex index build, SIFT 20,000 x 128, L2, M=16, efConstruction=200, through benchmarks/baseline_sift.py --engine annex
+# OLD = kernel before the change (frozen copy), NEW = quad-granular AVX2 gather + chunked early-exit neighbour selection; graph digests equal (see RESULTS R50)
+# 2026-12-09T14:21:34Z  load: 0.54 0.39 0.43
+round 1  OLD  build_s =   4.83
+round 1  NEW  build_s =   4.02
+round 2  OLD  build_s =   4.77
+round 2  NEW  build_s =   3.94
+round 3  OLD  build_s =   4.80
+round 3  NEW  build_s =   4.03

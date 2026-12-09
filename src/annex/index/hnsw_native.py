@@ -18,6 +18,7 @@ Only exact (``float32``) spaces are supported; product-quantised spaces keep the
 from __future__ import annotations
 
 import math
+import os
 import random
 
 import numpy as np
@@ -26,7 +27,7 @@ from .. import kernel
 from ..config import HNSWConfig
 from ..errors import IndexError_
 from .base import Predicate, VectorIndex
-from .hnsw import FILTER_MODES
+from .hnsw import BATCH_MAX, BATCH_SHARE, FILTER_MODES
 from .space import ExactSpace
 
 
@@ -90,6 +91,41 @@ class NativeHNSWIndex(VectorIndex):
         self.space.set(key, vector)
         self._graph.add(self.space.data, key, self._random_level())
 
+    #: ``add_many`` plans its batches on every core (a kernel older than 0.4.0 has no bulk build: ``add_many`` then adds one by one)
+    bulk_build = kernel.HAS_BULK_BUILD
+
+    def add_many(
+        self,
+        keys,
+        vectors,
+        *,
+        threads: int = 0,
+        share: int = BATCH_SHARE,
+        max_batch: int = BATCH_MAX,
+    ) -> None:
+        """Insert many vectors in batches planned on ``threads`` threads (0: ``ANNEX_BUILD_THREADS``, else every core).
+
+        The graph is the one the reference ``HNSWIndex.add_many`` builds, and it is the same for every number of threads
+        (see ``Graph::add_batch`` in the kernel). It is not the graph ``add`` makes one key at a time; it is as good
+        (RESULTS R51). A batch of one point is ``add``.
+        """
+        n = len(keys)
+        if n == 0:
+            return
+        if not self.bulk_build:
+            super().add_many(keys, vectors)
+            return
+        keys = np.ascontiguousarray(keys, dtype=np.uint32)
+        matrix = np.ascontiguousarray(vectors, dtype=np.float32).reshape(n, -1)
+        if threads == 0:
+            threads = int(os.environ.get("ANNEX_BUILD_THREADS", "0") or 0)
+        levels = np.fromiter((self._random_level() for _ in range(n)), dtype=np.uint64, count=n)
+        self.space.set_many(keys.astype(np.int64), matrix)
+        try:
+            self._graph.add_batch(self.space.data, keys, levels, threads, share, max_batch)
+        except ValueError as exc:
+            raise IndexError_(str(exc)) from None
+
     def remove(self, key: int) -> None:
         try:
             self._graph.remove(key)
@@ -121,15 +157,23 @@ class NativeHNSWIndex(VectorIndex):
         query = np.ascontiguousarray(query, dtype=np.float32)
         ef = max(ef or self.cfg.ef_search, k)
         mask = getattr(allow, "mask", None) if allow is not None else None
-        found = self._graph.search(
-            self.space.data,
-            query,
-            k,
-            ef,
-            None if mask is not None else allow,
-            mask,
-            filter_mode == "acorn" and allow is not None,
-        )
+        # The matrix is looked at before the graph's lock is taken. A writer that gets in between can have added a key whose
+        # row this view does not hold; the graph says so before it does any work, and a fresh view has the row.
+        for attempt in range(16):
+            try:
+                found = self._graph.search(
+                    self.space.data,
+                    query,
+                    k,
+                    ef,
+                    None if mask is not None else allow,
+                    mask,
+                    filter_mode == "acorn" and allow is not None,
+                )
+                break
+            except IndexError as exc:
+                if "outside the matrix" not in str(exc) or attempt == 15:
+                    raise
         return [(int(key), float(d)) for key, d in found]
 
     # ------------------------------------------------------------------

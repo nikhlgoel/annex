@@ -64,7 +64,7 @@ Two things black boxes hide hardest are first-class API here:
 | **Lexical search** | Incremental BM25 inverted index with deletes and a deterministic analyzer | [`text/bm25.py`](src/annex/text/bm25.py) |
 | **Query layer** | Filter DSL compiled to a closure, reciprocal rank fusion, and a **cost-based planner** that chooses between exact scan, graph traversal and hybrid | [`query/`](src/annex/query) |
 | **Distribution** | Raft — election, log matching, the leader-completeness commit rule, `InstallSnapshot` compaction, one-at-a-time membership changes — as a *pure, tick-driven* state machine, plus in-process and HTTP transports | [`cluster/`](src/annex/cluster) |
-| **Native kernel** | Rust + PyO3: a SIMD fast pass (AVX-512, AVX2, scalar; NEON untested) with a proven error bound, and canonical float64 scores. Optional, and every score is bit-identical with and without it. **Recommended in production**: about 1.7x faster HNSW and 1.8x faster flat search than NumPy alone (`benchmarks/experiments/perf/engine-bench-canonical-*.json`). Since kernel 0.3.0 the HNSW graph itself runs in Rust: the index builds about 8 times faster and queries about 6 times faster than the Python graph, with identical results (RESULTS R22) | [`kernel/`](kernel) |
+| **Native kernel** | Rust + PyO3: a SIMD fast pass (AVX-512, AVX2, scalar; NEON untested) with a proven error bound, and canonical float64 scores. Optional, and every score is bit-identical with and without it. **Recommended in production**: about 1.7x faster HNSW and 1.8x faster flat search than NumPy alone (`benchmarks/experiments/perf/engine-bench-canonical-*.json`). Since kernel 0.3.0 the HNSW graph itself runs in Rust: the index builds about 8 times faster and queries about 6 times faster than the Python graph, with identical results (RESULTS R22). Since 0.4.0 a bulk load (`upsert_many`, `add_many`, reopening a database) plans its batches on every core, and the graph it builds is the same whatever the number of threads (set `ANNEX_BUILD_THREADS` to fix it): 20,000 SIFT vectors in 0.6 s against 3.9 s one vector at a time, at the same recall (RESULTS R51) | [`kernel/`](kernel) |
 | **Serving** | FastAPI HTTP API, Typer CLI, Dockerfile, benchmark harness | [`server/`](src/annex/server), [`cli.py`](src/annex/cli.py), [`bench/`](src/annex/bench) |
 
 ## Install
@@ -159,6 +159,22 @@ A third party can check it without trusting ANNEX: `papers.export_proof_bundle(r
 
 The answer is exact by the canonical score, and the certificate says so in a form a program can verify. If the engine's pruning
 were wrong, the verifier would fail it (`tests/test_certified_search.py`, RESULTS R35).
+
+Text and hybrid queries (`text=`), scoped callers and the standalone verifier are covered too; a hybrid certificate also proves the BM25 stage and the fusion. The tokenizer behind it is a published specification with test vectors and a second implementation in JavaScript ([`spec/TOKENIZER.md`](spec/TOKENIZER.md)), so a verifier can be written in any language.
+
+#### Who says so, and verifying later
+
+```python
+from annex.signing import SigningKey
+
+db.signing_key = SigningKey.generate()              # or ANNEX_SIGNING_KEY_FILE for the server
+res = col.search(q, k=10, certify=True, bundle=True)  # bundle: every row of the proof, kept
+res.certificate["signature"]                           # Ed25519 over the canonical certificate
+col.verify(res.certificate, q, trusted_keys=[db.signing_key.public_hex])   # integrity and origin
+```
+
+`res.bundle` can be written to a file and checked years later, on a machine with only Python:
+`python3 tools/verify_certificate.py bundle.json --trust <public key hex>`.
 
 ### Moving from another library
 

@@ -1,0 +1,7 @@
+# lexical search, 20,000 documents (4,000 of them updated once), 300 queries of 3 words, k=10; alternating old (HEAD 0a74728) and new
+OLD 10.359 ms/query
+NEW  9.859 ms/query
+OLD  8.723 ms/query
+NEW 10.056 ms/query
+OLD  9.715 ms/query
+NEW  9.849 ms/query

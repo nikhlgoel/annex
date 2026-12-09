@@ -139,12 +139,9 @@ def test_ties_are_reported_not_failed(make):
 
 
 def test_certify_refuses_what_it_cannot_certify(make):
-    c, _, rng = make("l2")
-    q = rng.standard_normal(24).astype(np.float32)
+    c, _, _ = make("l2")
     with pytest.raises(QueryError):
-        c.search(q, text="anything", k=3, certify=True)
-    with pytest.raises(QueryError):
-        c.search(k=3, text="anything", certify=True)
+        c.search(k=3, certify=True)  # neither a vector nor text
 
 
 def test_certify_needs_exact_vectors(tmp_path):

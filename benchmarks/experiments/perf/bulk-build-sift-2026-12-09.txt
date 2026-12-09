@@ -1,0 +1,19 @@
+# bulk build vs sequential build, real SIFT, through the Python API (2026-12-09T15:19:58Z, load 1.94 1.85 1.45, 13th Gen Intel(R) Core(TM) i5-13450HX)
+SIFT 20000 x 128, L2, M=16, efConstruction=200; queries 1000, k=10
+
+build time (s), 3 alternating rounds, median in brackets:
+  sequential add           3.88    3.87    3.90   [3.88]
+  bulk, 1 thread           3.60    3.64    3.66   [3.64]
+  bulk, 4 threads          1.01    1.00    1.01   [1.01]
+  bulk, all 16 threads     0.57    0.56    0.57   [0.57]
+
+graph digests: {'sequential add': 'a9466a67dcdb297c', 'bulk, 1 thread': '1ce44ce5f7807eb2', 'bulk, 4 threads': '1ce44ce5f7807eb2', 'bulk, all 16 threads': '1ce44ce5f7807eb2'}
+bulk graphs identical across 1, 4 and 16 threads: True
+
+recall@10 and queries/s, one query at a time:
+    ef |             sequential |                   bulk
+    16 | recall 0.9466    44203 q/s | recall 0.9466    42274 q/s
+    32 | recall 0.9874    30748 q/s | recall 0.9875    28566 q/s
+    64 | recall 0.9987    19244 q/s | recall 0.9987    16845 q/s
+   128 | recall 0.9999    11343 q/s | recall 0.9998    10353 q/s
+   256 | recall 0.9999     6644 q/s | recall 0.9999     6083 q/s
