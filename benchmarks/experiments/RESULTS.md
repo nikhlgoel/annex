@@ -1856,3 +1856,31 @@ A message is now dropped before it touches any state unless its sender is a memb
 
 **The principals file (3 tests).** JSON lets a key repeat and keeps the last: `"admin": false, ..., "admin": true` showed a reviewer the first and loaded the second (and `"id": "a", "id": "root"` loaded `root`). A repeated key anywhere in the file is now a `ConfigError`. A file nested 100,000 deep raised `RecursionError` out of the loader; it is a `ConfigError` now. Already sound and checked: upper-case digests and duplicate digests are refused, unknown keys are errors, NaN limits are refused, trailing garbage and a BOM are errors, comparison of keys is constant-time.
 
+## R43: hunting the filters, the text index and the planner: nothing found (T074; `benchmarks/experiments/hunt/filter_differential.py`, `bm25_differential.py`, `planner_properties.py`)
+
+Phase H on the query layer, with three differential and property patterns. A clean result is evidence only with its patterns, so they are listed.
+
+1. **Filters, differential** (`filter_differential.py`): random metadata (ints, floats equal to ints, booleans, None, strings, lists, nested objects, missing fields) and random filter trees (`$and`, `$or`, `$not`, eight comparison operators, `$in`, `$nin`, `$contains`, `$exists`, `$between`, short equality, three levels deep), with inserts, deletes and updates between rounds, on flat and HNSW collections. Each filter is answered through the search (payload index, planner, certified exact scan) and compared with its compiled predicate run directly on the raw metadata. 6 seeds, 60 collections each: **13,000 random filters, 0 disagreements.**
+2. **BM25, differential** (`bm25_differential.py`): the incremental index (adds, removes, re-adds, per-group statistics, `k1` and `b` varied) against a naive recomputation of every score from the stored texts, over a vocabulary with Unicode, apostrophes, digits, case and empty strings, with group predicates and allow-lists; and the incremental statistics (document count, total and per-group lengths, empty postings) against recomputation. 5 seeds of 300 indexes (and 1 of 200): **1,700 indexes, 0 problems.** The tokenizer on a 10 MB single token, 2 million words, a million combining marks, NULs and lone surrogates, 100,000 distinct tokens and NFKC expansions: every case under 0.4 s.
+3. **Planner, properties** (`planner_properties.py`): on random HNSW collections (30 to 2,500 rows, deletes and updates, filters of several selectivities, `ef` varied), whichever strategy the planner picked, an answer has no duplicates, holds only live rows that pass the filter, and has k rows whenever k rows qualify. 480 queries over `exact_scan`, `ann_graph` and filtered `traverse`: **0 duplicates, 0 non-qualifying rows, 0 short answers.**
+
+Not covered: the ACORN two-hop mode and hybrid fusion under adversarial weights; both are next in the cycle.
+
+## R44: certified search for scoped callers (T075; `tests/test_scoped_certificates.py`)
+
+A caller under an authority can now ask for `certify=True`, over HTTP too, and verify a certificate with `/verify`. This was refused before (R35): a certificate names the scope it was computed over, and for a tenant that must be only what the tenant may read, and verifying must not become a way to look at anyone else's rows.
+
+How it holds:
+
+1. The search runs with the caller's read clause ANDed into the filter (as it always did), so the certificate's scope digest, row count and vector digest are over the caller's rows only. Nothing in a certificate counts or names another scope: `scope.rows` is the caller's own 80 rows of a 120-row collection in the test; the work figures follow from that.
+2. Verification is **confined**: `verify_certificate(..., confine=clause)` rebuilds the scope as (the certificate's filter) AND (the verifying caller's current read clause). So a certificate over more than the verifier may read fails its scope digest, whatever filter it names; a filter stripped from a certificate does not widen what is looked at; a tenant cannot use `/verify` or the proof bundle to see rows of another scope (the bundle for a foreign caller holds only that caller's rows). The administrator is not confined.
+3. Revocation falls out of it: narrowing a principal's read scopes makes older certificates that included those rows fail for that principal.
+4. `prior_weight > 0` with `certify` is refused (400 over HTTP): the reranked answer is deliberately not the exact similarity top-k, so there is nothing to certify.
+
+Tests (22): the certificate's hits equal the answer and a float64 brute force over the visible rows; a foreign principal's verify is `ok: false` and its report names no document of another scope that the certificate did not already carry; the bundle holds only the caller's rows and the standalone verifier (separate process, `-I`) accepts it; a certificate over everything fails for tenants; a stripped filter is still confined; the administrator verifies a tenant's certificate; narrowing read access invalidates it; other tenants writing afterwards (a nearer row in a shared scope) does not; tampering is reported, never raised; hostile certificates over HTTP never give a 5xx. **Fails on the old behaviour:** with the confinement fence disabled (a mutation run) 6 of the 22 fail (foreign verify, bundle isolation, over-wide certificate, stripped filter, narrowed access, HTTP foreign verify). Full suite: 1550 passed, 1 skipped.
+
+Known and stated, not fixed:
+- Ids in a certificate are the stored ones, `scope`, U+001F, `id` (the digests and the standalone bundle use them). A caller knows both parts.
+- `snapshot` is the collection's global sequence number, so a caller learns roughly how many writes the whole collection has had; hits already show `version`, which is the same counter. Hiding it would need per-scope sequence numbers.
+- Certificates are not signed; hybrid (text) results are not certified.
+

@@ -500,6 +500,8 @@ class ScopedResult:
     took_ms: float
     candidates_scanned: int
     plan: dict[str, Any]
+    #: set by ``search(..., certify=True)``: the exact answer's certificate over the rows this caller may read
+    certificate: dict[str, Any] | None = None
 
 
 _PLAN_PUBLIC = ("k", "diagnostics")
@@ -972,6 +974,8 @@ class ScopedCollection:
         hit then reports ``similarity`` (the search's score), ``prior`` and ``score`` (combined).
         Only the caller's own uses are consulted."""
         w = activation.check_prior_weight(prior_weight)
+        if options.get("certify") and w > 0.0:
+            raise SchemaError("certify needs the exact similarity ranking: prior_weight must be 0")
         clause, visible = self._read_clause(scopes)
         if filter is not None and not isinstance(filter, dict):
             raise SchemaError("filter must be a JSON object")
@@ -1001,7 +1005,20 @@ class ScopedCollection:
             scanned = len(hits)
         if w > 0.0:
             plan["prior_weight"], plan["pool"] = w, pool
-        return ScopedResult(hits, result.took_ms, scanned, plan)
+        return ScopedResult(hits, result.took_ms, scanned, plan, result.certificate)
+
+    def _fence(self) -> dict | None:
+        """The clause that confines verification to what this caller may read."""
+        return self._read_clause(None)[0]
+
+    def verify(self, certificate: dict, vector) -> dict:
+        """Check a certificate from :meth:`search` over the rows this caller may read. Whatever filter the certificate names, rows
+        outside the caller's scopes are not looked at, so a certificate cannot be used to probe another tenant's data; one that
+        claims such rows simply fails its scope digest."""
+        return self.collection.verify(certificate, vector, confine=self._fence())
+
+    def export_proof_bundle(self, certificate: dict, vector) -> dict:
+        return self.collection.export_proof_bundle(certificate, vector, confine=self._fence())
 
     def _rerank(self, hits: list[ScopedHit], raw: list[Hit], w: float, k: int) -> list[ScopedHit]:
         """The R25 combination: ``score + w * prior`` over the pool, stable, top ``k``."""

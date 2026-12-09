@@ -42,4 +42,6 @@ Phase log (newest last). Update it at the end of each phase.
 | 2026-12-09 | B+H | certify and verify over HTTP; hostile bodies against them clean after one verifier fix (T071) |
 | 2026-12-09 | H | older code: HTTP API (18,000 hostile requests) and storage (11,000 damaged copies) clean; Raft explorer found 2 safety bugs, fixed (T072) |
 | 2026-12-09 | S | cluster peer and principals file as hostile input: 5 defects fixed (T073) |
-| next | B | certified hybrid results and certificates for scoped callers; then H on the planner and the text index; then D with real embedding files (SIFT, text embeddings) |
+| 2026-12-09 | H | filters, text index and planner: three differential and property hunts, no defects (T074) |
+| 2026-12-09 | B | certified search for scoped callers: certificate and verification confined to the caller's own rows (T075) |
+| next | B | certified hybrid results; then D with real embedding files (SIFT, text embeddings); then H on ACORN and hybrid fusion |
