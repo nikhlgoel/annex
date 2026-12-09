@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -70,6 +71,10 @@ def timed(search, qs: np.ndarray) -> tuple[list[list[int]], list[float]]:
 
 
 def run_engine(engine: str, data: np.ndarray, qs: np.ndarray, truth: np.ndarray) -> list[dict]:
+    # BENCH_THREADS threads for the build in every engine (default 1: the comparison of docs/COMPARISON.md; 0 is every core for
+    # ANNEX, and the machine's count is asked for explicitly with a number for the libraries); BENCH_SEQUENTIAL=1 makes ANNEX
+    # add one vector at a time, as it did before the bulk build existed.
+    threads = int(os.environ.get("BENCH_THREADS", "1"))
     base = rss_mb()
     t0 = time.perf_counter()
     if engine == "annex":
@@ -85,8 +90,11 @@ def run_engine(engine: str, data: np.ndarray, qs: np.ndarray, truth: np.ndarray)
             hnsw=HNSWConfig(m=M, ef_construction=EF_CONSTRUCTION),
         )
         idx = build_index(cfg, len(data))
-        for i, v in enumerate(data):
-            idx.add(i, v)
+        if getattr(idx, "bulk_build", False) and not os.environ.get("BENCH_SEQUENTIAL"):
+            idx.add_many(np.arange(len(data)), data, threads=threads)  # one bulk call, as the libraries get
+        else:
+            for i, v in enumerate(data):
+                idx.add(i, v)
 
         def make(ef):
             return lambda q: [k for k, _ in idx.search(q, K, ef=ef)]
@@ -95,8 +103,8 @@ def run_engine(engine: str, data: np.ndarray, qs: np.ndarray, truth: np.ndarray)
 
         idx = hnswlib.Index(space="l2", dim=data.shape[1])
         idx.init_index(max_elements=len(data), M=M, ef_construction=EF_CONSTRUCTION, random_seed=42)
-        idx.set_num_threads(1)
-        idx.add_items(data, np.arange(len(data)), num_threads=1)
+        idx.set_num_threads(threads)
+        idx.add_items(data, np.arange(len(data)), num_threads=threads)
 
         def make(ef):
             idx.set_ef(ef)
@@ -104,7 +112,7 @@ def run_engine(engine: str, data: np.ndarray, qs: np.ndarray, truth: np.ndarray)
     elif engine == "faiss":
         import faiss
 
-        faiss.omp_set_num_threads(1)
+        faiss.omp_set_num_threads(threads)
         idx = faiss.IndexHNSWFlat(data.shape[1], M)
         idx.hnsw.efConstruction = EF_CONSTRUCTION
         idx.add(data)

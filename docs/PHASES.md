@@ -2,7 +2,7 @@
 
 The owner says "continue working on the project". Then:
 
-1. Read `docs/DIRECTION.md`, this file and `docs/TASKS.md`; say in two lines what phase we are in and what is next.
+1. Read `docs/DIRECTION.md`, this file (including the limits register) and `docs/TASKS.md`; say in two lines what phase we are in and what is next.
 2. Do the next step of the cycle below. Do not ask what to work on.
 3. End every report with: what was done, what is uncommitted, what the next phase is. Commit and push only when told.
 
@@ -28,6 +28,32 @@ which patterns it used, so a clean result is evidence and not silence.
 6. **Static reading**: a different reader on the new code (look for `except: pass`, unchecked casts, integer overflow, paths built from input, state shared between instances).
 7. **Round trip**: export then import then compare; save then load then compare.
 
+## Limits register
+
+Every limit found or written in a record is listed here with the way we will break it. A limit leaves this table when it
+is broken (say where: RESULTS id, T-id) or when it is shown to be inherent (say why). Order is by how much a builder of AI
+systems needs it, not by effort. Last reviewed 2026-12-09.
+
+| # | Limit (as stated in the record) | Plan to break it | Status |
+|---|---|---|---|
+| L1 | A certificate for old snapshots verifies only while the snapshot stays pinned: a vacuum removes the rows | self-contained bundles made at certify time | **broken** (`bundle=True`, R47, T078) |
+| L2 | Certificates are unsigned: anyone who can reach the certificate can forge a claim about it | Ed25519 signatures, checked against the RFC vectors and OpenSSL | **broken** (R47, T078); issuer trust needs `trusted_keys` / `--trust` |
+| L3 | The tokenizer is defined by Python's `re` and `str.lower`, so text outside ASCII needs the same Python minor version to verify | a portable tokenizer specification with pinned tables and test vectors, implemented in more than one language | **broken** (`annex-tok-v2`, R49, T080; engine, stdlib verifier, JavaScript, reference loop) |
+| L4 | A certified query runs the exact dense stage: the approximate (graph) stage is not certified | a certified graph search (a bound-carrying traversal whose completeness can be checked), or a certificate of the candidate set plus an exactness proof over a bounded remainder; research item | open |
+| L5 | `prior_weight > 0` (activation-weighted rerank) is not certified | certify the exact pool, include the caller's activation inputs in the certificate, recompute the rerank | open |
+| L6 | Certify costs about 5x a plain query (hybrid) and the standalone verifier needs a bundle of every row (33 MB at 20,000 rows) | per-row hashes cached at write time and a Merkle commitment over the scope, so certify costs the answer plus a small proof and bundles can be streamed or sharded | open |
+| L7 | Certified queries cannot cover product-quantised collections | an exact re-rank of the quantised candidates with a certified bound on the quantisation error | open |
+| L8 | BM25 parameters, the stop list and the stemmer are fixed in the certificate definition | parameters named in the certificate; analyzers chosen by registered, versioned definitions (other languages, other stemmers) | open (the tokenizer itself is now a specification: L3) |
+| L9 | A scoped caller learns the collection-wide sequence number through `snapshot` | per-scope sequence numbers in scoped certificates, mapped to the global one only for administrators | open |
+| L10 | All replicas of a cluster share one credential | per-node keys and mutual authentication between nodes | open |
+| L11 | Importers were not tested with a concurrent writer or a crash in the middle of an import | crash and concurrency tests for every importer, atomic import | open |
+| L12 | Hybrid fusion supports only reciprocal-rank fusion of two stages | a registry of fusion rules with certificate definitions (weighted, learned, more than two stages) | open |
+| L13 | Pure-Python signing is not constant time | sign through OpenSSL or an HSM when available (a signer interface with backends), keep the pure implementation as the portable fallback | open |
+| L14 | No key rotation, revocation or trust distribution for signing keys | a published key set with validity periods, rotation records signed by the previous key, a revocation list; `--trust` accepting a key set | open |
+| L15 | Building the index takes 2.9x hnswlib's and 2.3x FAISS's time on SIFT (RESULTS R48); a builder loading a large corpus feels this | exact kernel work (R50), then a deterministic parallel build (ADR 0010, R51) | **mostly broken**: 4.7 s -> 0.57 s (8x), faster on 16 threads than either library on 1; on equal threads still 2.3x hnswlib and 1.5x FAISS: what is left is L17 |
+| L16 | A bulk-built graph answers queries 2% to 6% slower than a sequentially built one at the same recall and the same work per query (R51); cause unproven (memory layout of the neighbour lists) | a contiguous adjacency layout (one arena, not a vector per node), which should speed every graph; then re-measure | open |
+| L17 | The per-distance cost of the canonical float64 arithmetic (widening, transposes, unfused arithmetic: about 70 cycles a row) is what separates the build, and the beam search, from the libraries' float32 SIMD | ADR 0009 point 5: a fixed-lane float32 construction distance that every instruction set emulates exactly, so the graph stays identical on every CPU; scores stay canonical. Prototype and measure recall first | open |
+
 ## Where we are
 
 Phase log (newest last). Update it at the end of each phase.
@@ -44,4 +70,11 @@ Phase log (newest last). Update it at the end of each phase.
 | 2026-12-09 | S | cluster peer and principals file as hostile input: 5 defects fixed (T073) |
 | 2026-12-09 | H | filters, text index and planner: three differential and property hunts, no defects (T074) |
 | 2026-12-09 | B | certified search for scoped callers: certificate and verification confined to the caller's own rows (T075) |
-| next | B | certified hybrid results; then D with real embedding files (SIFT, text embeddings); then H on ACORN and hybrid fusion |
+| 2026-12-09 | B+H | preparing certified hybrid results found that lexical scores depended on write history; fixed, scores are now a function of the visible documents (T076) |
+| 2026-12-09 | B | certified hybrid and text search: BM25 stage and fusion checked by two verifiers; hostile inputs found two holes, fixed (T077) |
+| 2026-12-09 | direction | the ambition and the no-permanent-limits rule written into DIRECTION.md; limits register created (L1 to L12) |
+| 2026-12-09 | B | limits L1 (self-contained bundles) and L2 (Ed25519 signatures) broken; Ed25519 checked against RFC 8032 and OpenSSL in both directions (T078) |
+| 2026-12-09 | D | the book's filtered table re-measured on real SIFT: 1.6x to 5.9x faster, 33.6x on `$or`; build time vs hnswlib and FAISS measured once, registered as L15 (T079). The book's table is stale and must be regenerated from these files before the next deploy |
+| 2026-12-09 | B | limit L3 broken: `annex-tok-v2`, a runtime-independent tokenizer specification checked in four implementations including JavaScript; a 3x slowdown found by measuring and fixed (T080) |
+| 2026-12-09 | B+H | build time: profiled (R50), exact kernel work 17% (T081), deterministic parallel build 4.7 s -> 0.57 s at equal recall (T082), two kernel defects found by its tests and fixed (T083). L15 mostly broken; L16 and L17 registered |
+| next | B | L17 faster construction distance (prototype, measure recall), L16 contiguous adjacency, L6 cheaper certificates (cached row hashes, Merkle commitment), L5 certified rerank; then D with real embedding files; then H on ACORN and hybrid fusion |

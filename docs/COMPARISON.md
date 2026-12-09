@@ -3,6 +3,8 @@
 Measured on 2026-12-04. Every figure here is in a committed file under `benchmarks/experiments/perf/` (named under each table), and the
 caveats come first because they decide how far the numbers go.
 
+**Update, 2026-12-09:** the build times in this page predate the bulk build. ANNEX now builds 20,000 SIFT vectors in 0.57 s on sixteen threads (3.9 s one vector at a time, 4.7 s when this page was written), at the same recall, with a graph that is identical for every thread count; against equally threaded hnswlib and FAISS it is still 2.3x and 1.5x slower to build. Figures, files and caveats: RESULTS R50 and R51, `perf/build-compare-bulk-sift-2026-12-09.txt`.
+
 **Read this first**
 
 - One machine (13th Gen Intel Core i5-13450HX under WSL2, AVX2, no AVX-512), one thread per engine, one query at a time through each

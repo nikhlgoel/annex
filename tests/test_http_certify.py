@@ -56,8 +56,8 @@ def test_a_tampered_certificate_is_reported_not_an_error(client):
     assert r.status_code == 200 and r.json()["ok"] is False
 
 
-def test_certify_with_text_is_a_400(client):
-    r = client.post("/v1/collections/docs/search", json={"vector": Q, "text": "x", "certify": True})
+def test_certify_with_neither_vector_nor_text_is_a_400(client):
+    r = client.post("/v1/collections/docs/search", json={"k": 3, "certify": True})
     assert r.status_code == 400
 
 

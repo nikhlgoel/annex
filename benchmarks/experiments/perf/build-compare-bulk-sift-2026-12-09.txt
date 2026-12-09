@@ -1,0 +1,27 @@
+# build time, SIFT 20,000 x 128, L2, M=16, efConstruction=200; benchmarks/baseline_sift.py --engine X with BENCH_THREADS (index build only)
+# 2026-12-09T15:25:37Z  CPU: 13th Gen Intel(R) Core(TM) i5-13450HX  load: 1.06 1.67 1.51
+# hnswlib 0.8.0 and faiss 1.16.0 under Python 3.12 (~/cmp312); annex under 3.14. ANNEX uses its bulk build (add_many) except where it says sequential.
+round 1
+  hnswlib, 1 thread                  build_s =   1.73
+  FAISS HNSW, 1 thread               build_s =   2.14
+  ANNEX, one vector at a time (before) build_s =   3.92
+  ANNEX bulk, 1 thread               build_s =   3.63
+  hnswlib, 16 threads                build_s =   0.27
+  FAISS HNSW, 16 threads             build_s =   0.42
+  ANNEX bulk, all 16 threads         build_s =   0.63
+round 2
+  hnswlib, 1 thread                  build_s =   1.65
+  FAISS HNSW, 1 thread               build_s =   2.03
+  ANNEX, one vector at a time (before) build_s =   3.94
+  ANNEX bulk, 1 thread               build_s =   3.64
+  hnswlib, 16 threads                build_s =   0.28
+  FAISS HNSW, 16 threads             build_s =   0.41
+  ANNEX bulk, all 16 threads         build_s =   0.63
+round 3
+  hnswlib, 1 thread                  build_s =   1.66
+  FAISS HNSW, 1 thread               build_s =   2.08
+  ANNEX, one vector at a time (before) build_s =   3.88
+  ANNEX bulk, 1 thread               build_s =   3.62
+  hnswlib, 16 threads                build_s =   0.27
+  FAISS HNSW, 16 threads             build_s =   0.40
+  ANNEX bulk, all 16 threads         build_s =   0.62

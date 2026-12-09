@@ -177,6 +177,11 @@ def create_app(
     promotes is limited to the scopes that principal holds (PROVE R20, ``annex.authority``), and
     by the principal's optional ``limits`` (request and write rates, record quota, largest k).
     """
+    key_file = os.environ.get("ANNEX_SIGNING_KEY_FILE")
+    if key_file and db.signing_key is None:
+        from ..signing import load_or_create
+
+        db.signing_key = load_or_create(key_file)  # certificates this server returns are signed
     app = FastAPI(
         title="Annex",
         version=__version__,
@@ -572,9 +577,11 @@ def create_app(
             "explain": body.explain,
             "strict": body.strict,
         }
-        if body.certify and body.text:
+        if body.bundle and not body.certify:
+            raise HTTPException(status_code=400, detail="bundle needs certify")
+        if body.certify and body.vector is None and not body.text:
             raise HTTPException(
-                status_code=400, detail="certify applies to a vector query without text"
+                status_code=400, detail="certify needs a vector, a text query, or both"
             )
         if principal is not None:
             max_k = principal.limits.max_k
@@ -584,6 +591,8 @@ def create_app(
                 )
             if body.certify:
                 options["certify"] = True
+                if body.bundle:
+                    options["bundle"] = True
             result = scoped(name, principal).search(
                 body.vector,
                 scopes=body.scopes,
@@ -620,6 +629,8 @@ def create_app(
             refuse_authority_field("prior_weight", body.prior_weight or None)
             if body.certify:
                 options["certify"] = True
+                if body.bundle:
+                    options["bundle"] = True
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(
@@ -638,6 +649,7 @@ def create_app(
             candidates_scanned=result.candidates_scanned,
             plan=result.plan,
             certificate=getattr(result, "certificate", None),
+            bundle=getattr(result, "bundle", None),
         )
 
     @app.post("/v1/collections/{name}/verify", tags=["search"], dependencies=auth)
@@ -645,8 +657,12 @@ def create_app(
         name: str, body: VerifyRequest, principal: Principal | None = Depends(require_auth)
     ) -> dict:
         if principal is not None:
-            return scoped(name, principal).verify(body.certificate, body.vector)
-        return collection(name).verify(body.certificate, body.vector)
+            return scoped(name, principal).verify(
+                body.certificate, body.vector, trusted_keys=body.trusted_keys
+            )
+        return collection(name).verify(
+            body.certificate, body.vector, trusted_keys=body.trusted_keys
+        )
 
     @app.post("/v1/collections/{name}/vacuum", tags=["maintenance"], dependencies=auth)
     def vacuum(name: str, principal: Principal | None = Depends(require_auth)) -> dict[str, int]:

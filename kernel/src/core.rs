@@ -111,14 +111,15 @@ fn use_avx2_lanes() -> bool {
     })
 }
 
-/// The most groups of eight rows one AVX2 pass computes together.
+/// The most quads (four rows each) one AVX2 pass computes together.
 #[cfg(target_arch = "x86_64")]
-const MAX_GROUPS: usize = 4;
+const MAX_QUADS: usize = 8;
 
-/// The canonical distances of `ks.len()` rows (at most `G * LANES`, more than `(G - 1) * LANES`) in one interleaved
-/// AVX2 pass over `G` groups. A short last group repeats the last row in its spare lanes, which are dropped.
+/// The canonical distances of `ks.len()` rows (at most `4 * H`, more than `4 * (H - 1)`) in one AVX2 pass over `H` quads. A short
+/// last quad repeats the last row in its spare lanes, which are dropped. The pass costs in proportion to the quads, not to the
+/// rows asked for, so a caller with five rows pays for two quads and a caller with three pays for one.
 #[cfg(target_arch = "x86_64")]
-fn avx2_block<const G: usize>(
+fn avx2_block<const H: usize>(
     data: &[f32],
     dim: usize,
     ks: &[u32],
@@ -128,32 +129,31 @@ fn avx2_block<const G: usize>(
     out: &mut [f64],
 ) {
     let last = ks.len() - 1;
-    let rows: [[&[f32]; LANES]; G] = std::array::from_fn(|g| {
+    let rows: [[&[f32]; 4]; H] = std::array::from_fn(|h| {
         std::array::from_fn(|i| {
-            let k = ks[(g * LANES + i).min(last)] as usize;
+            let k = ks[(h * 4 + i).min(last)] as usize;
             &data[k * dim..(k + 1) * dim]
         })
     });
     // SAFETY: the caller checked `use_avx2_lanes`, which is true only when AVX2 was detected at run time, and
     // every row and the query have `dim` elements.
-    let sums = unsafe { avx2::canon_groups::<G>(rows, query, l2) };
+    let sums = unsafe { avx2::canon_quads::<H>(rows, query, l2) };
     for (o, &sum) in out.iter_mut().zip(sums.iter().flatten()) {
         *o = finish(sum, metric);
     }
 }
 
-/// The AVX2 form of [`canon_lanes`], for `G` groups of eight rows at a time.
+/// The AVX2 form of [`canon_lanes`], for `H` quads of four rows at a time.
 ///
 /// Each row is read four floats at a time with a converting load, which widens to f64 without a shuffle, and four
 /// rows are transposed as a 4 x 4 block of doubles, so one vector holds the same coordinate of four rows. That
 /// vector is added into a vector of four running sums, one lane per row. Each lane is still its own strictly
 /// sequential chain: widen, subtract (L2), multiply, add, in index order, each operation rounded as IEEE double
 /// precision, with no fused multiply-add. So a lane holds the very bits the scalar chain of that row holds; the arithmetic is
-/// the same and only the instruction count is smaller. More than one group per call gives the processor more
-/// independent chains of additions to overlap.
+/// the same and only the instruction count is smaller. A quad is the unit of work: the time of a pass is set by how
+/// many instructions it issues (widening, shuffles for the transpose, the arithmetic), and those are per quad.
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    use super::LANES;
     use std::arch::x86_64::*;
 
     /// Transpose four rows of four doubles: `out[k]` holds element `k` of every row, row 0 first.
@@ -185,74 +185,62 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    fn run<const L2: bool, const G: usize>(
-        rows: [[&[f32]; LANES]; G],
-        q: &[f32],
-    ) -> [[f64; LANES]; G] {
+    fn run<const L2: bool, const H: usize>(rows: [[&[f32]; 4]; H], q: &[f32]) -> [[f64; 4]; H] {
         let dim = q.len();
         debug_assert!(rows.iter().flatten().all(|r| r.len() == dim));
-        // acc[g][h]: the sums of rows 4h..4h+4 of group g
-        let mut acc = [[_mm256_setzero_pd(); 2]; G];
+        // acc[h]: the sums of the four rows of quad h
+        let mut acc = [_mm256_setzero_pd(); H];
         let blocks = dim / 4;
         for b in 0..blocks {
             let j = b * 4;
-            let cols: [[[__m256d; 4]; 2]; G] = std::array::from_fn(|g| {
-                std::array::from_fn(|h| {
-                    // SAFETY: `j + 4 <= dim` and every row has `dim` elements.
-                    let load = |r: usize| unsafe {
-                        _mm256_cvtps_pd(_mm_loadu_ps(rows[g][4 * h + r].as_ptr().add(j)))
-                    };
-                    transpose4([load(0), load(1), load(2), load(3)])
-                })
+            let cols: [[__m256d; 4]; H] = std::array::from_fn(|h| {
+                // SAFETY: `j + 4 <= dim` and every row has `dim` elements.
+                let load =
+                    |r: usize| unsafe { _mm256_cvtps_pd(_mm_loadu_ps(rows[h][r].as_ptr().add(j))) };
+                transpose4([load(0), load(1), load(2), load(3)])
             });
             for k in 0..4 {
                 let qj = _mm256_set1_pd(f64::from(q[j + k]));
-                for g in 0..G {
-                    for h in 0..2 {
-                        acc[g][h] = step::<L2>(acc[g][h], cols[g][h][k], qj);
-                    }
+                for h in 0..H {
+                    acc[h] = step::<L2>(acc[h], cols[h][k], qj);
                 }
             }
         }
         for j in blocks * 4..dim {
             let qj = _mm256_set1_pd(f64::from(q[j]));
-            for g in 0..G {
-                for h in 0..2 {
-                    let r = &rows[g][4 * h..4 * h + 4];
-                    let x = _mm256_setr_pd(
-                        f64::from(r[0][j]),
-                        f64::from(r[1][j]),
-                        f64::from(r[2][j]),
-                        f64::from(r[3][j]),
-                    );
-                    acc[g][h] = step::<L2>(acc[g][h], x, qj);
-                }
+            for h in 0..H {
+                let r = &rows[h];
+                let x = _mm256_setr_pd(
+                    f64::from(r[0][j]),
+                    f64::from(r[1][j]),
+                    f64::from(r[2][j]),
+                    f64::from(r[3][j]),
+                );
+                acc[h] = step::<L2>(acc[h], x, qj);
             }
         }
-        let mut out = [[0.0f64; LANES]; G];
-        for (o, sums) in out.iter_mut().zip(acc) {
-            for (h, v) in sums.into_iter().enumerate() {
-                // SAFETY: `o` holds eight f64, room for the four stored at offset `4 * h`.
-                unsafe { _mm256_storeu_pd(o.as_mut_ptr().add(4 * h), v) };
-            }
+        let mut out = [[0.0f64; 4]; H];
+        for (o, v) in out.iter_mut().zip(acc) {
+            // SAFETY: `o` holds four f64, room for the four stored.
+            unsafe { _mm256_storeu_pd(o.as_mut_ptr(), v) };
         }
         out
     }
 
-    /// The canonical sums of `G` groups of eight rows (`l2` picks squared L2 or the inner product).
+    /// The canonical sums of `H` quads of four rows (`l2` picks squared L2 or the inner product).
     ///
     /// # Safety
     /// The CPU must support AVX2, and `q` and every row must have the same length.
     #[target_feature(enable = "avx2")]
-    pub unsafe fn canon_groups<const G: usize>(
-        rows: [[&[f32]; LANES]; G],
+    pub unsafe fn canon_quads<const H: usize>(
+        rows: [[&[f32]; 4]; H],
         q: &[f32],
         l2: bool,
-    ) -> [[f64; LANES]; G] {
+    ) -> [[f64; 4]; H] {
         if l2 {
-            run::<true, G>(rows, q)
+            run::<true, H>(rows, q)
         } else {
-            run::<false, G>(rows, q)
+            run::<false, H>(rows, q)
         }
     }
 
@@ -340,14 +328,17 @@ pub fn canon_gather(
     let l2 = metric == Metric::L2;
     #[cfg(target_arch = "x86_64")]
     if use_avx2_lanes() {
-        // Each row's sum is a chain of dependent additions, so a pass takes about as long for 8 rows as for 32: one
-        // pass over as many groups as the batch needs (up to `MAX_GROUPS`) costs less than one pass per group.
-        for (ks, slot) in keys.chunks(MAX_GROUPS * LANES).zip(out.chunks_mut(MAX_GROUPS * LANES)) {
-            match ks.len().div_ceil(LANES) {
+        // One pass over as many quads as the batch needs (up to `MAX_QUADS`); the time of a pass follows the quads.
+        for (ks, slot) in keys.chunks(MAX_QUADS * 4).zip(out.chunks_mut(MAX_QUADS * 4)) {
+            match ks.len().div_ceil(4) {
                 1 => avx2_block::<1>(data, dim, ks, query, l2, metric, slot),
                 2 => avx2_block::<2>(data, dim, ks, query, l2, metric, slot),
                 3 => avx2_block::<3>(data, dim, ks, query, l2, metric, slot),
-                _ => avx2_block::<4>(data, dim, ks, query, l2, metric, slot),
+                4 => avx2_block::<4>(data, dim, ks, query, l2, metric, slot),
+                5 => avx2_block::<5>(data, dim, ks, query, l2, metric, slot),
+                6 => avx2_block::<6>(data, dim, ks, query, l2, metric, slot),
+                7 => avx2_block::<7>(data, dim, ks, query, l2, metric, slot),
+                _ => avx2_block::<8>(data, dim, ks, query, l2, metric, slot),
             }
         }
         return Ok(());
@@ -559,23 +550,23 @@ mod tests {
         a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
     }
 
-    /// The AVX2 sums of `G` groups of eight rows against the scalar definition of each row: `(avx2, scalar)` pairs.
+    /// The AVX2 sums of `H` quads of four rows against the scalar definition of each row: `(avx2, scalar)` pairs.
     #[cfg(target_arch = "x86_64")]
-    fn avx2_against_scalar<const G: usize>(
+    fn avx2_against_scalar<const H: usize>(
         data: &[f32],
         d: usize,
         q: &[f32],
         l2: bool,
     ) -> Vec<(f64, f64)> {
         let row = |r: usize| &data[r * d..(r + 1) * d];
-        let rows: [[&[f32]; LANES]; G] =
-            std::array::from_fn(|g| std::array::from_fn(|i| row(g * LANES + i)));
+        let rows: [[&[f32]; 4]; H] =
+            std::array::from_fn(|h| std::array::from_fn(|i| row(h * 4 + i)));
         // SAFETY: the callers check for AVX2, and every row and the query have `d` elements.
-        let got = unsafe { avx2::canon_groups::<G>(rows, q, l2) };
-        (0..G * LANES)
+        let got = unsafe { avx2::canon_quads::<H>(rows, q, l2) };
+        (0..H * 4)
             .map(|r| {
                 let want = if l2 { canon_l2(row(r), q) } else { canon_dot(row(r), q) };
-                (got[r / LANES][r % LANES], want)
+                (got[r / 4][r % 4], want)
             })
             .collect()
     }
@@ -608,14 +599,17 @@ mod tests {
                 let all = [
                     avx2_against_scalar::<1>(&data, d, &q, l2),
                     avx2_against_scalar::<2>(&data, d, &q, l2),
+                    avx2_against_scalar::<3>(&data, d, &q, l2),
                     avx2_against_scalar::<4>(&data, d, &q, l2),
+                    avx2_against_scalar::<5>(&data, d, &q, l2),
+                    avx2_against_scalar::<8>(&data, d, &q, l2),
                 ];
-                for (groups, pairs) in [1, 2, 4].iter().zip(&all) {
+                for (quads, pairs) in [1, 2, 3, 4, 5, 8].iter().zip(&all) {
                     for (r, (got, want)) in pairs.iter().enumerate() {
                         assert_eq!(
                             got.to_bits(),
                             want.to_bits(),
-                            "d={d} l2={l2} G={groups} row={r}"
+                            "d={d} l2={l2} quads={quads} row={r}"
                         );
                     }
                 }
@@ -658,7 +652,7 @@ mod tests {
             let data: Vec<f32> = (0..d * LANES * 2).map(|_| pick(&mut s)).collect();
             let q: Vec<f32> = (0..d).map(|_| pick(&mut s)).collect();
             for l2 in [true, false] {
-                for (g, w) in avx2_against_scalar::<2>(&data, d, &q, l2) {
+                for (g, w) in avx2_against_scalar::<4>(&data, d, &q, l2) {
                     assert!(same_value(g, w), "l2={l2}: {g:e} against {w:e}");
                 }
             }

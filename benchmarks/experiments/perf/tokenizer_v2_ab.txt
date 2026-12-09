@@ -1,0 +1,7 @@
+# tokenizer speed, 8,000 documents of 60 words (ASCII with some non-ASCII words), alternating; OLD = HEAD 0a74728 (regex \w and str.lower), NEW = annex-tok-v2
+OLD   mp/oldtree:    28.0 us/doc  (2.12 M tokens/s)
+NEW   atan/annex:    32.9 us/doc  (1.81 M tokens/s)
+OLD   mp/oldtree:    27.1 us/doc  (2.19 M tokens/s)
+NEW   atan/annex:    33.2 us/doc  (1.79 M tokens/s)
+OLD   mp/oldtree:    26.9 us/doc  (2.21 M tokens/s)
+NEW   atan/annex:    33.7 us/doc  (1.76 M tokens/s)
