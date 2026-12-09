@@ -572,11 +572,6 @@ def create_app(
             "explain": body.explain,
             "strict": body.strict,
         }
-        if body.certify and principal is not None:
-            raise HTTPException(
-                status_code=400,
-                detail="certify is not available to scoped callers yet: a certificate names the whole scope it was computed over",
-            )
         if body.certify and body.text:
             raise HTTPException(
                 status_code=400, detail="certify applies to a vector query without text"
@@ -587,6 +582,8 @@ def create_app(
                 raise HTTPException(
                     status_code=400, detail=f"k exceeds this principal's max_k of {max_k}"
                 )
+            if body.certify:
+                options["certify"] = True
             result = scoped(name, principal).search(
                 body.vector,
                 scopes=body.scopes,
@@ -648,9 +645,7 @@ def create_app(
         name: str, body: VerifyRequest, principal: Principal | None = Depends(require_auth)
     ) -> dict:
         if principal is not None:
-            raise HTTPException(
-                status_code=400, detail="verify is not available to scoped callers yet"
-            )
+            return scoped(name, principal).verify(body.certificate, body.vector)
         return collection(name).verify(body.certificate, body.vector)
 
     @app.post("/v1/collections/{name}/vacuum", tags=["maintenance"], dependencies=auth)
