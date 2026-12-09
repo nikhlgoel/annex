@@ -132,13 +132,15 @@ def _canonical_py(x: np.ndarray, q: np.ndarray, metric: Metric) -> float:
     return -s if metric is Metric.DOT else 1.0 - s
 
 
-def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[str, Any]:
+def verify_certificate(
+    col: Collection, cert: dict[str, Any], vector, confine: dict | None = None
+) -> dict[str, Any]:
     """Check ``cert`` for ``vector`` against the rows of ``col``, without the search path. Returns a report;
     ``report["ok"]`` is true only if every check passed. A certificate is untrusted input: whatever is wrong with
     it (missing fields, wrong types) gives ``ok`` false and a reason, never an exception."""
     checks: list[tuple[str, bool, str]] = []
     try:
-        return _verify(col, cert, vector, checks)
+        return _verify(col, cert, vector, checks, confine)
     except (
         KeyError,
         TypeError,
@@ -153,7 +155,11 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
 
 
 def _verify(
-    col: Collection, cert: dict[str, Any], vector, checks: list[tuple[str, bool, str]]
+    col: Collection,
+    cert: dict[str, Any],
+    vector,
+    checks: list[tuple[str, bool, str]],
+    confine: dict | None = None,
 ) -> dict[str, Any]:
 
     def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -189,12 +195,18 @@ def _verify(
     ):
         return report
     filt = compile_filter(cert.get("filter"))
+    # a confined verifier (a tenant's) only ever sees the rows it may read, whatever filter the certificate names
+    fence = compile_filter(confine) if confine else None
 
     # the scope, from the version table alone
     with col._lock:
         rows: list[tuple[str, int, np.ndarray]] = []
         for key, ver in col._versions.items():
-            if ver.born <= snap < ver.dead and (filt.is_trivial or filt.predicate(ver.metadata)):
+            if (
+                ver.born <= snap < ver.dead
+                and (filt.is_trivial or filt.predicate(ver.metadata))
+                and (fence is None or fence.predicate(ver.metadata))
+            ):
                 rows.append(
                     (ver.doc_id, ver.born, np.array(col._index.space.get(key), dtype=np.float32))
                 )
@@ -271,16 +283,23 @@ def _verify(
     return report
 
 
-def export_proof_bundle(col: Collection, cert: dict[str, Any], vector) -> dict[str, Any]:
+def export_proof_bundle(
+    col: Collection, cert: dict[str, Any], vector, confine: dict | None = None
+) -> dict[str, Any]:
     """Everything ``tools/verify_certificate.py`` needs, as plain JSON: the certificate, the query as stored, and every row of
     the certified scope (id, birth sequence, the stored float32 vector). The standalone verifier imports nothing from ANNEX."""
     q = col._prepare(vector)
     snap = int(cert["snapshot"])
     filt = compile_filter(cert.get("filter"))
+    fence = compile_filter(confine) if confine else None
     rows = []
     with col._lock:
         for key, ver in col._versions.items():
-            if ver.born <= snap < ver.dead and (filt.is_trivial or filt.predicate(ver.metadata)):
+            if (
+                ver.born <= snap < ver.dead
+                and (filt.is_trivial or filt.predicate(ver.metadata))
+                and (fence is None or fence.predicate(ver.metadata))
+            ):
                 vec = np.array(col._index.space.get(key), dtype=np.float32)
                 rows.append(
                     {"id": ver.doc_id, "born": int(ver.born), "vector": [float(v) for v in vec]}
