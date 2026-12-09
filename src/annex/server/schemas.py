@@ -110,6 +110,9 @@ class SearchRequest(BaseModel):
     )
     include_vectors: bool = False
     explain: bool = True
+    #: answer exactly and return a certificate that ``/verify`` (or tools/verify_certificate.py) can check; a vector
+    #: query only, and not for scoped callers yet
+    certify: bool = False
     strict: bool = (
         False  # unknown fields, type and case mismatches become 400s instead of diagnostics
     )
@@ -140,6 +143,12 @@ class SearchResponse(BaseModel):
     took_ms: float
     candidates_scanned: int
     plan: dict[str, Any] = Field(default_factory=dict)
+    certificate: dict[str, Any] | None = None
+
+
+class VerifyRequest(BaseModel):
+    certificate: dict[str, Any]
+    vector: list[FiniteFloat]
 
 
 class ErrorResponse(BaseModel):

@@ -323,7 +323,47 @@ class RaftNode:
     # ------------------------------------------------------------------
     # RPC handling
     # ------------------------------------------------------------------
+    def _admissible(self, msg: Message) -> bool:
+        """A peer holding the cluster key can still lie. Messages from outside the membership, that speak in another node's
+        name, or whose entries break the log's own shape are dropped before they touch any state."""
+        payload, src = msg.payload, msg.src
+        if not isinstance(
+            payload,
+            RequestVote
+            | RequestVoteReply
+            | AppendEntries
+            | AppendEntriesReply
+            | InstallSnapshot
+            | InstallSnapshotReply,
+        ):
+            return True  # not a protocol message: handle() reports it
+        if src not in self.members:
+            return False  # a stranger, or a server that was removed, does not lead, ask for votes or vouch for followers
+        if isinstance(payload, RequestVote):
+            return payload.candidate_id == src and payload.term >= 0
+        if isinstance(payload, RequestVoteReply):
+            return payload.voter == src
+        if isinstance(payload, AppendEntriesReply):
+            return payload.follower == src
+        if isinstance(payload, InstallSnapshotReply):
+            return payload.follower == src
+        if isinstance(payload, InstallSnapshot):
+            return payload.leader_id == src
+        if isinstance(payload, AppendEntries):
+            if payload.leader_id != src or payload.prev_log_index < 0 or payload.leader_commit < 0:
+                return False
+            # entries continue the log one index at a time, never go back in term, and cannot come from a term after the
+            # message's own
+            index, term = payload.prev_log_index, payload.prev_log_term
+            for e in payload.entries:
+                if e.index != index + 1 or e.term < term or e.term > payload.term:
+                    return False
+                index, term = e.index, e.term
+        return True
+
     def handle(self, msg: Message, now: int) -> list[Message]:
+        if not self._admissible(msg):
+            return []
         payload = msg.payload
         if isinstance(payload, RequestVote):
             return self._on_request_vote(msg.src, payload, now)
@@ -406,14 +446,19 @@ class RaftNode:
                 if is_config(entry.command):
                     self._adopt_members(entry.command[CONFIG_KEY])
 
+        # Only what this message proved we hold may be committed: up to its last entry, not up to the end of our own log,
+        # whose tail past that point can be stale (left over from an older term) and unknown to the leader.
+        last_new = ae.prev_log_index + len(ae.entries)
         if ae.leader_commit > self.commit_index:
-            self.commit_index = min(ae.leader_commit, self.last_index)
+            self.commit_index = max(self.commit_index, min(ae.leader_commit, last_new))
             self._apply_committed()
         return [
             Message(
                 self.id,
                 src,
-                AppendEntriesReply(self.current_term, True, self.id, self.last_index),
+                # the match is what this message proved, not the length of our log: a stale tail past it is not
+                # replicated, and the leader must not count it towards a quorum
+                AppendEntriesReply(self.current_term, True, self.id, last_new),
             )
         ]
 
@@ -424,8 +469,10 @@ class RaftNode:
         if self.role is not Role.LEADER:
             return []
         if reply.success:
-            self.match_index[reply.follower] = reply.match_index
-            self.next_index[reply.follower] = reply.match_index + 1
+            # a delayed or duplicated reply must not move the match backwards
+            match = max(self.match_index.get(reply.follower, 0), reply.match_index)
+            self.match_index[reply.follower] = match
+            self.next_index[reply.follower] = match + 1
             self._advance_commit()
             return []
         self.next_index[reply.follower] = max(
@@ -478,7 +525,11 @@ class RaftNode:
         self.leader_id = snap.leader_id
         self._election_deadline = self._new_deadline(now)
 
-        if snap.last_included_index > self.snapshot_index:
+        # a snapshot of a state older than what this replica has committed would roll its state machine back
+        if (
+            snap.last_included_index > self.snapshot_index
+            and snap.last_included_index > self.commit_index
+        ):
             keep = [e for e in self.log if e.index > snap.last_included_index]
             matches = self.term_at(snap.last_included_index) == snap.last_included_term
             self.log = keep if matches else []
@@ -524,6 +575,7 @@ class RaftNode:
             self.last_applied += 1
             entry = self.entry_at(self.last_applied)
             if entry is None:  # pragma: no cover - defensive
+                self.last_applied -= 1  # never step over an entry that is not there
                 break
             if is_config(entry.command):
                 continue  # membership was adopted on append; not state-machine work

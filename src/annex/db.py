@@ -42,7 +42,12 @@ from typing import Any, cast
 
 import numpy as np
 
-from .certify import build_certificate, require_certifiable, verify_certificate
+from .certify import (
+    build_certificate,
+    export_proof_bundle,
+    require_certifiable,
+    verify_certificate,
+)
 from .config import CollectionConfig, StorageConfig, check_name
 from .errors import (
     ConflictError,
@@ -1163,6 +1168,11 @@ class Collection:
         """Check a certificate from ``search(..., certify=True)`` for ``vector``, by arithmetic the search
         did not do (see :mod:`annex.certify`). Returns a report; ``report["ok"]`` says whether every check held."""
         return verify_certificate(self, certificate, vector)
+
+    def export_proof_bundle(self, certificate: dict, vector) -> dict:
+        """The certificate, the query and every row of its scope as plain JSON, for ``tools/verify_certificate.py``: a verifier
+        that uses only the Python standard library and shares no code with ANNEX."""
+        return export_proof_bundle(self, certificate, vector)
 
     def ids_where(self, field: str, value: Any) -> list[DocId]:
         """Ids of current documents whose metadata ``field`` equals ``value``."""
