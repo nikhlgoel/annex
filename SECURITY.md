@@ -304,3 +304,7 @@ Rust kernel's dependencies are audited on the same schedule.
 - A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41); the schedule explorer in `benchmarks/experiments/hunt/raft_explore.py` is the standing check.
 - A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error. All replicas still share one cluster credential (a holder can impersonate any member's name; per-node keys are not built).
 
+## Signing keys (certificates)
+
+A server that signs certificates holds an Ed25519 seed (`ANNEX_SIGNING_KEY_FILE`, 64 hex digits, created with mode 0600). Anyone who reads that file can issue certificates in the server's name; keep it out of backups that others can read, out of the data directory that is shared, and out of version control. A key file readable by group or others is refused at load. A signature made with a key the certificate names itself proves only that the certificate was not altered; to prove who issued it, give verifiers the public key out of band and have them check with `--trust` or `trusted_keys`. The pure-Python signer is not constant time (register L13); rotation and revocation are not built yet (L14).
+

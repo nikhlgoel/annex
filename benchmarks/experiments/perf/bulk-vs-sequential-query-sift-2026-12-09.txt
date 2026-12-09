@@ -1,0 +1,5 @@
+sequential avg degree l0 25.83  levels 5  distance_calls (build) 94094355
+bulk       avg degree l0 25.84  levels 5  distance_calls (build) 84613562
+ef= 32  sequential   27832 q/s (595 dist/query)   bulk   26778 q/s (596 dist/query)   ratio 0.962
+ef= 64  sequential   19086 q/s (938 dist/query)   bulk   18540 q/s (939 dist/query)   ratio 0.971
+ef=128  sequential   10494 q/s (1480 dist/query)   bulk   10030 q/s (1480 dist/query)   ratio 0.956

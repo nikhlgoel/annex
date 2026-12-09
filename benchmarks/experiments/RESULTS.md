@@ -1884,3 +1884,147 @@ Known and stated, not fixed:
 - `snapshot` is the collection's global sequence number, so a caller learns roughly how many writes the whole collection has had; hits already show `version`, which is the same counter. Hiding it would need per-scope sequence numbers.
 - Certificates are not signed; hybrid (text) results are not certified.
 
+## R45: a document's lexical score depended on the write history (T076; `tests/test_lexical_history.py`, `benchmarks/experiments/hunt/lexical_history.py`, `perf/lexical_stats_ab.txt`)
+
+**Found while preparing certified hybrid results.** A certificate must say "this answer is a function of the rows in the scope"; for the text stage it was not. The BM25 index kept the postings of superseded and deleted versions until `vacuum`, and its `N`, `avgdl` and `df` (collection-wide and per scope) counted them. Results excluded the dead rows, but they were scored with statistics that included them. The R43 hunt compared the incremental index with a recomputation over *its own* documents, so it could not see this; the pattern that finds it compares the engine with a fresh build of the same live documents.
+
+Probe (`lexical_history.py`): the same three live documents, built fresh, and built after five superseded versions, two deletions and a document that came and went. Query "alpha beta": `d0` scored 1.450833 fresh and **2.437940** with history, `d1` 0.390192 and 0.167237 (the index held 9 documents, the collection 3). After `vacuum` the history build gave 1.450833 again; and the index is rebuilt from live rows when a database is opened, so scores also changed across a restart. A tenant's scores (scoped statistics) had the same dependence on its own and on nobody else's history: no cross-tenant leak (R20 holds), but the same repeatability failure.
+
+Fix: `BM25Index.uncount(key)`, called where a version dies (supersede, delete, transaction delete): the version stays in the postings (an older snapshot may read it) but leaves `N`, `avgdl` and `df`, collection-wide and per group. A reader at an older snapshot passes `universe`, the keys visible at that snapshot, and gets the statistics of exactly that set (an O(versions) scan, only for non-current snapshots). `remove` (vacuum, erase) is unchanged in effect.
+
+Tests (45): fresh, history, vacuumed and reopened give identical lexical and hybrid results (exact float equality); scoped statistics are history-independent; a snapshot read after later deletes, updates and inserts equals a fresh database holding exactly what the snapshot could see; and 40 random add/uncount/remove sequences agree with a recomputation over the counted documents, with and without a `universe`, and the two paths agree exactly when nothing is uncounted. **Fails on the old behaviour:** with `uncount` made a no-op, 32 of the 45 fail (the four engine tests and 28 of the 40 random sequences). Cost: alternating A/B, 20,000 documents with 20% updated, 3-word queries: old 8.7 to 10.4 ms, new 9.9 to 10.1 ms per query, no measurable difference (`perf/lexical_stats_ab.txt`). Full suite: 1595 passed, 1 skipped.
+
+Consequence for the roadmap: with lexical scores a pure function of the visible documents, a certificate for the text stage can be stated and checked; that is the next step.
+
+## R46: certified hybrid and text search (T077; `src/annex/certify_hybrid.py`, `tests/test_certified_hybrid.py`, `perf/certified_hybrid.txt`)
+
+`search(vector, text=..., certify=True)`, text alone, and the same for scoped callers and over HTTP, now return a certificate (`claim: "exact_hybrid"`). It says: the answer is the reciprocal-rank fusion of the exact top-F dense hits and the exact top-F BM25 hits of this scope, at this snapshot. Three parts:
+
+1. **dense**: an ordinary `exact_top_k` certificate with `k = F`, F being the fetch depth (`oversample`), checked as before;
+2. **lexical**: the BM25 top-F, with the *corpus* its statistics come from (every visible document with text the caller may read, whatever the filter) named by a digest of `(id, birth)` and of the texts, and the *candidates* (corpus rows that pass the filter) by a digest of `(id, birth)`. The verifier recomputes every candidate's score from its text with `annex-bm25-v1` (and tokenizer `annex-tok-v1`, defined in the module and re-implemented in `tools/verify_certificate.py`), and fails if a candidate left out scores above the last hit. Scores compare to a relative 1e-12 (`math.log` may differ by an ulp between C libraries); ties within it are reported;
+3. **fusion**: the answer is recomputed from the two certified lists by the stated rule, exactly (including the cases where one stage is empty: dense scores alone, or lexical scores alone).
+
+A certified hybrid query answers with an exact dense stage whatever the index would have done; the answer equals the uncertified one on a flat collection (tested for all three metrics). A scoped caller's certificate records the corpus filter (their read clause), so the corpus, the candidates and every export are confined to what the verifier may read, as in R44; a foreign caller's verify fails and its bundle is empty.
+
+Tests (64 in the new file): hybrid, text-only, filtered, deep-fetch, weighted and empty-lexical claims verify, in the library and in the stdlib-only verifier (separate process); 11 kinds of tampering (final order, a lexical score, a dropped or swapped lexical hit, the corpus and text digests, the candidate count, `rrf_k`, weights, the query text, the dense order) fail both verifiers; altering a bundle's text, dropping a row or editing a vector fails the standalone one; a pinned snapshot keeps verifying after later writes and a vacuum, and a claim made about an older snapshot (statistics of exactly what it could see) verifies; 12 seeds of 15 random queries (random filters, weights, `rrf_k`, depth, 1 to 150 documents with updates) all verify; the verifier catches an engine whose fusion is off by one or whose lexical stage drops its best hit (monkeypatched); hostile certificates never raise and never verify, over HTTP too.
+
+**Zero trust, both directions.** (a) With the R45 defect put back (`uncount` a no-op), all 12 random hybrid tests fail: the verifier would have caught that defect the day it was written. (b) The hostile-input tests found two holes, both fixed with a test that fails on the old code: `verify` raised the engine's own `QueryError` for a certificate whose `filter` is garbage (now a failed check), and a bad `rrf_k` (negative: division by zero; NaN, infinity, a string, a boolean) crashed `search` itself, so it is now validated (`QueryError`), and ZeroDivisionError and other arithmetic errors during verification are failed checks.
+
+Cost (`perf/certified_hybrid.txt`; 20,000 documents, 64 dimensions, cosine, 40-word texts, 3-word queries, ratios within one run, three alternating rounds): a certified hybrid query takes 61 to 77 ms against 12 to 16 ms for the plain one (**4.5x to 5.3x**): the exact dense stage, plus building the corpus and candidate digests and hashing the texts on every query. In-library verification 0.70 s, the standalone verifier 1.26 s over a 33 MB bundle; the certificate is 3.2 kB. Not optimised: caching per-row hashes (the same item as for dense certificates) would take most of the certify cost away.
+
+Stated limits:
+- the tokenizer is defined by Python's `re` and `str.lower`: for text outside ASCII, verify with the same Python minor version;
+- BM25 parameters and the tokenizer are fixed (`k1 = 1.2`, `b = 0.75`, default analyzer); a collection that changes them must say so in a new definition label;
+- certificates are not signed; `prior_weight > 0` and ANN dense stages are not certified (a certified query runs the exact dense stage instead).
+
+## R47: signed certificates and self-contained bundles: limits L1 and L2 broken (T078; `src/annex/ed25519.py`, `src/annex/signing.py`, `tests/test_signed_and_bundled.py`, `perf/signing_cost.txt`)
+
+Two limits written down in R44 to R46 (an old certificate verifies only while its rows are kept; certificates are unsigned) were taken from the footnotes into the limits register (`docs/PHASES.md`) and broken.
+
+**L2, who says so.** A certificate can now carry an Ed25519 signature: `annex-certificate-signature/1`, a fixed prefix followed by the canonical JSON (sorted keys, no spaces, ASCII, no NaN) of the certificate without its `signature` member. `db.signing_key = SigningKey(...)` (or the server's `ANNEX_SIGNING_KEY_FILE`, created `0600` on first use, refused if group- or world-readable) signs every certified result, scoped and hybrid ones included. `verify(..., trusted_keys=[public key hex])`, the HTTP `/verify` field `trusted_keys`, and `tools/verify_certificate.py --trust <public key>` separate **integrity** (a key the certificate names itself) from **origin** (a key the verifier holds): a forger who signs a valid certificate with their own key passes the first and fails the second, as does an unsigned certificate.
+
+The Ed25519 is the RFC 8032 construction in pure Python, standard library only, in the engine and, separately, in the standalone verifier (which still imports only `hashlib`, `json`, `math`, `re`, `struct`, `sys`). Hand-written cryptography is accepted here only because it is checked three ways: the RFC test vectors; **OpenSSL 3.5, an independent implementation, in both directions** over random keys and messages of 1 to 1000 bytes (our bytes equal theirs, since Ed25519 is deterministic; theirs verify here; ours verify there); and the two copies against each other on random certificates. Malformed keys and signatures (wrong lengths, points off the curve, `s >= L` malleable forms, any flipped bit) are invalid, never exceptions. Cost: 4 to 6 ms to sign and 4.3 to 4.6 ms to verify a certificate in pure Python (`perf/signing_cost.txt`), small next to the 60 ms of a certified hybrid query.
+
+**L1, verifiable later.** `search(..., certify=True, bundle=True)` (HTTP: `"bundle": true`) returns `result.bundle`, the certificate plus every row of its scope, made while a snapshot pins those rows, so a concurrent write and vacuum cannot remove one. A bundle is verified with `tools/verify_certificate.py` and **no database**: the test deletes every row, writes another, vacuums, and then the library verifier says no while the bundle still verifies. Scoped callers get bundles confined to the rows they may read.
+
+Tests (24 in `tests/test_signed_and_bundled.py`): RFC vectors; six OpenSSL cross-checks; malformed inputs and every flipped bit; key objects do not print or pickle the seed; key files (mode, reload, bad content, loose permissions); signed dense and hybrid certificates; an unsigned database still verifies, but fails a required issuer; nine kinds of change to a signed certificate (including a swapped public key, a forged `key_id`, a stripped signature) break it; the forger case; canonical bytes independent of key order; hostile signature members and hostile `trusted_keys` never raise; the standalone verifier with and without `--trust`, tampered and unsigned; scoped and HTTP paths. **Fail on broken code:** with the signature check made to always pass, `test_any_change_to_a_signed_certificate_breaks_it` fails; with the `s < L` check removed, `test_malformed_inputs_are_invalid_never_errors` fails; with `key_id` unbound from the public key, the change test fails. Full suite: 1683 passed, 1 skipped.
+
+What this does not settle, now in the register as new limits: signing is not constant time (L13); keys have no rotation, revocation or trust-distribution story yet (L14); a bundle is as large as the scope (L6, unchanged). The concurrency test for bundles (writes and vacuums racing 25 certified searches) is probabilistic: it passed, but a pass cannot prove the absence of a race; the argument is the pin.
+
+## R48: the filtered-search table of the book, re-measured on real SIFT, and a one-time build-time comparison (T079; `perf/filtered-e2e-sift-*-2026-12-09-run*.json`, `perf/build-compare-sift-2026-12-09.txt`)
+
+The filtered-search table in the book (`benchmarks/filtered-e2e-before-n20000.json` and `filtered-e2e-n20000.json`, SIFT 20,000 x 128, L2, 100 queries, k = 10, 2 December) predates the native kernel. It was re-measured today on the same data (ann-benchmarks `sift-128-euclidean.hdf5`, 525,128,288 bytes, SHA-256 `dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984`, kept outside the repo in `~/data`) with the same script, three runs of the current code alternating with two runs of the Stage-1 code (commit `dd1fac3`, the book's "after") on the same machine, so the machine's drift is separated from the code's change. The Stage-1 code cannot use today's native kernel (its interface changed), so it ran with the native kernel blocked, which is the condition of the December numbers.
+
+**Drift first.** The December figures are not reproducible on today's machine: the Stage-1 code, unchanged, now takes 12.77 ms for the `$or` case (book: 24.97) and ingests in 50 to 51 s (book: 95 to 98 s). Compare only inside the table's "today" columns.
+
+Median ms per query (current: 3 runs; Stage-1 today: 2 runs; recall in every row 1.000 except the no-filter row, 0.999, in both):
+
+| case | book before | book after | Stage-1 today | **current** | speed-up vs Stage-1 | strategy now (was) |
+|---|---|---|---|---|---|---|
+| no filter | 1.74 | 1.78 | 1.16 | **0.25** | 4.6x | graph |
+| 50%, equality | 26.11 | 3.32 | 2.04 | **0.49** | 4.2x | graph, traverse |
+| 50%, range | 27.65 | 3.67 | 2.08 | **0.35** | 5.9x | graph, traverse |
+| 10%, range | 22.92 | 3.07 | 1.62 | **0.40** | 4.1x | exact scan |
+| 2%, range | 19.83 | 0.74 | 0.39 | **0.18** | 2.2x | exact scan |
+| 1%, equality | 19.61 | 0.47 | 0.26 | **0.15** | 1.7x | exact scan |
+| 0.5%, two equalities | 28.76 | 0.51 | 0.28 | **0.17** | 1.6x | exact scan |
+| 7%, `$or` (no index) | 47.98 | 24.97 | 12.77 | **0.38** | **33.6x** | **exact scan** (was the acorn graph walk) |
+
+Collection ingest of the 20,000 rows: 4.0 to 4.1 s now (3 runs), 50 to 51 s for the Stage-1 code today, 95 to 98 s in the book. The `$or` row changed the most because the planner now answers a 7% unindexed filter by an exact scan, which the native kernel makes cheaper than the graph walk. Not separated here: how much of the 4x to 6x across the other rows is the native kernel and how much is later work on the planner and masks; this run compares whole versions.
+
+**Build time, one time (the owner asked for it once; yardstick, not a goal: DIRECTION).** Index build only, same SIFT subsample, M = 16, efConstruction = 200, one thread, engines alternating over three rounds, idle machine (`perf/build-compare-sift-2026-12-09.txt`):
+
+| engine | build (s), 3 rounds | median | vs ANNEX |
+|---|---|---|---|
+| hnswlib 0.8.0 | 1.73, 1.64, 1.64 | 1.64 | ANNEX 2.86x slower (2.76 to 2.88) |
+| FAISS 1.16.0 `IndexHNSWFlat` | 2.15, 2.07, 2.08 | 2.08 | ANNEX 2.27x slower (2.22 to 2.27) |
+| ANNEX native graph | 4.78, 4.69, 4.73 | 4.73 | |
+
+Resident memory of the built index: hnswlib 17.3 MB, FAISS 26.8 MB, ANNEX 24.5 MB. Caveats: hnswlib and FAISS ran under Python 3.12 and ANNEX under 3.14 (as in `docs/COMPARISON.md`); the ANNEX figure includes a Python call per vector (`idx.add`) where the libraries add the whole array in one native call, so it measures the Python binding as much as the graph; the earlier clustered-data comparison (2026-12-04) gave 2.15x to 2.60x hnswlib and 1.5x to 1.75x FAISS, so on SIFT the gap to FAISS is wider. This gap is registered as L15.
+
+## R49: a tokenizer that depends on no runtime: limit L3 broken (T080; `spec/`, `src/annex/text/tables_v2.py`, `tests/test_tokenizer_v2.py`, `perf/tokenizer_v2_ab.txt`)
+
+R46 stated that text certificates were checkable only with "the same Python minor version" because the tokenizer was Python's `re` `\w` class and `str.lower()`, whose Unicode data differs between Python releases. That is not an acceptable base for a verifier that is meant to be written in any language, so it was replaced by a definition, `annex-tok-v2`, in `spec/TOKENIZER.md`:
+
+- the **data** is two tables frozen once from Unicode 16.0.0 (`spec/tokenizer-v2.json`: 770 word-character ranges, the code points for which `str.isalnum()` holds, and 1,460 lower-case mappings), generated by `tools/gen_tokenizer_tables.py`;
+- the **rules** are four short steps: lower-case code point by code point, split on runs of word characters plus `_` and `'`, drop the stop words, stem by suffix. There are deliberately no context rules: `Σ` is always `σ` (Python's own `str.lower()` would give `ς` at the end of a word), `U+0130` becomes `i` and `U+0307`.
+
+It is implemented four times, and all four agree on 1,836 shared vectors (`spec/tokenizer-v2-vectors.json`, 8,973 tokens, built from the awkward corners: astral letters that have lower-case forms, dotted capital I, final sigma, combining marks, other scripts' digits, fullwidth forms, the apostrophe `U+2019`, controls): the engine; the standard-library verifier, which carries the tables as a generated block; **a JavaScript implementation (`spec/tokenizer_v2.js`, Node, no dependencies), the first piece of ANNEX in a second language**; and a plain loop written straight from the specification in the test. 3,200 more random strings agree across the Python implementations, 6,000 random ASCII strings agree on the fast path, and the tables in the engine, the JSON and the verifier are compared for identity. On a Python whose Unicode is 16.0.0 the tables are also compared with that Python's own, over all 1,114,112 code points.
+
+Certificates name `annex-tok-v2` (`lexical.tokenizer`); a certificate naming any other tokenizer fails to verify. Certificates over Greek, Turkish, Japanese, Arabic-Indic, fullwidth and Deseret text verify in the library and in the standalone tool. No certificates exist in the wild that named `annex-tok-v1`.
+
+**Zero trust.** On the first version (before the fast paths), tests failed when the engine lower-cases with `str.lower()` again (9 tests), when the standalone verifier does not lower-case (9), when one digit is removed from the table (11), when certificates name the old tokenizer (8), and, on the final version, when the ASCII fast path forgets the underscore (6); a JavaScript copy whose table lacks one mapping is caught by the vector check. **A defect found by measuring:** the first version was 3.0x slower than the old tokenizer (80 against 27 microseconds per document), because a 770-range character class is slow to scan with. Now: pure-ASCII text takes a fast path whose definition is trivially the same (ASCII lower-casing and word characters do not change between Unicode versions); other text is pre-scanned with a broad class and only runs that contain non-ASCII characters go through the precise one. Alternating A/B on 8,000 documents of 60 words in which nearly every document has a non-ASCII word (the worst case for the new path): old 26.9 to 28.0, new 32.9 to 33.7 microseconds (**1.2x**), and the results are identical by construction (`perf/tokenizer_v2_ab.txt`). Pure-ASCII documents were not timed separately.
+
+**Behaviour change, intended.** Greek text containing a word-final capital sigma is now indexed as `σ` where it was `ς`. Index and query tokenize alike, so search works; scores for such words differ from before. The index is rebuilt from the stored texts when a database opens, so nothing stored changes.
+
+Not settled, in the register: the stop list, the stemmer and the BM25 parameters are fixed in `annex-tok-v2` / `annex-bm25-v1` (L8 now concerns only making them selectable); only English-style suffix stemming exists (no other language analyzers).
+
+## R50: why the build was slow, and the exact part of the fix: 17% faster, the same graph (T081; `perf/build-profile-*`, `perf/build-step-a-*`)
+
+Asked to find out why the build of ANNEX is 2.9x slower than hnswlib's, not to tune it. The kernel's own cycle profiler (`cargo test --release --features prof -- --ignored profile`, SIFT 20,000 x 128, L2, M = 16, efConstruction = 200; raw output `perf/build-profile-before-2026-12-09.txt`) says:
+
+1. **All of it is in the kernel.** The build takes 4.7 s through the Python API and 4.6 s of that is Rust: the Python layer (the call per vector, the level draw, the row copy) costs about nothing.
+2. **94,527,710 canonical distances**, 4,726 per insert. Gathers are 71.5% of the cycles. Neighbour selection is 43.1% (8.13 million gather calls of 7.3 rows on average), and 76.3% of the selection checks are rejections decided by one of the first 8 chosen neighbours: most of a call's work answered a question that was settled by its first rows.
+3. **What a distance batch costs.** A call for 1 to 8 rows takes 570 to 700 cycles, 9 to 16 rows about 1,000, 17 to 24 about 1,450: the kernel computed a full group of eight rows for any batch (spare lanes repeat the last row), and its time follows the instructions it issues, about 1.75 ALU operations per element and row (the widening conversion, the shuffles of the 4 x 4 transpose, the unfused subtract, multiply and add), not the memory it reads. So three rows cost what eight cost.
+4. **It uses one thread** of the sixteen the machine has.
+
+**Exact part of the fix** (the graph does not change; checked by digest): (a) the AVX2 pass works on **quads of four rows**, not groups of eight, so a batch pays for the quads it has (bit-identical to the scalar chain by the existing extreme-value and tail tests, extended to 1, 2, 3, 4, 5 and 8 quads); (b) neighbour selection finds the distances **four at a time and stops at the first quad that holds a nearer chosen neighbour** (the decision does not depend on the order the distances are found in; a NaN distance still turns the candidate away); (c) the candidate list is no longer cloned on every insert. `distance_calls` still counts the distances the algorithm requires (the native and Python counts are asserted equal), not those the early exit skipped.
+
+Result (alternating old and new, three rounds; `perf/build-step-a-kernel-ab-2026-12-09.txt`): kernel build **4.64 to 4.67 s -> 3.84 to 3.92 s, 17% faster, graph digest `8976e4454948136b` in both**, 94,527,710 logical distances in both. Through the Python API (`perf/build-step-a-sift-2026-12-09.txt`): 4.77 to 4.83 s -> 3.94 to 4.03 s. A second check through `graph_digest.py` gives the same digest for the old kernel, the new kernel, and `ANNEX_KERNEL_ISA=scalar`. After the change a 4-row gather costs 385 cycles, of which about 100 are fixed per call (`perf/build-profile-after-step-a-2026-12-09.txt`).
+
+## R51: a deterministic parallel build, and two defects of the kernel that it brought to light (T082, T083; ADR 0010; `perf/bulk-build-sift-*`, `perf/build-compare-bulk-sift-*`, `perf/build-batch-threads-kernel-*`, `tests/test_batch_build.py`)
+
+`Graph::add_batch` (Python: `add_many`) builds in planned batches committed in key order (ADR 0010). **The graph is identical for every number of threads.** Real SIFT, 20,000 x 128, through the Python API, three alternating rounds (`perf/bulk-build-sift-2026-12-09.txt`):
+
+| build | seconds | graph digest |
+|---|---|---|
+| one vector at a time (`add`) | 3.87 to 3.90 | `a9466a67dcdb297c` |
+| bulk, 1 thread | 3.60 to 3.66 | `1ce44ce5f7807eb2` |
+| bulk, 4 threads | 1.00 to 1.01 | `1ce44ce5f7807eb2` |
+| bulk, all 16 threads | **0.56 to 0.57** | `1ce44ce5f7807eb2` |
+
+The kernel alone (`perf/build-batch-threads-kernel-2026-12-09.txt`): 3.82 s sequential, 3.68 / 1.88 / 0.99 / 0.67 / 0.57 s on 1 / 2 / 4 / 8 / 16 threads, one digest for all five. Against the build at the start of this work (4.64 s) that is 8.1x; against the exact step of R50 (3.8 s) 6.7x.
+
+**Quality is the same.** 1,000 queries, exact ground truth (recall@10, `perf/bulk-build-sift-2026-12-09.txt`):
+
+| ef | sequential | bulk |
+|---|---|---|
+| 16 | 0.9466 | 0.9466 |
+| 32 | 0.9874 | 0.9875 |
+| 64 | 0.9987 | 0.9987 |
+| 128 | 0.9999 | 0.9998 |
+| 256 | 0.9999 | 0.9999 |
+
+Average layer-0 degree 25.84 against 25.83, five levels in both, and the same number of distances per query (596 against 595 at ef = 32, 939 against 938 at 64, 1,480 in both at 128). **One cost, stated:** in alternating runs of five, the bulk graph answered queries at 0.956 to 0.971 of the sequential graph's speed (and 0.937 to 0.964 in another run), with equal work per query; the likely cause is where the neighbour lists sit in memory, but an experiment that rewrote them contiguously after the build closed part of the gap at ef = 32 and 64 and none at 128, so it is not shown and the rewrite was not kept. Registered as L16.
+
+**Against the libraries, once more** (`perf/build-compare-bulk-sift-2026-12-09.txt`, three alternating rounds, index build only, same SIFT subsample): hnswlib 1.65 to 1.73 s on one thread and 0.27 to 0.28 s on sixteen; FAISS 2.03 to 2.15 s and 0.40 to 0.42 s; ANNEX 3.62 to 3.64 s and 0.62 to 0.63 s through that pipeline (the one-vector-at-a-time build, 3.88 to 3.94 s). ANNEX on sixteen threads builds faster than either library on one, and is 2.3x hnswlib's and 1.5x FAISS's time on equal threads (all three scale about 5 to 6x on this machine). What is left of the gap is the per-distance cost of the canonical float64 arithmetic (L17).
+
+**Tests** (kernel 38, five of them new for this; `tests/test_batch_build.py`, 32): a batch of one point equals `add` (digest and distance count, through `commit_batch` itself); the graph is the same for 1, 2, 3, 5, 8 and 16 threads and across repeated runs, in Rust and through the API and `ANNEX_BUILD_THREADS`; the native build equals the Python reference neighbour list for neighbour list on Gaussian, clustered, duplicate-heavy and integer-grid data in L2, cosine and dot, under three plans (and `distance_calls` equal); the plan constants of the two are equal (read from the kernel); recall against the sequential graph at ef 16 to 128 and every degree inside its cap; keys that are present, repeated, missing a row or mismatched are refused and change nothing; a graph with deletions and purges keeps taking batches; at collection level, a bulk upsert, a reopen (rebuilt in bulk), single and bulk upserts, deletes and overwrites mixed, and readers during a bulk write that never see an unwritten row. **Fail on broken code:** a one-line change of a tie-break in the native plan fails 9 differential tests; removing the retry of a stale matrix view fails its test.
+
+**Two defects of the original kernel, found by the new concurrency test** (the test took 641 s the first time):
+
+1. **A writer starved behind readers.** The graph's lock was a polling `try_lock`; a reader that searches back to back wins it almost every time. Measured on the original kernel: one writer adding 300 vectors one at a time while one thread ran searches in a loop took **28.55 s** (about 95 ms per add; the reader did 1.5 million searches meanwhile). A bulk call, which needs the lock once, waited about two minutes. **Fix:** a writer announces itself and blocks, new searches stand aside while a writer waits (with the GIL released, so a search with a Python callback can still finish). Same measurement after: **0.01 s**. The test on the original kernel did not finish its 250 adds in ten minutes and was stopped.
+2. **A latent race the starvation had been hiding.** A search took its view of the vector matrix before waiting for the lock; a writer that got in between added a key whose row that view did not have, and the search failed with `key 2299 is outside the matrix of 2004 rows`. The graph reports it before doing any work, so the index now retries with a fresh view. A deterministic test hands a search a stale view on purpose; a stress test (a writer and a hot reader) checks that no error reaches the reader.
+
+**Behaviour changes, stated.** `upsert_many` of more than one document, the rebuild on open and `add_many` build the bulk graph; a single `upsert` and `add` build the sequential one. The two differ in neighbour lists and not in recall; the bulk one depends on how a caller splits its writes (the plan is a function of the nodes already present and the call size). The graph after a reopen therefore differs from the graph before it (it already did: the rebuild leaves out dead versions). The kernel is 0.4.0; with an older kernel `add_many` adds one at a time.
+

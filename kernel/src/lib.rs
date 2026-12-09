@@ -10,6 +10,7 @@ pub mod core;
 pub mod graph;
 pub mod simd;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use numpy::{Element, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
@@ -20,7 +21,7 @@ use crate::core::{
     canon_gather as canon_gather_rows, fast_gather as fast_gather_rows,
     fast_scan as fast_scan_rows, row_norms as row_norms_of, top_k, KernelError, Metric,
 };
-use crate::graph::{Allow, Graph, GraphError};
+use crate::graph::{Allow, BatchPlan, Graph, GraphError};
 use crate::simd::{available_isas, selected_isa, Isa};
 
 /// `(indices, values)` as returned by [`select`].
@@ -162,6 +163,14 @@ fn graph_err(err: GraphError) -> PyErr {
     }
 }
 
+/// The default batch plan of a bulk build, `(share, max)`: a batch holds at most `1 / share` of the nodes already in the
+/// graph and `max` points. The Python reference carries the same two numbers (`annex.index.hnsw`), and a test compares them.
+#[pyfunction]
+fn batch_plan() -> (usize, usize) {
+    let plan = BatchPlan::default();
+    (plan.share, plan.max)
+}
+
 /// A native HNSW graph (ADR 0009): the same graph `annex.index.hnsw.HNSWIndex` builds, neighbour
 /// list for neighbour list, with `add`, `search`, `remove` and `purge` each crossing the boundary
 /// once. The vectors stay in the caller's matrix; a key is a row index.
@@ -171,15 +180,37 @@ fn graph_err(err: GraphError) -> PyErr {
 #[pyclass(name = "HnswGraph", module = "annex_kernel")]
 struct PyGraph {
     inner: Mutex<Graph>,
+    /// Writers waiting for the lock. New searches stand aside while it is above zero, so a writer is never starved by readers.
+    writers: AtomicUsize,
 }
 
 impl PyGraph {
+    /// The lock, for a reader (a search or an accessor). While a writer is waiting, a reader waits too, so a stream of
+    /// searches cannot keep a writer out (a polling lock did: a write waited minutes behind a tight loop of searches).
     fn lock(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
+        while self.writers.load(Ordering::Acquire) > 0 {
+            py.detach(std::thread::yield_now);
+        }
+        self.acquire(py)
+    }
+
+    /// The lock, for a writer (`add`, `add_batch`, `remove`, `purge`): it says it is waiting, and takes its turn as soon as
+    /// the searches already inside have finished.
+    fn lock_write(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
+        self.writers.fetch_add(1, Ordering::AcqRel);
+        let guard = self.acquire(py);
+        self.writers.fetch_sub(1, Ordering::AcqRel);
+        guard
+    }
+
+    /// Take the lock, waiting with the GIL released (the holder may be a search that calls back into Python and needs it).
+    fn acquire(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
         loop {
             match self.inner.try_lock() {
                 Ok(guard) => return guard,
                 Err(TryLockError::Poisoned(p)) => return p.into_inner(),
-                Err(TryLockError::WouldBlock) => py.detach(std::thread::yield_now),
+                // sleep until it is free (the guard is dropped inside the closure), then try again
+                Err(TryLockError::WouldBlock) => py.detach(|| drop(self.inner.lock())),
             }
         }
     }
@@ -202,7 +233,10 @@ impl PyGraph {
                 "need dim >= 1, m >= 2, m_max0 >= m and ef_construction >= m",
             ));
         }
-        Ok(PyGraph { inner: Mutex::new(Graph::new(dim, metric, m, m_max0, ef_construction)) })
+        Ok(PyGraph {
+            inner: Mutex::new(Graph::new(dim, metric, m, m_max0, ef_construction)),
+            writers: AtomicUsize::new(0),
+        })
     }
 
     /// Insert `key` (its row of `data` already written) at `level`; an existing key is unlinked first.
@@ -214,7 +248,7 @@ impl PyGraph {
         level: usize,
     ) -> PyResult<()> {
         let (rows, cols) = matrix(&data)?;
-        let mut g = self.lock(py);
+        let mut g = self.lock_write(py);
         if cols != g.dim() {
             return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
         }
@@ -222,15 +256,44 @@ impl PyGraph {
         py.detach(|| g.add(rows, key, level)).map_err(graph_err)
     }
 
+    /// Insert `keys` (new and distinct, their rows of `data` already written) at `levels` in batches planned on `threads`
+    /// threads (0: all the machine's). The graph is the same for every number of threads. See `Graph::add_batch`.
+    #[pyo3(signature = (data, keys, levels, threads = 0, share = 8, max_batch = 512))]
+    #[allow(clippy::too_many_arguments)] // the arguments are the call's Python signature
+    fn add_batch(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        keys: PyReadonlyArray1<'_, u32>,
+        levels: PyReadonlyArray1<'_, u64>,
+        threads: usize,
+        share: usize,
+        max_batch: usize,
+    ) -> PyResult<()> {
+        let (rows, cols) = matrix(&data)?;
+        let keys = contiguous(&keys, "keys")?;
+        let levels: Vec<usize> = contiguous(&levels, "levels")?
+            .iter()
+            .map(|&l| usize::try_from(l).unwrap_or(usize::MAX))
+            .collect();
+        let mut g = self.lock_write(py);
+        if cols != g.dim() {
+            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
+        }
+        let g = &mut *g;
+        let plan = BatchPlan { share, max: max_batch };
+        py.detach(|| g.add_batch(rows, keys, &levels, threads, plan)).map_err(graph_err)
+    }
+
     /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
     fn remove(&self, py: Python<'_>, key: u32) -> PyResult<()> {
-        self.lock(py).remove(key).map_err(graph_err)
+        self.lock_write(py).remove(key).map_err(graph_err)
     }
 
     /// Remove `key` and reconnect what pointed at it. Call before the vector is wiped.
     fn purge(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>, key: u32) -> PyResult<()> {
         let (rows, _) = matrix(&data)?;
-        let mut g = self.lock(py);
+        let mut g = self.lock_write(py);
         let g = &mut *g;
         py.detach(|| g.purge(rows, key)).map_err(graph_err)
     }
@@ -347,6 +410,7 @@ fn annex_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyGraph>()?;
     m.add_function(wrap_pyfunction!(fast_gather, m)?)?;
+    m.add_function(wrap_pyfunction!(batch_plan, m)?)?;
     m.add_function(wrap_pyfunction!(fast_scan, m)?)?;
     m.add_function(wrap_pyfunction!(canon_gather, m)?)?;
     m.add_function(wrap_pyfunction!(row_norms, m)?)?;

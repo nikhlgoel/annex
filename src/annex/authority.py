@@ -502,6 +502,9 @@ class ScopedResult:
     plan: dict[str, Any]
     #: set by ``search(..., certify=True)``: the exact answer's certificate over the rows this caller may read
     certificate: dict[str, Any] | None = None
+    bundle: dict[str, Any] | None = (
+        None  # with ``bundle=True``: the proof bundle, confined to this caller's rows
+    )
 
 
 _PLAN_PUBLIC = ("k", "diagnostics")
@@ -993,7 +996,13 @@ class ScopedCollection:
         if w > 0.0 and isinstance(k, int) and not isinstance(k, bool) and k >= 1:
             pool = max(k, min(1000, max(4 * k, 50)))
         result = self.collection.search(
-            vector, text=text, k=pool, filter=combined, scope_visible=visible, **options
+            vector,
+            text=text,
+            k=pool,
+            filter=combined,
+            scope_visible=visible,
+            corpus_filter=clause,
+            **options,
         )
         hits = [self._hit(h) for h in result.hits]
         if w > 0.0:
@@ -1005,17 +1014,19 @@ class ScopedCollection:
             scanned = len(hits)
         if w > 0.0:
             plan["prior_weight"], plan["pool"] = w, pool
-        return ScopedResult(hits, result.took_ms, scanned, plan, result.certificate)
+        return ScopedResult(hits, result.took_ms, scanned, plan, result.certificate, result.bundle)
 
     def _fence(self) -> dict | None:
         """The clause that confines verification to what this caller may read."""
         return self._read_clause(None)[0]
 
-    def verify(self, certificate: dict, vector) -> dict:
+    def verify(self, certificate: dict, vector, *, trusted_keys: list[str] | None = None) -> dict:
         """Check a certificate from :meth:`search` over the rows this caller may read. Whatever filter the certificate names, rows
         outside the caller's scopes are not looked at, so a certificate cannot be used to probe another tenant's data; one that
         claims such rows simply fails its scope digest."""
-        return self.collection.verify(certificate, vector, confine=self._fence())
+        return self.collection.verify(
+            certificate, vector, confine=self._fence(), trusted_keys=trusted_keys
+        )
 
     def export_proof_bundle(self, certificate: dict, vector) -> dict:
         return self.collection.export_proof_bundle(certificate, vector, confine=self._fence())

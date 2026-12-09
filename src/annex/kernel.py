@@ -66,6 +66,8 @@ except ImportError:  # pragma: no cover - the pure-Python path
 #: missing or older, in which case the Python graph is used.
 HnswGraph: Any = getattr(_native, "HnswGraph", None)
 HAS_NATIVE_GRAPH = HnswGraph is not None
+#: The bulk build of that graph (``add_batch``: planned batches on every core): annex-kernel 0.4.0 and later.
+HAS_BULK_BUILD = HnswGraph is not None and hasattr(HnswGraph, "add_batch")
 
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"

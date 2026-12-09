@@ -1,0 +1,4 @@
+# pure-Python Ed25519 signing and verification of a 10-hit certificate, 30 calls per round
+round 1: sign   5.87 ms   verify   4.56 ms
+round 2: sign   4.31 ms   verify   4.47 ms
+round 3: sign   4.02 ms   verify   4.33 ms

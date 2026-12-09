@@ -220,8 +220,423 @@ pub struct Graph {
     /// One more than the largest key ever added: the matrix must have at least that many rows.
     high: usize,
     distance_calls: u64,
-    visit: Vec<u32>,
-    visit_gen: u32,
+    visits: Visits,
+}
+
+/// Rows per batch when a candidate is measured against the chosen neighbours: one quad of the AVX2 kernel.
+const SELECT_CHUNK: usize = 4;
+
+/// The matrix a graph operation reads, with the metric: everything a distance needs.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    data: &'a [f32],
+    dim: usize,
+    metric: Metric,
+}
+
+impl<'a> Rows<'a> {
+    #[inline]
+    fn row(&self, key: u32) -> &'a [f32] {
+        let s = key as usize * self.dim;
+        &self.data[s..s + self.dim]
+    }
+}
+
+/// Visited marks of the beam searches: one generation counter, so a search clears nothing.
+struct Visits {
+    mark: Vec<u32>,
+    gen: u32,
+}
+
+impl Visits {
+    fn new() -> Self {
+        Visits { mark: Vec::new(), gen: 0 }
+    }
+
+    /// Start a search over `keys` key slots; the generation that marks this search's visits.
+    fn begin(&mut self, keys: usize) -> u32 {
+        if self.mark.len() < keys {
+            self.mark.resize(keys, 0);
+        }
+        self.gen = self.gen.wrapping_add(1);
+        if self.gen == 0 {
+            self.mark.fill(0);
+            self.gen = 1;
+        }
+        self.gen
+    }
+}
+
+/// `(distance(a, key), key)` for each of `keys`, in order.
+fn dists_from_core(rows: Rows<'_>, calls: &mut u64, a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
+    *calls += keys.len() as u64;
+    let qa = rows.row(a);
+    let mut out = vec![0.0f64; keys.len()];
+    {
+        prof!(G_PRUNE, keys.len());
+        canon_gather(rows.data, rows.dim, keys, qa, rows.metric, &mut out).expect(KEYS_OK);
+    }
+    out.into_iter().zip(keys.iter().copied()).collect()
+}
+
+/// Single-entry greedy walk used on the upper layers.
+fn greedy_descend_core(
+    rows: Rows<'_>,
+    layer: &[Vec<u32>],
+    calls: &mut u64,
+    q: &[f32],
+    mut ep: u32,
+    mut ep_dist: f64,
+) -> (u32, f64) {
+    loop {
+        let nbs = &layer[ep as usize];
+        if nbs.is_empty() {
+            break;
+        }
+        *calls += nbs.len() as u64;
+        let mut dists = vec![0.0f64; nbs.len()];
+        {
+            prof!(G_DESCEND, nbs.len());
+            canon_gather(rows.data, rows.dim, nbs, q, rows.metric, &mut dists).expect(KEYS_OK);
+        }
+        let mut best: Option<(u32, f64)> = None;
+        for (&n, &d) in nbs.iter().zip(dists.iter()) {
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((n, d));
+            }
+        }
+        match best {
+            Some((n, d)) if d < ep_dist => {
+                ep = n;
+                ep_dist = d;
+            }
+            _ => break,
+        }
+    }
+    (ep, ep_dist)
+}
+
+/// Beam search on one layer (a port of `_search_layer`). Nodes that are deleted (when asked) or
+/// refused by `allow` are traversed but never returned.
+#[allow(clippy::too_many_arguments)]
+fn search_layer_core(
+    rows: Rows<'_>,
+    layer: &[Vec<u32>],
+    deleted: &[bool],
+    visits: &mut Visits,
+    calls: &mut u64,
+    q: &[f32],
+    entries: &[(f64, u32)],
+    ef: usize,
+    allow: &mut Allow<'_>,
+    skip_deleted: bool,
+) -> Vec<(f64, u32)> {
+    let gen = visits.begin(layer.len());
+    let (data, dim, metric) = (rows.data, rows.dim, rows.metric);
+    let visit = &mut visits.mark;
+    let acceptable = |k: u32, allow: &mut Allow<'_>| -> bool {
+        if skip_deleted && deleted[k as usize] {
+            return false;
+        }
+        allow.ok(k)
+    };
+
+    for &(_, k) in entries {
+        visit[k as usize] = gen;
+    }
+    let mut candidates: BinaryHeap<Reverse<(Dist, u32)>> =
+        entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
+    let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
+    let mut dists: Vec<f64> = Vec::new();
+    let mut fresh: Vec<u32> = Vec::new();
+    for &(d, k) in entries {
+        if acceptable(k, allow) {
+            results.push((Dist(d), Reverse(k)));
+        }
+    }
+    while results.len() > ef {
+        results.pop();
+    }
+
+    loop {
+        let popped = {
+            prof!(POP, 1);
+            candidates.pop()
+        };
+        let Some(Reverse((Dist(dist), node))) = popped else { break };
+        if !results.is_empty() && results.len() >= ef && dist > results.peek().unwrap().0 .0 {
+            break;
+        }
+        {
+            prof!(FRESH, 1);
+            let nbs = &layer[node as usize];
+            if nbs.is_empty() {
+                continue;
+            }
+            // The unvisited neighbours, in order, written without a branch (whether a neighbour was seen
+            // depends on the data and is hard to predict) into a buffer that is reused, so that an expansion
+            // allocates nothing. They are marked afterwards, in a second pass,
+            // so that a neighbour listed twice would still count twice, as it did.
+            fresh.clear();
+            fresh.resize(nbs.len(), 0);
+            let mut len = 0;
+            for &n in nbs {
+                fresh[len] = n;
+                len += usize::from(visit[n as usize] != gen);
+            }
+            fresh.truncate(len);
+            if fresh.is_empty() {
+                continue;
+            }
+            for &n in &fresh {
+                visit[n as usize] = gen;
+            }
+        }
+        // The candidate that is nearest now is often the next one popped: start fetching its neighbour list (the
+        // header, then the first line of the buffer) while the gather below runs.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(&Reverse((_, next))) = candidates.peek() {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let list = &layer[next as usize];
+            // SAFETY: a prefetch is a hint and never faults.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(list.as_ptr().cast::<i8>()) };
+        }
+        *calls += fresh.len() as u64;
+        dists.resize(fresh.len(), 0.0);
+        {
+            prof!(G_SEARCH, fresh.len());
+            canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+        }
+        prof!(HEAPS, fresh.len());
+        let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
+        for (&kk, &dd) in fresh.iter().zip(dists.iter()) {
+            if results.len() >= ef && dd >= worst {
+                continue;
+            }
+            candidates.push(Reverse((Dist(dd), kk)));
+            if acceptable(kk, allow) {
+                results.push((Dist(dd), Reverse(kk)));
+                if results.len() > ef {
+                    results.pop();
+                }
+                worst = results.peek().unwrap().0 .0;
+            }
+        }
+    }
+    results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).collect()
+}
+
+/// Algorithm 4 of the HNSW paper: keep a candidate only if it is closer to `base` than to any
+/// neighbour already chosen, then top up with the best rejects (keepPrunedConnections).
+fn select_neighbors_core(
+    rows: Rows<'_>,
+    calls: &mut u64,
+    base: u32,
+    candidates: Vec<(f64, u32)>,
+    m: usize,
+) -> Vec<u32> {
+    let mut pool: Vec<(f64, u32)> = candidates.into_iter().filter(|&(_, k)| k != base).collect();
+    pool.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
+    let mut selected: Vec<u32> = Vec::new();
+    let mut discarded: Vec<u32> = Vec::new();
+    let mut scratch: Vec<f64> = Vec::new();
+    for (dist, cand) in pool {
+        if selected.len() >= m {
+            break;
+        }
+        // The Python index measures `cand` against all of `selected` in one batch and counts that many distances;
+        // `distance_calls` counts what the algorithm requires, and still does. Whether any chosen neighbour is nearer
+        // to `cand` than `base` is does not depend on the order the distances are found in, so they are found four
+        // at a time (a quad, the unit the kernel's time follows), nearest-to-`base` first, and the search stops at
+        // the first quad with a nearer one: most candidates are turned away by the first few chosen.
+        *calls += selected.len() as u64;
+        let mut turned_away_at = None;
+        if !selected.is_empty() {
+            let qc = rows.row(cand);
+            let mut start = 0;
+            while start < selected.len() {
+                let end = (start + SELECT_CHUNK).min(selected.len());
+                scratch.resize(end - start, 0.0);
+                prof!(G_SELECT, end - start);
+                canon_gather(
+                    rows.data,
+                    rows.dim,
+                    &selected[start..end],
+                    qc,
+                    rows.metric,
+                    &mut scratch,
+                )
+                .expect(KEYS_OK);
+                // `!(d >= dist)` and not `d < dist`: a NaN distance turns the candidate away, as it always did
+                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                if scratch.iter().any(|&d| !(d >= dist)) {
+                    turned_away_at = Some(start);
+                    break;
+                }
+                start = end;
+            }
+        }
+        #[cfg(feature = "prof")]
+        match turned_away_at {
+            Some(0) => prof::bump(&prof::CALLS[10], 1),
+            Some(_) => prof::bump(&prof::CALLS[11], 1),
+            None => (),
+        }
+        if turned_away_at.is_none() {
+            selected.push(cand);
+        } else {
+            discarded.push(cand);
+        }
+    }
+    for cand in discarded {
+        if selected.len() >= m {
+            break;
+        }
+        selected.push(cand);
+    }
+    selected
+}
+
+/// How a batch build groups its inserts: a batch holds at most `1 / share` of the nodes already in the graph, and at most
+/// `max` points. Small graphs are built one point at a time, as `add` does; a point in a batch does not see the other
+/// points of its batch through the graph, so the batch is kept a small part of it (the points do measure themselves
+/// against the earlier points of their own batch, exactly, so no near neighbour in the batch is missed).
+#[derive(Clone, Copy, Debug)]
+pub struct BatchPlan {
+    pub share: usize,
+    pub max: usize,
+}
+
+impl Default for BatchPlan {
+    fn default() -> Self {
+        BatchPlan { share: 8, max: 512 }
+    }
+}
+
+impl BatchPlan {
+    /// Points in the next batch, with `live` nodes in the graph and `remaining` points left to add.
+    pub fn size(&self, live: usize, remaining: usize) -> usize {
+        (live / self.share.max(1)).clamp(1, self.max.max(1)).min(remaining)
+    }
+}
+
+/// What a batch point needs to plan its links: the graph as it stood when the batch began, and the batch itself.
+struct BatchView<'a> {
+    rows: Rows<'a>,
+    links: &'a [Vec<Vec<u32>>],
+    deleted: &'a [bool],
+    keys: &'a [u32],
+    levels: &'a [usize],
+    entry: u32,
+    max_level: i32,
+    ef: usize,
+    m: usize,
+}
+
+/// The neighbours point `i` of a batch chooses on each of its layers (`level + 1` lists). Reads the frozen graph and the
+/// rows only, so the plans of all points of a batch can be made at once, in any order, on any number of threads, and are
+/// the same.
+fn plan_point(v: &BatchView<'_>, visits: &mut Visits, calls: &mut u64, i: usize) -> Vec<Vec<u32>> {
+    let (key, level) = (v.keys[i], v.levels[i]);
+    let q = v.rows.row(key);
+    let mut ep = v.entry;
+    let mut ep_dist = canon_distance(q, v.rows.row(ep), v.rows.metric);
+    let mut lv = v.max_level;
+    while lv > level as i32 {
+        (ep, ep_dist) = greedy_descend_core(v.rows, &v.links[lv as usize], calls, q, ep, ep_dist);
+        lv -= 1;
+    }
+    let mut cands: Vec<Vec<(f64, u32)>> = vec![Vec::new(); level + 1];
+    let top = level.min(v.max_level.max(0) as usize);
+    for lv in (0..=top).rev() {
+        let found = search_layer_core(
+            v.rows,
+            &v.links[lv],
+            v.deleted,
+            visits,
+            calls,
+            q,
+            &[(ep_dist, ep)],
+            v.ef,
+            &mut Allow::All,
+            false,
+        );
+        if let Some(&(d, k)) =
+            found.iter().min_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)))
+        {
+            ep_dist = d;
+            ep = k;
+        }
+        cands[lv] = found;
+    }
+    // the points of the batch that come before this one, on every layer both belong to
+    for (lv, list) in cands.iter_mut().enumerate() {
+        let earlier: Vec<u32> = (0..i).filter(|&j| v.levels[j] >= lv).map(|j| v.keys[j]).collect();
+        if earlier.is_empty() {
+            continue;
+        }
+        list.extend(dists_from_core(v.rows, calls, key, &earlier));
+        list.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
+        list.truncate(v.ef);
+    }
+    cands.into_iter().map(|list| select_neighbors_core(v.rows, calls, key, list, v.m)).collect()
+}
+
+/// Threads a build uses when it is not told: the machine's, at most 64.
+fn resolve_threads(asked: usize) -> usize {
+    let n = if asked == 0 {
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+    } else {
+        asked
+    };
+    n.clamp(1, 64)
+}
+
+/// Run `work(i)` for `i` in `0..n` on up to `scratch.len()` threads and return the results in index order, with the
+/// distance count. Which thread takes which `i` varies from run to run; the results do not, because `work` reads only
+/// what was fixed before the call.
+fn run_parallel<T, F>(n: usize, scratch: &mut [Visits], work: F) -> (Vec<T>, u64)
+where
+    T: Send,
+    F: Fn(usize, &mut Visits, &mut u64) -> T + Sync,
+{
+    let workers = scratch.len().min(n).max(1);
+    let parts: Vec<(Vec<(usize, T)>, u64)> = if workers == 1 {
+        let mut calls = 0u64;
+        let out = (0..n).map(|i| (i, work(i, &mut scratch[0], &mut calls))).collect();
+        vec![(out, calls)]
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = scratch[..workers]
+                .iter_mut()
+                .map(|visits| {
+                    let (next, work) = (&next, &work);
+                    s.spawn(move || {
+                        let (mut out, mut calls) = (Vec::new(), 0u64);
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= n {
+                                break;
+                            }
+                            out.push((i, work(i, visits, &mut calls)));
+                        }
+                        (out, calls)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("a build thread panicked")).collect()
+        })
+    };
+    let mut slots: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    let mut total = 0u64;
+    for (out, calls) in parts {
+        total += calls;
+        for (i, t) in out {
+            slots[i] = Some(t);
+        }
+    }
+    (slots.into_iter().map(|t| t.expect("every index was worked")).collect(), total)
 }
 
 impl Graph {
@@ -250,8 +665,7 @@ impl Graph {
             max_level: -1,
             high: 0,
             distance_calls: 0,
-            visit: Vec::new(),
-            visit_gen: 0,
+            visits: Visits::new(),
         }
     }
 
@@ -363,17 +777,6 @@ impl Graph {
         }
     }
 
-    fn begin_visit(&mut self) {
-        if self.visit.len() < self.levels.len() {
-            self.visit.resize(self.levels.len(), 0);
-        }
-        self.visit_gen = self.visit_gen.wrapping_add(1);
-        if self.visit_gen == 0 {
-            self.visit.fill(0);
-            self.visit_gen = 1;
-        }
-    }
-
     // ------------------------------------------------------------------ construction
     /// Insert `key` (whose row of `data` is already written) at `level`. A key that is already in
     /// the graph is unlinked first, as the Python index does on an overwrite.
@@ -434,9 +837,14 @@ impl Graph {
                     false,
                 )
             };
+            // the nearest candidate is the entry point of the next layer down
+            let nearest = candidates
+                .iter()
+                .min_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)))
+                .copied();
             let selected = {
                 prof!(SELECT_NEW, 1);
-                self.select_neighbors(data, key, candidates.clone(), self.m)
+                self.select_neighbors(data, key, candidates, self.m)
             };
             self.links[lv][k] = selected.clone();
             let cap = if lv == 0 { self.m_max0 } else { self.m };
@@ -453,9 +861,7 @@ impl Graph {
                     self.links[lv][nbi] = pruned;
                 }
             }
-            if let Some(&(d, kk)) =
-                candidates.iter().min_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)))
-            {
+            if let Some((d, kk)) = nearest {
                 ep_dist = d;
                 ep = kk;
             }
@@ -465,6 +871,152 @@ impl Graph {
             self.entry = Some(key);
         }
         Ok(())
+    }
+
+    /// Add `keys` (their rows of `data` already written, none of them in the graph) at `levels`, in batches built on
+    /// `threads` threads (0: the machine's).
+    ///
+    /// This is **not** the graph `add` makes one key at a time, and it is not meant to be: a batch is planned all at
+    /// once against the graph as it stood when the batch began (plus an exact comparison of each point with the earlier
+    /// points of its own batch), and then committed in key order, which is what lets the plans be made on every core.
+    /// What it keeps: it is a pure function of the graph before the call, the keys, their levels and the [`BatchPlan`],
+    /// so the graph is identical for every number of threads and every run, bit for bit; and a batch of one point is
+    /// `add`. The graph is as good as `add`'s at equal `ef` (RESULTS R51).
+    pub fn add_batch(
+        &mut self,
+        data: &[f32],
+        keys: &[u32],
+        levels: &[usize],
+        threads: usize,
+        plan: BatchPlan,
+    ) -> Result<(), GraphError> {
+        if keys.len() != levels.len() {
+            return Err(GraphError::Shape("keys and levels have different lengths".into()));
+        }
+        let mut seen = HashSet::with_capacity(keys.len());
+        for &k in keys {
+            if !seen.insert(k) || self.contains(k) {
+                return Err(GraphError::Shape(format!(
+                    "add_batch takes keys that are new and distinct; {k} is not"
+                )));
+            }
+        }
+        if let Some(&most) = keys.iter().max() {
+            self.check(data, Some(most))?;
+        }
+        let threads = resolve_threads(threads);
+        let mut scratch: Vec<Visits> = (0..threads).map(|_| Visits::new()).collect();
+        let mut i = 0;
+        while i < keys.len() {
+            let b = if self.entry.is_none() { 1 } else { plan.size(self.live, keys.len() - i) };
+            if b == 1 {
+                self.add(data, keys[i], levels[i])?;
+            } else {
+                self.commit_batch(data, &keys[i..i + b], &levels[i..i + b], &mut scratch);
+            }
+            i += b;
+        }
+        Ok(())
+    }
+
+    /// One batch: plan every point against the graph as it is, then commit the plans in key order. The graph must be
+    /// non-empty and `keys` new and distinct (see [`Graph::add_batch`]).
+    fn commit_batch(
+        &mut self,
+        data: &[f32],
+        keys: &[u32],
+        levels: &[usize],
+        scratch: &mut [Visits],
+    ) {
+        let nb = keys.len();
+        let rows = self.rows(data);
+        let (entry, max_level) = (self.entry.expect("a batch needs a graph"), self.max_level);
+        // the nodes, as `add` makes them, before anything is planned (a node with no links cannot be reached)
+        for (&key, &level) in keys.iter().zip(levels) {
+            let k = key as usize;
+            self.ensure_key(k);
+            self.high = self.high.max(k + 1);
+            if self.deleted[k] {
+                self.deleted[k] = false;
+                self.n_deleted -= 1;
+            }
+            self.levels[k] = level as i32;
+            self.seq[k] = self.next_seq;
+            self.next_seq += 1;
+            self.live += 1;
+            self.ensure_levels(level);
+            for layer in self.links.iter_mut().take(level + 1) {
+                layer[k].clear();
+            }
+        }
+        // 1. every point chooses its neighbours: read-only, so on every thread
+        let (plans, calls) = {
+            let view = BatchView {
+                rows,
+                links: &self.links,
+                deleted: &self.deleted,
+                keys,
+                levels,
+                entry,
+                max_level,
+                ef: self.ef_construction,
+                m: self.m,
+            };
+            run_parallel(nb, scratch, |i, visits, calls| plan_point(&view, visits, calls, i))
+        };
+        self.distance_calls += calls;
+        // 2. the points' own links
+        for (i, plan) in plans.iter().enumerate() {
+            for (lv, list) in plan.iter().enumerate() {
+                self.links[lv][keys[i] as usize].clone_from(list);
+            }
+        }
+        // 3. the links back to them: for each node that was chosen, the points that chose it join its list in key order, and
+        // a list over its cap is chosen again once (`add` does that after every single link)
+        let top = levels.iter().copied().max().unwrap_or(0);
+        for lv in 0..=top {
+            let cap = if lv == 0 { self.m_max0 } else { self.m };
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            for (i, plan) in plans.iter().enumerate() {
+                if let Some(list) = plan.get(lv) {
+                    pairs.extend(list.iter().map(|&t| (t, keys[i])));
+                }
+            }
+            pairs.sort_by_key(|&(t, _)| t); // stable: within a node, the points stay in key order
+            let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+            for (t, p) in pairs {
+                match groups.last_mut() {
+                    Some((last, members)) if *last == t => members.push(p),
+                    _ => groups.push((t, vec![p])),
+                }
+            }
+            let layer = &self.links[lv];
+            let (lists, calls) = run_parallel(groups.len(), scratch, |g, _visits, calls| {
+                let (t, members) = &groups[g];
+                let mut list = layer[*t as usize].clone();
+                for &p in members {
+                    if !list.contains(&p) {
+                        list.push(p);
+                    }
+                }
+                if list.len() > cap {
+                    let pool = dists_from_core(rows, calls, *t, &list);
+                    list = select_neighbors_core(rows, calls, *t, pool, cap);
+                }
+                list
+            });
+            self.distance_calls += calls;
+            for ((t, _), list) in groups.iter().zip(lists) {
+                self.links[lv][*t as usize] = list;
+            }
+        }
+        // 4. the entry point, as `add` moves it: to the first point above the top
+        for (&key, &level) in keys.iter().zip(levels) {
+            if level as i32 > self.max_level {
+                self.max_level = level as i32;
+                self.entry = Some(key);
+            }
+        }
     }
 
     /// Re-elect the entry point: the first-inserted key among those of the highest level, which is
@@ -582,16 +1134,14 @@ impl Graph {
     }
 
     // ------------------------------------------------------------------ search primitives
+    fn rows<'a>(&self, data: &'a [f32]) -> Rows<'a> {
+        Rows { data, dim: self.dim, metric: self.metric }
+    }
+
     /// `(distance(a, key), key)` for each of `keys`, in order.
     fn dists_from(&mut self, data: &[f32], a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
-        self.distance_calls += keys.len() as u64;
-        let qa = self.row(data, a);
-        let mut out = vec![0.0f64; keys.len()];
-        {
-            prof!(G_PRUNE, keys.len());
-            canon_gather(data, self.dim, keys, qa, self.metric, &mut out).expect(KEYS_OK);
-        }
-        out.into_iter().zip(keys.iter().copied()).collect()
+        let rows = self.rows(data);
+        dists_from_core(rows, &mut self.distance_calls, a, keys)
     }
 
     /// Single-entry greedy walk used on the upper layers.
@@ -599,36 +1149,12 @@ impl Graph {
         &mut self,
         data: &[f32],
         q: &[f32],
-        mut ep: u32,
-        mut ep_dist: f64,
+        ep: u32,
+        ep_dist: f64,
         level: usize,
     ) -> (u32, f64) {
-        loop {
-            let nbs = &self.links[level][ep as usize];
-            if nbs.is_empty() {
-                break;
-            }
-            self.distance_calls += nbs.len() as u64;
-            let mut dists = vec![0.0f64; nbs.len()];
-            {
-                prof!(G_DESCEND, nbs.len());
-                canon_gather(data, self.dim, nbs, q, self.metric, &mut dists).expect(KEYS_OK);
-            }
-            let mut best: Option<(u32, f64)> = None;
-            for (&n, &d) in nbs.iter().zip(dists.iter()) {
-                if best.is_none_or(|(_, bd)| d < bd) {
-                    best = Some((n, d));
-                }
-            }
-            match best {
-                Some((n, d)) if d < ep_dist => {
-                    ep = n;
-                    ep_dist = d;
-                }
-                _ => break,
-            }
-        }
-        (ep, ep_dist)
+        let rows = self.rows(data);
+        greedy_descend_core(rows, &self.links[level], &mut self.distance_calls, q, ep, ep_dist)
     }
 
     /// Beam search on one layer (a port of `_search_layer`). Nodes that are deleted (when asked) or
@@ -644,103 +1170,19 @@ impl Graph {
         allow: &mut Allow<'_>,
         skip_deleted: bool,
     ) -> Vec<(f64, u32)> {
-        self.begin_visit();
-        let gen = self.visit_gen;
-        let (dim, metric) = (self.dim, self.metric);
-        let layer = &self.links[level];
-        let deleted = &self.deleted;
-        let visit = &mut self.visit;
-        let calls = &mut self.distance_calls;
-        let acceptable = |k: u32, allow: &mut Allow<'_>| -> bool {
-            if skip_deleted && deleted[k as usize] {
-                return false;
-            }
-            allow.ok(k)
-        };
-
-        for &(_, k) in entries {
-            visit[k as usize] = gen;
-        }
-        let mut candidates: BinaryHeap<Reverse<(Dist, u32)>> =
-            entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
-        let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
-        let mut dists: Vec<f64> = Vec::new();
-        let mut fresh: Vec<u32> = Vec::new();
-        for &(d, k) in entries {
-            if acceptable(k, allow) {
-                results.push((Dist(d), Reverse(k)));
-            }
-        }
-        while results.len() > ef {
-            results.pop();
-        }
-
-        loop {
-            let popped = {
-                prof!(POP, 1);
-                candidates.pop()
-            };
-            let Some(Reverse((Dist(dist), node))) = popped else { break };
-            if !results.is_empty() && results.len() >= ef && dist > results.peek().unwrap().0 .0 {
-                break;
-            }
-            {
-                prof!(FRESH, 1);
-                let nbs = &layer[node as usize];
-                if nbs.is_empty() {
-                    continue;
-                }
-                // The unvisited neighbours, in order, written without a branch (whether a neighbour was seen
-                // depends on the data and is hard to predict) into a buffer that is reused, so that an expansion
-                // allocates nothing. They are marked afterwards, in a second pass,
-                // so that a neighbour listed twice would still count twice, as it did.
-                fresh.clear();
-                fresh.resize(nbs.len(), 0);
-                let mut len = 0;
-                for &n in nbs {
-                    fresh[len] = n;
-                    len += usize::from(visit[n as usize] != gen);
-                }
-                fresh.truncate(len);
-                if fresh.is_empty() {
-                    continue;
-                }
-                for &n in &fresh {
-                    visit[n as usize] = gen;
-                }
-            }
-            // The candidate that is nearest now is often the next one popped: start fetching its neighbour list (the
-            // header, then the first line of the buffer) while the gather below runs.
-            #[cfg(target_arch = "x86_64")]
-            if let Some(&Reverse((_, next))) = candidates.peek() {
-                use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
-                let list = &layer[next as usize];
-                // SAFETY: a prefetch is a hint and never faults.
-                unsafe { _mm_prefetch::<_MM_HINT_T0>(list.as_ptr().cast::<i8>()) };
-            }
-            *calls += fresh.len() as u64;
-            dists.resize(fresh.len(), 0.0);
-            {
-                prof!(G_SEARCH, fresh.len());
-                canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
-            }
-            prof!(HEAPS, fresh.len());
-            let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
-            for (&kk, &dd) in fresh.iter().zip(dists.iter()) {
-                if results.len() >= ef && dd >= worst {
-                    continue;
-                }
-                candidates.push(Reverse((Dist(dd), kk)));
-                if acceptable(kk, allow) {
-                    results.push((Dist(dd), Reverse(kk)));
-                    if results.len() > ef {
-                        results.pop();
-                    }
-                    worst = results.peek().unwrap().0 .0;
-                }
-            }
-        }
-        results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).collect()
+        let rows = self.rows(data);
+        search_layer_core(
+            rows,
+            &self.links[level],
+            &self.deleted,
+            &mut self.visits,
+            &mut self.distance_calls,
+            q,
+            entries,
+            ef,
+            allow,
+            skip_deleted,
+        )
     }
 
     /// Layer-0 beam search that only evaluates nodes passing the filter (ACORN-1), a port of
@@ -832,8 +1274,7 @@ impl Graph {
         results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).collect()
     }
 
-    /// Algorithm 4 of the HNSW paper: keep a candidate only if it is closer to `base` than to any
-    /// neighbour already chosen, then top up with the best rejects (keepPrunedConnections).
+    /// Algorithm 4 of the HNSW paper (see [`select_neighbors_core`]).
     fn select_neighbors(
         &mut self,
         data: &[f32],
@@ -841,49 +1282,8 @@ impl Graph {
         candidates: Vec<(f64, u32)>,
         m: usize,
     ) -> Vec<u32> {
-        let mut pool: Vec<(f64, u32)> =
-            candidates.into_iter().filter(|&(_, k)| k != base).collect();
-        pool.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
-        let mut selected: Vec<u32> = Vec::new();
-        let mut discarded: Vec<u32> = Vec::new();
-        let mut scratch: Vec<f64> = Vec::new();
-        for (dist, cand) in pool {
-            if selected.len() >= m {
-                break;
-            }
-            // all of `selected` in one batch, as the Python index does, and counted the same
-            self.distance_calls += selected.len() as u64;
-            let keep = if selected.is_empty() {
-                true
-            } else {
-                let qc = self.row(data, cand);
-                scratch.resize(selected.len(), 0.0);
-                prof!(G_SELECT, selected.len());
-                canon_gather(data, self.dim, &selected, qc, self.metric, &mut scratch)
-                    .expect(KEYS_OK);
-                #[cfg(feature = "prof")]
-                {
-                    match scratch.iter().position(|&d| d < dist) {
-                        Some(i) if i < 8 => prof::bump(&prof::CALLS[10], 1),
-                        Some(_) => prof::bump(&prof::CALLS[11], 1),
-                        None => (),
-                    };
-                }
-                scratch.iter().all(|&d| d >= dist)
-            };
-            if keep {
-                selected.push(cand);
-            } else {
-                discarded.push(cand);
-            }
-        }
-        for cand in discarded {
-            if selected.len() >= m {
-                break;
-            }
-            selected.push(cand);
-        }
-        selected
+        let rows = self.rows(data);
+        select_neighbors_core(rows, &mut self.distance_calls, base, candidates, m)
     }
 
     // ------------------------------------------------------------------ query
@@ -967,6 +1367,75 @@ mod tests {
         (g, data)
     }
 
+    /// Build time and a digest of the finished graph (entry point, levels, every neighbour list), for exact A/B work:
+    /// `ANNEX_PROF_DATA=<raw f32 matrix> ANNEX_PROF_DIM=128 ANNEX_PROF_METRIC=l2 cargo test --release -- --ignored
+    /// build_time --nocapture`. Two builds with the same digest made the same graph, neighbour list for neighbour list.
+    #[test]
+    #[ignore]
+    fn build_time() {
+        let path = std::env::var("ANNEX_PROF_DATA").expect("ANNEX_PROF_DATA");
+        let dim: usize = std::env::var("ANNEX_PROF_DIM").map_or(128, |v| v.parse().unwrap());
+        let bytes = std::fs::read(path).unwrap();
+        let data: Vec<f32> =
+            bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        let n = data.len() / dim;
+        let metric = if std::env::var("ANNEX_PROF_METRIC").is_ok_and(|v| v == "l2") {
+            Metric::L2
+        } else {
+            Metric::Cosine
+        };
+        let (m, efc) = (16usize, 200usize);
+        let mut g = Graph::new(dim, metric, m, 2 * m, efc);
+        let ml = 1.0 / (m as f64).ln();
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let levels: Vec<usize> = (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = (((s >> 11) as f64) / (1u64 << 53) as f64).max(1e-12);
+                (-u.ln() * ml) as usize
+            })
+            .collect();
+        let env = |name: &str, default: usize| {
+            std::env::var(name).map_or(default, |v| v.parse().expect(name))
+        };
+        let t = std::time::Instant::now();
+        if let Ok(threads) = std::env::var("ANNEX_PROF_THREADS") {
+            let keys: Vec<u32> = (0..n as u32).collect();
+            let plan = BatchPlan {
+                share: env("ANNEX_PROF_SHARE", BatchPlan::default().share),
+                max: env("ANNEX_PROF_MAX", BatchPlan::default().max),
+            };
+            g.add_batch(&data, &keys, &levels, threads.parse().unwrap(), plan).unwrap();
+        } else {
+            for (key, &level) in levels.iter().enumerate() {
+                g.add(&data, key as u32, level).unwrap();
+            }
+        }
+        let secs = t.elapsed().as_secs_f64();
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| {
+            for b in v.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(g.entry_point().map_or(u64::MAX, u64::from));
+        mix(g.max_level() as u64);
+        for lv in 0..=g.max_level().max(0) as usize {
+            for key in 0..n as u32 {
+                let nbs = g.neighbors(key, lv);
+                mix(nbs.len() as u64);
+                for nb in nbs {
+                    mix(u64::from(nb));
+                }
+            }
+        }
+        println!(
+            "BUILD {n}x{dim} {secs:.3} s  graph digest {h:016x}  distance_calls {}",
+            g.distance_calls()
+        );
+    }
+
     /// Where the time goes: `ANNEX_PROF_DATA=<raw f32 matrix> ANNEX_PROF_DIM=128 cargo test --release --features prof
     /// -- --ignored profile --nocapture`. Not a correctness test, so it is ignored.
     #[cfg(feature = "prof")]
@@ -981,7 +1450,12 @@ mod tests {
             bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let n = data.len() / dim;
         let (m, efc) = (16usize, 200usize);
-        let mut g = Graph::new(dim, Metric::Cosine, m, 2 * m, efc);
+        let metric = if std::env::var("ANNEX_PROF_METRIC").is_ok_and(|v| v == "l2") {
+            Metric::L2
+        } else {
+            Metric::Cosine
+        };
+        let mut g = Graph::new(dim, metric, m, 2 * m, efc);
         let ml = 1.0 / (m as f64).ln();
         let mut s = 0x9E37_79B9_7F4A_7C15u64;
         let mut level = || {
@@ -1098,6 +1572,173 @@ mod tests {
                 (prof::ITEMS[prof::G_SEARCH].load(Relaxed) + prof::ITEMS[prof::G_DESCEND].load(Relaxed)) as f64 / nq as f64
             );
         }
+    }
+
+    /// Entry point, levels and every neighbour list, folded into one number.
+    fn digest(g: &Graph, n: usize) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| {
+            for b in v.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(g.entry_point().map_or(u64::MAX, u64::from));
+        mix(g.max_level() as u64);
+        for lv in 0..=g.max_level().max(0) as usize {
+            for key in 0..n as u32 {
+                let nbs = g.neighbors(key, lv);
+                mix(nbs.len() as u64);
+                for nb in nbs {
+                    mix(u64::from(nb));
+                }
+            }
+        }
+        h
+    }
+
+    fn levels_for(n: usize) -> Vec<usize> {
+        (0..n as u32).map(level_for).collect()
+    }
+
+    fn sequential(data: &[f32], dim: usize, n: usize) -> Graph {
+        let mut g = Graph::new(dim, Metric::L2, 8, 16, 40);
+        for (key, level) in levels_for(n).into_iter().enumerate() {
+            g.add(data, key as u32, level).unwrap();
+        }
+        g
+    }
+
+    fn batched(data: &[f32], dim: usize, n: usize, threads: usize, plan: BatchPlan) -> Graph {
+        let mut g = Graph::new(dim, Metric::L2, 8, 16, 40);
+        let keys: Vec<u32> = (0..n as u32).collect();
+        g.add_batch(data, &keys, &levels_for(n), threads, plan).unwrap();
+        g
+    }
+
+    #[test]
+    fn a_batch_of_one_point_is_add() {
+        // the batch machinery (plan, own links, links back, entry point) on one point at a time must make the very graph
+        // `add` makes: neighbour list for neighbour list, and the same distance count
+        let (n, dim) = (700, 12);
+        let data = matrix(n, dim, 11);
+        let want = sequential(&data, dim, n);
+        let mut g = Graph::new(dim, Metric::L2, 8, 16, 40);
+        let levels = levels_for(n);
+        g.add(&data, 0, levels[0]).unwrap();
+        let mut scratch = vec![Visits::new()];
+        for (key, &level) in levels.iter().enumerate().skip(1) {
+            g.commit_batch(&data, &[key as u32], &[level], &mut scratch);
+        }
+        assert_eq!(digest(&g, n), digest(&want, n));
+        assert_eq!(g.distance_calls(), want.distance_calls());
+        // and a plan whose batches are all one point goes through `add`
+        let g = batched(&data, dim, n, 3, BatchPlan { share: 8, max: 1 });
+        assert_eq!(digest(&g, n), digest(&want, n));
+    }
+
+    #[test]
+    fn the_graph_is_the_same_for_every_number_of_threads() {
+        let (n, dim) = (3000, 16);
+        let data = matrix(n, dim, 5);
+        let plan = BatchPlan::default();
+        let one = batched(&data, dim, n, 1, plan);
+        for threads in [2, 3, 5, 8, 16] {
+            let g = batched(&data, dim, n, threads, plan);
+            assert_eq!(digest(&g, n), digest(&one, n), "{threads} threads");
+            assert_eq!(g.distance_calls(), one.distance_calls(), "{threads} threads");
+        }
+        // run to run on one thread count too (threads race for the work; the answer must not depend on who wins)
+        for _ in 0..3 {
+            assert_eq!(digest(&batched(&data, dim, n, 8, plan), n), digest(&one, n));
+        }
+    }
+
+    #[test]
+    fn a_batch_build_is_as_good_a_graph_as_the_sequential_one() {
+        // recall at the same beam width, against the exact answer, on the same rows and the same queries
+        let (n, dim) = (4000, 16);
+        let data = matrix(n, dim, 21);
+        let seq = sequential(&data, dim, n);
+        let bat = batched(&data, dim, n, 4, BatchPlan::default());
+        let queries = matrix(100, dim, 22);
+        let recall = |g: &mut Graph, ef: usize| -> f64 {
+            let mut hit = 0usize;
+            for q in queries.chunks_exact(dim) {
+                let mut exact: Vec<(f64, u32)> = (0..n as u32)
+                    .map(|k| {
+                        (
+                            canon_distance(
+                                q,
+                                &data[k as usize * dim..(k as usize + 1) * dim],
+                                Metric::L2,
+                            ),
+                            k,
+                        )
+                    })
+                    .collect();
+                exact.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
+                let truth: HashSet<u32> = exact.iter().take(10).map(|&(_, k)| k).collect();
+                let found = g.search(&data, q, 10, ef, &mut Allow::All, false).unwrap();
+                hit += found.iter().filter(|(k, _)| truth.contains(k)).count();
+            }
+            hit as f64 / (queries.len() / dim * 10) as f64
+        };
+        let (mut seq, mut bat) = (seq, bat);
+        for ef in [16, 32, 64] {
+            let (a, b) = (recall(&mut seq, ef), recall(&mut bat, ef));
+            assert!(b + 0.01 >= a, "ef {ef}: batch {b:.4} against sequential {a:.4}");
+        }
+    }
+
+    #[test]
+    fn a_batch_build_refuses_what_it_cannot_do_and_changes_nothing() {
+        let (n, dim) = (100, 8);
+        let data = matrix(n, dim, 3);
+        let mut g = batched(&data, dim, 50, 2, BatchPlan::default());
+        let before = digest(&g, 50);
+        // a key already in the graph, a key twice, a key beyond the matrix, keys and levels of different lengths
+        for (keys, levels) in [
+            (vec![10u32, 60], vec![0usize, 0]),
+            (vec![60, 60], vec![0, 0]),
+            (vec![60, 1000], vec![0, 0]),
+            (vec![60, 61], vec![0]),
+        ] {
+            assert!(
+                g.add_batch(&data, &keys, &levels, 2, BatchPlan::default()).is_err(),
+                "{keys:?}"
+            );
+            assert_eq!(digest(&g, 50), before);
+            assert_eq!(g.nodes(), 50);
+        }
+        g.add_batch(&data, &[], &[], 2, BatchPlan::default()).unwrap();
+        assert_eq!(g.nodes(), 50);
+        // after a failed call the graph still takes a good one
+        let keys: Vec<u32> = (50..100).collect();
+        g.add_batch(&data, &keys, &vec![0; 50], 2, BatchPlan::default()).unwrap();
+        assert_eq!(g.nodes(), 100);
+    }
+
+    #[test]
+    fn a_batch_build_on_a_graph_with_deletions_and_purges_keeps_working() {
+        let (n, dim) = (600, 8);
+        let data = matrix(n, dim, 9);
+        let mut g = batched(&data, dim, 300, 3, BatchPlan::default());
+        for key in (0..300u32).step_by(7) {
+            g.remove(key).unwrap();
+        }
+        for key in (3..300u32).step_by(31) {
+            g.purge(&data, key).unwrap();
+        }
+        let keys: Vec<u32> = (300..600).collect();
+        g.add_batch(&data, &keys, &vec![0; 300], 3, BatchPlan::default()).unwrap();
+        // a search for a stored row still finds it, whichever half it is in
+        let found =
+            g.search(&data, &data[450 * dim..451 * dim], 1, 64, &mut Allow::All, false).unwrap();
+        assert_eq!(found[0].0, 450);
+        // a key whose node was purged can be added again
+        g.add_batch(&data, &[3], &[0], 2, BatchPlan::default()).unwrap();
+        assert!(g.contains(3));
     }
 
     #[test]

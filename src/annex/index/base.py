@@ -29,6 +29,14 @@ class VectorIndex(ABC):
     def add(self, key: int, vector: np.ndarray) -> None:
         """Insert (or replace) the vector stored under ``key``."""
 
+    #: whether :meth:`add_many` builds in bulk (one planned batch at a time, on every core) rather than one key at a time
+    bulk_build = False
+
+    def add_many(self, keys, vectors, *, threads: int = 0) -> None:
+        """Insert ``vectors[i]`` under ``keys[i]``. An index with no bulk build adds them one at a time, in order."""
+        for key, vector in zip(keys, vectors, strict=True):
+            self.add(int(key), vector)
+
     @abstractmethod
     def remove(self, key: int) -> None:
         """Soft-delete ``key``; it must stop appearing in results."""
