@@ -144,6 +144,25 @@ with papers.transaction() as txn:          # atomic; rolls back on exception
     txn.delete("b")
 ```
 
+### Answers you can check
+
+```python
+res = papers.search(q, k=10, filter={"venue": "NeurIPS"}, certify=True)
+res.certificate          # the claim, the scope (a digest of the rows), what was read, what the proof ruled out
+papers.verify(res.certificate, q)["ok"]   # re-derived without the search path: no index, no planner, no fast pass
+```
+
+The answer is exact by the canonical score, and the certificate says so in a form a program can verify. If the engine's pruning
+were wrong, the verifier would fail it (`tests/test_certified_search.py`, RESULTS R35).
+
+### Moving from another library
+
+```python
+from annex.compat import hnswlib      # was: import hnswlib   (or: from annex.compat import faiss)
+```
+
+or `annex import papers vectors.jsonl`. Same shapes and distance conventions, the same answers on the same data, and a real ANNEX collection underneath: [`docs/MIGRATION.md`](docs/MIGRATION.md).
+
 ### Running a cluster
 
 ```bash

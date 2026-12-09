@@ -1,0 +1,31 @@
+# python benchmarks/experiments/perf/compare_hnsw_libs.py 20000 128 500   (PYTHONPATH=src, ~/cmp312: Python 3.12, hnswlib 0.8.0, FAISS 1.16.0)
+# 2026-12-09, WSL2, 13th Gen Intel Core i5-13450HX, one run, code of commit 2a76eb2 (nothing in the engine changed since R32/R33).
+# One more run of the R23 setup. Read ratios inside the run only: hnswlib's own ef = 32 figure is 43,727 here and was 37,751 on 2026-12-04.
+python 3.12.16 | numpy 2.5.5 | hnswlib ? | faiss 1.16.0 | annex kernel 0.3.0 (avx2)
+data: clustered, n=20000, dim=128, queries=500, k=10, cosine, m=16, ef_construction=200, one thread
+hnswlib                ef=  16  recall@10= 0.924  qps=  65898.2  p50=  0.014ms  p95=  0.020ms  build=   2.02s
+hnswlib                ef=  32  recall@10= 0.967  qps=  43727.2  p50=  0.022ms  p95=  0.030ms  build=   2.02s
+hnswlib                ef=  64  recall@10= 0.982  qps=  27851.8  p50=  0.035ms  p95=  0.048ms  build=   2.02s
+hnswlib                ef= 128  recall@10= 0.991  qps=  15150.8  p50=  0.064ms  p95=  0.087ms  build=   2.02s
+hnswlib                ef= 256  recall@10= 0.997  qps=   8043.6  p50=  0.121ms  p95=  0.159ms  build=   2.02s
+faiss IndexHNSWFlat    ef=  16  recall@10= 0.908  qps=  36496.8  p50=  0.025ms  p95=  0.041ms  build=   2.95s
+faiss IndexHNSWFlat    ef=  32  recall@10= 0.966  qps=  23680.7  p50=  0.040ms  p95=  0.058ms  build=   2.95s
+faiss IndexHNSWFlat    ef=  64  recall@10= 0.987  qps=  15102.5  p50=  0.063ms  p95=  0.086ms  build=   2.95s
+faiss IndexHNSWFlat    ef= 128  recall@10= 0.993  qps=   8918.1  p50=  0.110ms  p95=  0.135ms  build=   2.95s
+faiss IndexHNSWFlat    ef= 256  recall@10= 0.998  qps=   4627.8  p50=  0.213ms  p95=  0.264ms  build=   2.95s
+annex (native graph)   ef=  16  recall@10= 0.936  qps=  45653.7  p50=  0.020ms  p95=  0.033ms  build=   5.10s
+annex (native graph)   ef=  32  recall@10= 0.970  qps=  31090.3  p50=  0.031ms  p95=  0.042ms  build=   5.10s
+annex (native graph)   ef=  64  recall@10= 0.984  qps=  19397.9  p50=  0.049ms  p95=  0.067ms  build=   5.10s
+annex (native graph)   ef= 128  recall@10= 0.992  qps=  10925.0  p50=  0.087ms  p95=  0.117ms  build=   5.10s
+annex (native graph)   ef= 256  recall@10= 0.997  qps=   5819.1  p50=  0.169ms  p95=  0.209ms  build=   5.10s
+annex (Python graph)   ef=  16  recall@10= 0.936  qps=   5827.8  p50=  0.164ms  p95=  0.230ms  build=  42.10s
+annex (Python graph)   ef=  32  recall@10= 0.970  qps=   3674.1  p50=  0.263ms  p95=  0.337ms  build=  42.10s
+annex (Python graph)   ef=  64  recall@10= 0.984  qps=   2208.5  p50=  0.441ms  p95=  0.532ms  build=  42.10s
+annex (Python graph)   ef= 128  recall@10= 0.992  qps=   1179.8  p50=  0.836ms  p95=  0.990ms  build=  42.10s
+annex (Python graph)   ef= 256  recall@10= 0.997  qps=    612.0  p50=  1.618ms  p95=  1.846ms  build=  42.10s
+
+summary at about equal recall (the beam width that first reaches recall@10 >= 0.97):
+  hnswlib                ef=  64 recall=0.982 qps=  27851.8 p50=0.035ms build=2.02s
+  faiss IndexHNSWFlat    ef=  64 recall=0.987 qps=  15102.5 p50=0.063ms build=2.95s
+  annex (native graph)   ef=  32 recall=0.970 qps=  31090.3 p50=0.031ms build=5.10s
+  annex (Python graph)   ef=  32 recall=0.970 qps=   3674.1 p50=0.263ms build=42.10s
