@@ -1,0 +1,8 @@
+# python benchmarks/experiments/perf/certified_search.py   2026-12-09 (second run, after the certificate began to commit to the vector values: a digest of every stored float32 of the scope). Same machine; the plain column carries a trivial filter.
+python 3.14.4 | annex kernel 0.3.0 (avx2)
+data: clustered, n=20000, dim=128, queries=200, k=10, cosine
+plain exact search      8.373 ms/query
+certified search       16.105 ms/query  (1.92x)
+rows the proof rules out without a canonical distance: 99.95% of 20000
+verify a certificate     89.9 ms  (all ok: True); it recomputes every row a second way, so it scales with n
+certificate size     1333 characters

@@ -25,6 +25,11 @@ def check_name(name: object) -> str:
     return name
 
 
+#: The largest vector size a collection accepts (the HTTP API is stricter, 16384). A bigger one is a request for
+#: an allocation, not a dataset.
+MAX_DIM = 65536
+
+
 @dataclass(frozen=True, slots=True)
 class HNSWConfig:
     """Parameters of the hierarchical navigable small-world graph.
@@ -127,6 +132,8 @@ class CollectionConfig:
         check_name(self.name)
         if self.dim < 1:
             raise ConfigError("dim must be >= 1")
+        if self.dim > MAX_DIM:
+            raise ConfigError(f"dim must be at most {MAX_DIM}")
         if self.index is IndexKind.HNSW_PQ and self.dim % self.pq.subvectors:
             raise ConfigError("dim must be divisible by pq.subvectors")
         if self.dtype not in ("float32", "float64"):

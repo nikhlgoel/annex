@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .errors import QueryError
+from .index.space import ExactSpace
 from .query.filter import compile_filter
 from .types import Metric
 
@@ -52,6 +53,11 @@ def scope_digest(pairs: list[tuple[str, int]]) -> str:
     return h.hexdigest()
 
 
+def vectors_digest(rows_in_order: np.ndarray) -> str:
+    """Digest of the scope's vectors as stored (float32, little endian), rows in the order of :func:`scope_digest`."""
+    return hashlib.sha256(np.ascontiguousarray(rows_in_order, dtype="<f4").tobytes()).hexdigest()
+
+
 def build_certificate(
     col: Collection,
     proof: dict[str, Any],
@@ -67,6 +73,10 @@ def build_certificate(
 
     versions = col._versions
     pairs = [(versions[int(key)].doc_id, versions[int(key)].born) for key in keys.tolist()]
+    order = sorted(range(len(pairs)), key=pairs.__getitem__)
+    space = col._index.space
+    assert isinstance(space, ExactSpace)  # certify=True is refused for other spaces
+    stored = space.data[keys[order]] if keys.size else np.empty((0, col.config.dim), np.float32)
     rows = int(keys.size)
     per_row = int(proof.get("bytes_per_row", col.config.dim * 4))
     fast = proof.get("method") == "fast_pass_with_bound"
@@ -83,7 +93,11 @@ def build_certificate(
         "query_sha256": hashlib.sha256(
             np.ascontiguousarray(query, dtype=np.float32).tobytes()
         ).hexdigest(),
-        "scope": {"rows": rows, "digest": scope_digest(pairs)},
+        "scope": {
+            "rows": rows,
+            "digest": scope_digest(pairs),
+            "vectors_sha256": vectors_digest(stored),
+        },
         "method": proof.get("method", "every_row_canonical"),
         "work": {
             "fast_pass_bytes": rows * per_row if fast else 0,
@@ -120,8 +134,27 @@ def _canonical_py(x: np.ndarray, q: np.ndarray, metric: Metric) -> float:
 
 def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[str, Any]:
     """Check ``cert`` for ``vector`` against the rows of ``col``, without the search path. Returns a report;
-    ``report["ok"]`` is true only if every check passed."""
+    ``report["ok"]`` is true only if every check passed. A certificate is untrusted input: whatever is wrong with
+    it (missing fields, wrong types) gives ``ok`` false and a reason, never an exception."""
     checks: list[tuple[str, bool, str]] = []
+    try:
+        return _verify(col, cert, vector, checks)
+    except (
+        KeyError,
+        TypeError,
+        AttributeError,
+        ValueError,
+        IndexError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
+        checks.append(("well-formed", False, f"{type(exc).__name__}: {exc}"))
+        return {"ok": False, "checks": checks}
+
+
+def _verify(
+    col: Collection, cert: dict[str, Any], vector, checks: list[tuple[str, bool, str]]
+) -> dict[str, Any]:
 
     def check(name: str, ok: bool, detail: str = "") -> bool:
         checks.append((name, bool(ok), detail))
@@ -132,6 +165,10 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
         "format",
         cert.get("format") == FORMAT and cert.get("claim") == "exact_top_k",
         str(cert.get("format")),
+    ):
+        return report
+    if not check(
+        "canonical definition", cert.get("canonical") == CANONICAL, str(cert.get("canonical"))
     ):
         return report
     metric = Metric(cert["metric"])
@@ -145,6 +182,12 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
         == cert["query_sha256"],
     )
     snap = int(cert["snapshot"])
+    if not check(
+        "snapshot is not in the future",
+        0 <= snap <= col.current_seq,
+        f"{snap} against {col.current_seq}",
+    ):
+        return report
     filt = compile_filter(cert.get("filter"))
 
     # the scope, from the version table alone
@@ -161,6 +204,14 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
         f"{len(rows)} rows now, {cert['scope']['rows']} certified",
     )
     check("scope digest", scope_digest([(d, b) for d, b, _ in rows]) == cert["scope"]["digest"])
+    ordered = sorted(rows, key=lambda r: (r[0], r[1]))
+    check(
+        "the scope's vectors are the certified ones",
+        vectors_digest(
+            np.stack([v for _, _, v in ordered]) if ordered else np.empty((0, dim), np.float32)
+        )
+        == cert["scope"]["vectors_sha256"],
+    )
 
     hits = cert["hits"]
     k = int(cert["k"])
@@ -168,6 +219,8 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
         "count", len(hits) == min(k, len(rows)), f"{len(hits)} hits for k={k} over {len(rows)} rows"
     )
     by_id = {d: (b, v) for d, b, v in rows}
+    if not check("hits are distinct", len({h["id"] for h in hits}) == len(hits)):
+        return report
     if not check("hits are in scope", all(h["id"] in by_id for h in hits)) or not rows:
         report["ok"] = all(ok for _, ok, _ in checks)
         return report
@@ -216,6 +269,23 @@ def verify_certificate(col: Collection, cert: dict[str, Any], vector) -> dict[st
         report["rows_checked"] = len(rows)
     report["ok"] = all(ok for _, ok, _ in checks)
     return report
+
+
+def export_proof_bundle(col: Collection, cert: dict[str, Any], vector) -> dict[str, Any]:
+    """Everything ``tools/verify_certificate.py`` needs, as plain JSON: the certificate, the query as stored, and every row of
+    the certified scope (id, birth sequence, the stored float32 vector). The standalone verifier imports nothing from ANNEX."""
+    q = col._prepare(vector)
+    snap = int(cert["snapshot"])
+    filt = compile_filter(cert.get("filter"))
+    rows = []
+    with col._lock:
+        for key, ver in col._versions.items():
+            if ver.born <= snap < ver.dead and (filt.is_trivial or filt.predicate(ver.metadata)):
+                vec = np.array(col._index.space.get(key), dtype=np.float32)
+                rows.append(
+                    {"id": ver.doc_id, "born": int(ver.born), "vector": [float(v) for v in vec]}
+                )
+    return {"certificate": cert, "query": [float(v) for v in q], "rows": rows}
 
 
 def require_certifiable(col: Collection, vector, text) -> None:

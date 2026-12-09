@@ -153,6 +153,10 @@ def write_index(index: _Index, fname: str) -> None:
     index.collection.flush()
     target = Path(fname)
     if target.exists():
+        if not (target / "FAISS-FACADE").exists():
+            raise FileExistsError(
+                f"{target} exists and is not an ANNEX-saved index: refusing to replace it"
+            )
         shutil.rmtree(target)
     shutil.copytree(index._dir, target)  # noqa: SLF001
     (target / "FAISS-FACADE").write_text(

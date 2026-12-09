@@ -56,6 +56,7 @@ from .schemas import (
     UpsertRequest,
     UpsertResponse,
     UsedRequest,
+    VerifyRequest,
 )
 
 log = logging.getLogger("annex.server")
@@ -571,6 +572,15 @@ def create_app(
             "explain": body.explain,
             "strict": body.strict,
         }
+        if body.certify and principal is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="certify is not available to scoped callers yet: a certificate names the whole scope it was computed over",
+            )
+        if body.certify and body.text:
+            raise HTTPException(
+                status_code=400, detail="certify applies to a vector query without text"
+            )
         if principal is not None:
             max_k = principal.limits.max_k
             if max_k is not None and body.k > max_k:
@@ -611,6 +621,8 @@ def create_app(
             refuse_authority_field("as_of", body.as_of)
             refuse_authority_field("include_superseded", True if body.include_superseded else None)
             refuse_authority_field("prior_weight", body.prior_weight or None)
+            if body.certify:
+                options["certify"] = True
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(
@@ -628,7 +640,18 @@ def create_app(
             took_ms=result.took_ms,
             candidates_scanned=result.candidates_scanned,
             plan=result.plan,
+            certificate=getattr(result, "certificate", None),
         )
+
+    @app.post("/v1/collections/{name}/verify", tags=["search"], dependencies=auth)
+    def verify(
+        name: str, body: VerifyRequest, principal: Principal | None = Depends(require_auth)
+    ) -> dict:
+        if principal is not None:
+            raise HTTPException(
+                status_code=400, detail="verify is not available to scoped callers yet"
+            )
+        return collection(name).verify(body.certificate, body.vector)
 
     @app.post("/v1/collections/{name}/vacuum", tags=["maintenance"], dependencies=auth)
     def vacuum(name: str, principal: Principal | None = Depends(require_auth)) -> dict[str, int]:
