@@ -8,13 +8,19 @@ Scoring (Robertson/Sparck-Jones with the Lucene-style IDF floor)::
 Unlike a static BM25 build, this index supports deletes and updates: postings
 carry the document key, ``df`` is maintained incrementally, and removal rewrites
 only the affected postings lists.
+
+**Statistics follow the live documents, not the write history.** A document that has been superseded or deleted
+stays in the postings (an older snapshot may still read it) but, once :meth:`uncount` has been called for it, no
+longer contributes to ``N``, ``avgdl`` or ``df``. A live document therefore scores the same whether the index was
+built fresh, grew through many updates, or was reopened (R44). A reader at an older snapshot passes ``universe``, the
+keys visible there, and gets the statistics of exactly that set.
 """
 
 from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from .tokenizer import Tokenizer
 
@@ -35,7 +41,11 @@ class BM25Index:
         self._postings: dict[str, dict[int, int]] = defaultdict(dict)
         self._doc_len: dict[int, int] = {}
         self._doc_terms: dict[int, tuple[str, ...]] = {}
+        # statistics are over the *counted* documents: every indexed one except those passed to uncount()
+        self._uncounted: set[int] = set()
+        self._n = 0
         self._total_len = 0
+        self._df: Counter[str] = Counter()
         # per-group statistics: a caller confined to some groups is scored as if the index
         # held only those groups, so collection-wide df/N must not leak into its scores
         self._doc_group: dict[int, str | None] = {}
@@ -46,17 +56,18 @@ class BM25Index:
     # ------------------------------------------------------------------
     @property
     def num_docs(self) -> int:
-        return len(self._doc_len)
+        """Counted documents: the ones the statistics are over."""
+        return self._n
 
     @property
     def avg_doc_len(self) -> float:
-        return self._total_len / self.num_docs if self.num_docs else 0.0
+        return self._total_len / self._n if self._n else 0.0
 
     def __contains__(self, key: object) -> bool:
         return key in self._doc_len
 
     def add(self, key: int, text: str, group: str | None = None) -> None:
-        """Index (or re-index) the document stored under internal ``key``.
+        """Index (or re-index) the document stored under internal ``key``, counted in the statistics.
 
         ``group`` is the document's confinement group (its scope); it only feeds the per-group
         statistics used by ``search(groups=...)``.
@@ -67,6 +78,7 @@ class BM25Index:
         self._doc_group[key] = group
         self._group_docs[group] = self._group_docs.get(group, 0) + 1
         self._group_len[group] = self._group_len.get(group, 0) + len(tokens)
+        self._n += 1
         if not tokens:
             self._doc_len[key] = 0
             self._doc_terms[key] = ()
@@ -79,18 +91,22 @@ class BM25Index:
         self._doc_len[key] = len(tokens)
         self._doc_terms[key] = tuple(tf)
         self._total_len += len(tokens)
+        self._df.update(tf.keys())
         self._group_df.setdefault(group, Counter()).update(tf.keys())
 
-    def remove(self, key: int) -> None:
-        length = self._doc_len.pop(key, None)
-        if length is None:
-            return
+    def _discount(self, key: int) -> None:
+        """Take a counted document out of every statistic (its postings stay)."""
+        length = self._doc_len[key]
+        group = self._doc_group.get(key)
+        self._n -= 1
         self._total_len -= length
-        group = self._doc_group.pop(key, None)
         self._group_len[group] -= length
         self._group_docs[group] -= 1
         dfs = self._group_df.get(group)
         for term in self._doc_terms.get(key, ()):
+            self._df[term] -= 1
+            if self._df[term] <= 0:
+                del self._df[term]
             if dfs is not None:
                 dfs[term] -= 1
                 if dfs[term] <= 0:
@@ -99,7 +115,24 @@ class BM25Index:
             del self._group_df[group]
         if self._group_docs[group] <= 0:
             del self._group_docs[group], self._group_len[group]
-        for term in self._doc_terms.pop(key, ()):  # noqa: B007
+
+    def uncount(self, key: int) -> None:
+        """``key`` is no longer a live document: keep it searchable (an older snapshot may read it) but stop counting it
+        in ``N``, ``avgdl`` and ``df``. A no-op for an unknown or already uncounted key."""
+        if key in self._doc_len and key not in self._uncounted:
+            self._discount(key)
+            self._uncounted.add(key)
+
+    def remove(self, key: int) -> None:
+        if key not in self._doc_len:
+            return
+        if key in self._uncounted:
+            self._uncounted.discard(key)
+        else:
+            self._discount(key)
+        del self._doc_len[key]
+        self._doc_group.pop(key, None)
+        for term in self._doc_terms.pop(key, ()):
             postings = self._postings.get(term)
             if postings is not None:
                 postings.pop(key, None)
@@ -107,13 +140,46 @@ class BM25Index:
                     del self._postings[term]
 
     # ------------------------------------------------------------------
+    def _stats(
+        self,
+        terms: list[str],
+        groups: Callable[[str], bool] | None,
+        universe: Collection[int] | None,
+    ) -> tuple[int, float, dict[str, int]]:
+        """``(N, avgdl, df per term)`` over the documents the query is scored against: the counted ones, only those
+        in accepted groups when ``groups`` is given, or (``universe``) exactly the keys of ``universe``."""
+        accepted: dict[str | None, bool] = {}
+
+        def ok(key: int) -> bool:
+            if groups is None:
+                return True
+            g = self._doc_group.get(key)
+            r = accepted.get(g)
+            if r is None:
+                r = accepted[g] = g is not None and bool(groups(g))
+            return r
+
+        if universe is not None:
+            members = [k for k in universe if k in self._doc_len and ok(k)]
+            n = len(members)
+            total = sum(self._doc_len[k] for k in members)
+            member_set = set(members)
+            dfs = {
+                t: sum(1 for k in self._postings.get(t, ()) if k in member_set) for t in set(terms)
+            }
+        elif groups is None:
+            n, total = self._n, self._total_len
+            dfs = {t: self._df.get(t, 0) for t in set(terms)}
+        else:
+            n, total = self._scoped_totals(groups)
+            dfs = {t: self._scoped_df(t, groups) for t in set(terms)}
+        avgdl = ((total / n) or 1.0) if n else 1.0
+        return n, avgdl, dfs
+
     def idf(self, term: str, groups: Callable[[str], bool] | None = None) -> float:
         """IDF of ``term``; with ``groups`` over only the groups that predicate accepts."""
-        if groups is None:
-            df, n = len(self._postings.get(term, ())), self.num_docs
-        else:
-            n, _ = self._scoped_totals(groups)
-            df = self._scoped_df(term, groups)
+        n, _, dfs = self._stats([term], groups, None)
+        df = dfs[term]
         if df == 0:
             return 0.0
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
@@ -140,38 +206,35 @@ class BM25Index:
         *,
         allow=None,
         groups: Callable[[str], bool] | None = None,
+        universe: Collection[int] | None = None,
     ) -> list[tuple[int, float]]:
         """Return the top-``k`` ``(key, score)`` pairs, highest score first.
 
         ``groups=None`` scores with collection-wide statistics.  A predicate over group names
         scores with the statistics of the accepted groups only (as if the index held nothing
         else) and never scores a document outside them, ungrouped ones included.
+
+        Statistics are over the counted (live) documents. A reader at an older snapshot passes ``universe``, the keys
+        visible at that snapshot, and the statistics are those of exactly that set, whatever has happened since.
         """
         terms = self.tokenizer.tokenize(query)
-        if not terms or self.num_docs == 0:
+        if not terms:
             return []
-        if groups is None:
-            n = self.num_docs
-            avgdl = self.avg_doc_len or 1.0
-        else:
-            n, total = self._scoped_totals(groups)
-            if n == 0:
-                return []
-            avgdl = (total / n) or 1.0
+        n, avgdl, dfs = self._stats(terms, groups, universe)
+        if n == 0:
+            return []
+        member = None if universe is None else set(universe)
         accepted: dict[str | None, bool] = {}
         scores: dict[int, float] = defaultdict(float)
         for term in terms:
             postings = self._postings.get(term)
-            if not postings:
+            df = dfs[term]
+            if not postings or df == 0:
                 continue
-            if groups is None:
-                idf = self.idf(term)
-            else:
-                df = self._scoped_df(term, groups)
-                if df == 0:
-                    continue
-                idf = math.log(1.0 + (n - df + 0.5) / (df + 0.5))
+            idf = math.log(1.0 + (n - df + 0.5) / (df + 0.5))
             for key, tf in postings.items():
+                if member is not None and key not in member:
+                    continue
                 if groups is not None:
                     g = self._doc_group.get(key)
                     ok = accepted.get(g)
@@ -189,6 +252,7 @@ class BM25Index:
     def stats(self) -> dict:
         return {
             "docs": self.num_docs,
+            "indexed": len(self._doc_len),
             "terms": len(self._postings),
             "postings": sum(len(p) for p in self._postings.values()),
             "avg_doc_len": round(self.avg_doc_len, 2),

@@ -68,6 +68,7 @@ from .query.fusion import reciprocal_rank_fusion
 from .query.index_plan import index_set
 from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
+from .signing import SigningKey, sign_certificate
 from .storage import LSMStore
 from .storage.sealed import read_sealed, write_sealed
 from .text import BM25Index, Tokenizer
@@ -409,13 +410,21 @@ class Collection:
         if isinstance(space, PQSpace):
             sample = np.stack([r.vector for r in records if r.vector is not None])
             space.train(sample)
+        bulk = self._index.bulk_build
+        if (
+            bulk
+        ):  # the graph is built in planned batches on every core, before any record is registered
+            live = [r for r in records if r.vector is not None]
+            vectors = np.stack([self._prepare(r.vector) for r in live]) if live else None
+            if vectors is not None:
+                self._index.add_many(np.arange(self._next_key, self._next_key + len(live)), vectors)
         for rec in records:
             if rec.vector is None:
                 continue
             key = self._next_key
             self._next_key += 1
-            vec = self._prepare(rec.vector)
-            self._index.add(key, vec)
+            if not bulk:
+                self._index.add(key, self._prepare(rec.vector))
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
@@ -479,6 +488,7 @@ class Collection:
         *,
         ready: bool = False,
         txn: bool = False,
+        indexed: bool = False,
     ) -> Seq:
         if self._broken:
             raise CorruptionError(self._broken)
@@ -498,13 +508,16 @@ class Collection:
         old_key = self._current.get(doc_id)
         if old_key is not None:
             self._versions[old_key].dead = seq
+            if self._bm25 is not None:
+                self._bm25.uncount(old_key)
             self._vis_set(old_key, self._versions[old_key].born, seq)
             self._owner_sub(self._versions[old_key].metadata)
 
         key = self._next_key
         self._next_key += 1
-        self._maybe_train(vec)
-        self._index.add(key, vec)
+        if not indexed:  # a bulk write has put its vectors in the index already
+            self._maybe_train(vec)
+            self._index.add(key, vec)
         if self._bm25 is not None and text:
             self._bm25.add(key, text, group=_scope_group(metadata))
         self._versions[key] = Version(key, doc_id, seq, INF, dict(metadata), text)
@@ -557,8 +570,19 @@ class Collection:
             for doc_id, expected in conditions:
                 self._check_version(doc_id, expected)
             with self._atomic():
+                # More than a few documents into an index that builds in bulk: the vectors go into the index first, planned
+                # in batches on every core, under the keys the versions are about to take. Nothing can see a version before
+                # its row is written: visibility is set per record below, after this.
+                bulk = self._index.bulk_build and len(staged) > 1
+                if bulk:
+                    first = self._next_key
+                    self._index.add_many(
+                        np.arange(first, first + len(staged)), np.stack([s[1] for s in staged])
+                    )
                 for doc_id, vec, metadata, text in staged:
-                    self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
+                    self._apply_upsert(
+                        doc_id, vec, metadata, text, ready=True, txn=True, indexed=bulk
+                    )
         return len(staged)
 
     @contextlib.contextmanager
@@ -594,6 +618,8 @@ class Collection:
             seq = self._store.next_seq()
             self._store.delete(doc_id, seq=seq)
             self._versions[key].dead = seq
+            if self._bm25 is not None:
+                self._bm25.uncount(key)
             self._vis_set(key, self._versions[key].born, seq)
             self._owner_sub(self._versions[key].metadata)
             self._deleted_at[doc_id] = seq
@@ -640,6 +666,8 @@ class Collection:
                         seq = self._store.next_seq()
                         self._store.delete(doc_id, seq=seq, txn=True)
                         self._versions[key].dead = seq
+                        if self._bm25 is not None:
+                            self._bm25.uncount(key)
                         self._vis_set(key, self._versions[key].born, seq)
                         self._owner_sub(self._versions[key].metadata)
                         self._deleted_at[doc_id] = seq
@@ -1043,6 +1071,8 @@ class Collection:
         strict: bool = False,
         scope_visible: Callable[[str], bool] | None = None,
         certify: bool = False,
+        corpus_filter: dict | None = None,
+        bundle: bool = False,
     ) -> SearchResult:
         """Dense, lexical or hybrid retrieval with metadata filtering.
 
@@ -1070,7 +1100,17 @@ class Collection:
         certify:
             Answer exactly and attach a certificate (``result.certificate``) that
             :meth:`verify` can check without the search path (see :mod:`annex.certify`).
-            A dense query only: no text, and exact (float32) vectors.
+            A dense query over exact (float32) vectors, a text query, or a hybrid of both: the certificate
+            of a text or hybrid query covers the BM25 stage and the fusion too (:mod:`annex.certify_hybrid`).
+        corpus_filter:
+            The filter that describes ``scope_visible`` (the corpus the lexical statistics come from), recorded in a
+            hybrid certificate so a verifier can rebuild that corpus. Used by the scoped layer; ``None`` means every
+            visible document.
+        bundle:
+            With ``certify``: also return ``result.bundle``, everything needed to verify the certificate later with
+            ``tools/verify_certificate.py`` and no database (every row of its scope, as of now). The rows are pinned
+            while it is made, so a concurrent write and vacuum cannot remove one. If the collection has a signing key
+            the certificate is signed.
         """
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
@@ -1080,13 +1120,48 @@ class Collection:
             raise QueryError(f"weights must be numbers, got {weights!r}") from exc
         if len(w) != 2 or not all(math.isfinite(x) and x >= 0 for x in w):
             raise QueryError(f"weights must be two finite, non-negative numbers, got {weights!r}")
+        if (
+            isinstance(rrf_k, bool)
+            or not isinstance(rrf_k, int | float | np.integer | np.floating)
+            or not math.isfinite(rrf_k)
+            or rrf_k < 0
+        ):
+            raise QueryError(f"rrf_k must be a finite, non-negative number, got {rrf_k!r}")
         if text is not None and (not isinstance(text, str) or len(text) > MAX_QUERY_TEXT_CHARS):
             raise QueryError(
                 f"query text must be a string of at most {MAX_QUERY_TEXT_CHARS} characters"
             )
+        if bundle and not certify:
+            raise QueryError("bundle=True needs certify=True")
+        if bundle and snapshot is None:
+            pinned = (
+                self.snapshot()
+            )  # the rows of the proof cannot be vacuumed while the bundle is made
+            try:
+                return self.search(
+                    vector,
+                    text=text,
+                    k=k,
+                    filter=filter,
+                    ef=ef,
+                    snapshot=pinned,
+                    rrf_k=rrf_k,
+                    weights=weights,
+                    oversample=oversample,
+                    include_vectors=include_vectors,
+                    explain=explain,
+                    strict=strict,
+                    scope_visible=scope_visible,
+                    certify=True,
+                    corpus_filter=corpus_filter,
+                    bundle=True,
+                )
+            finally:
+                pinned.close()
         if certify:
             require_certifiable(self, vector, text)
         certificate: dict | None = None
+        dense_cert: dict | None = None
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)
@@ -1118,8 +1193,12 @@ class Collection:
                     keys = self._live_keys(snap, allow, cands, filt=filt, exact=exact)
                     scanned = int(keys.size)
                     proof: dict = {}
-                    dense = self._exact_search(q, k, keys, proof) if keys.size else []
-                    certificate = build_certificate(self, proof, dense, q, k, snap, filter, keys)
+                    depth = (
+                        plan.fetch_k if text else k
+                    )  # a hybrid claim certifies each stage to the fetch depth
+                    dense = self._exact_search(q, depth, keys, proof) if keys.size else []
+                    dense_cert = build_certificate(self, proof, dense, q, depth, snap, filter, keys)
+                    certificate = None if text else dense_cert
                     plan.explain["certified"] = True
                 elif plan.strategy is Strategy.EXACT_SCAN or (
                     plan.strategy is Strategy.HYBRID
@@ -1144,11 +1223,56 @@ class Collection:
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
-                lexical = self._bm25.search(text, plan.fetch_k, allow=allow, groups=scope_visible)
+                # statistics are those of the live documents; a reader at an older snapshot gets those of its own
+                universe = (
+                    None
+                    if snap == self.current_seq
+                    else [key for key, v in self._versions.items() if v.born <= snap < v.dead]
+                )
+                lexical = self._bm25.search(
+                    text, plan.fetch_k, allow=allow, groups=scope_visible, universe=universe
+                )
 
             ranked = self._merge(plan, dense, lexical, k, rrf_k, weights)
+            if certify and text:
+                from .certify_hybrid import build_hybrid_certificate
+
+                corpus_keys = [
+                    key
+                    for key, v in self._versions.items()
+                    if v.born <= snap < v.dead
+                    and v.text
+                    and (
+                        scope_visible is None
+                        or ((g := _scope_group(v.metadata)) is not None and scope_visible(g))
+                    )
+                ]
+                certificate = build_hybrid_certificate(
+                    self,
+                    dense_cert=dense_cert,
+                    text=text,
+                    lexical=lexical,
+                    ranked=ranked,
+                    corpus_keys=corpus_keys,
+                    candidate_keys=[key for key in corpus_keys if allow(key)],
+                    snap=snap,
+                    flt=filter,
+                    corpus_filter=corpus_filter,
+                    k=k,
+                    fetch_k=plan.fetch_k,
+                    rrf_k=rrf_k,
+                    weights=w,
+                    query=self._prepare(vector) if vector is not None else None,
+                )
+                plan.explain["certified"] = True
             hits = [self._to_hit(key, score, include_vectors) for key, score in ranked]
 
+        bundle_doc = None
+        if certificate is not None:
+            if self.signing_key is not None:
+                certificate = sign_certificate(certificate, self.signing_key)
+            if bundle:
+                bundle_doc = export_proof_bundle(self, certificate, vector, corpus_filter)
         info = plan.as_dict() if explain else {}
         if diagnostics:  # attached whatever ``explain`` says: an empty answer must not be silent
             info["diagnostics"] = diagnostics
@@ -1162,12 +1286,23 @@ class Collection:
             candidates_scanned=scanned,
             plan=info,
             certificate=certificate,
+            bundle=bundle_doc,
         )
 
-    def verify(self, certificate: dict, vector, *, confine: dict | None = None) -> dict:
+    #: an Ed25519 key (:class:`annex.signing.SigningKey`): certified searches return signed certificates
+    signing_key: SigningKey | None = None
+
+    def verify(
+        self,
+        certificate: dict,
+        vector,
+        *,
+        confine: dict | None = None,
+        trusted_keys: list[str] | None = None,
+    ) -> dict:
         """Check a certificate from ``search(..., certify=True)`` for ``vector``, by arithmetic the search
         did not do (see :mod:`annex.certify`). Returns a report; ``report["ok"]`` says whether every check held."""
-        return verify_certificate(self, certificate, vector, confine)
+        return verify_certificate(self, certificate, vector, confine, trusted_keys)
 
     def export_proof_bundle(
         self, certificate: dict, vector, *, confine: dict | None = None
@@ -1585,9 +1720,21 @@ class Database:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._collections: dict[str, Collection] = {}
+        self._signing_key: SigningKey | None = None
         self._lock_release: weakref.finalize | None = None
         # The lock is the last step: nothing may follow it without releasing it on failure.
         self._hold_lock()
+
+    @property
+    def signing_key(self) -> SigningKey | None:
+        return self._signing_key
+
+    @signing_key.setter
+    def signing_key(self, key: SigningKey | None) -> None:
+        """Sign every certificate this database's collections produce (open ones now, later ones when opened)."""
+        self._signing_key = key
+        for coll in self._collections.values():
+            coll.signing_key = key
 
     def _hold_lock(self) -> None:
         """Take the directory lock unless this object already holds it (after :meth:`close`)."""
@@ -1638,6 +1785,7 @@ class Database:
         )
         directory.mkdir(parents=True, exist_ok=True)
         coll = Collection(directory, config)
+        coll.signing_key = self._signing_key
         coll._write_config()  # noqa: SLF001
         self._collections[name] = coll
         return coll
@@ -1659,6 +1807,7 @@ class Database:
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise CorruptionError(f"collection {name!r} has a damaged config: {exc!r}") from exc
         coll = Collection(self._dir_for(name), config, erasures=erasures)
+        coll.signing_key = self._signing_key
         if not sealed:
             coll._write_config()  # noqa: SLF001 - a legacy config gains its checksum
         self._collections[name] = coll

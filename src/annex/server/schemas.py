@@ -111,8 +111,11 @@ class SearchRequest(BaseModel):
     include_vectors: bool = False
     explain: bool = True
     #: answer exactly and return a certificate that ``/verify`` (or tools/verify_certificate.py) can check; a vector
-    #: query only; for a scoped caller it covers the rows that caller may read
+    #: query, a text query or both; for a scoped caller it covers the rows that caller may read
     certify: bool = False
+    #: with ``certify``: also return a self-contained proof bundle (every row of the scope) for
+    #: ``tools/verify_certificate.py``; large, so opt-in
+    bundle: bool = False
     strict: bool = (
         False  # unknown fields, type and case mismatches become 400s instead of diagnostics
     )
@@ -144,11 +147,14 @@ class SearchResponse(BaseModel):
     candidates_scanned: int
     plan: dict[str, Any] = Field(default_factory=dict)
     certificate: dict[str, Any] | None = None
+    bundle: dict[str, Any] | None = None
 
 
 class VerifyRequest(BaseModel):
     certificate: dict[str, Any]
-    vector: list[FiniteFloat]
+    vector: list[FiniteFloat] | None = None  # absent for a text-only claim
+    #: public keys (hex) the certificate must be signed by; absent: the signature, if any, proves integrity only
+    trusted_keys: list[str] | None = None
 
 
 class ErrorResponse(BaseModel):

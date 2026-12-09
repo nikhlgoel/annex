@@ -1,0 +1,16 @@
+# build time, SIFT 20,000 x 128, L2, M=16, efConstruction=200, one thread; benchmarks/baseline_sift.py --engine X (index build only, search sweep after it is not part of build_s)
+# 2026-12-09T13:49:15Z  CPU: 13th Gen Intel(R) Core(TM) i5-13450HX  load: 0.01 0.08 0.08
+  File "<string>", line 1
+    import hnswlib;print(getattr(hnswlib,\"__version__\",\"0.8.0\"))
+                                          ^
+SyntaxError: unexpected character after line continuation character
+# hnswlib 0.8.0 (built from source, as in docs/COMPARISON.md; the module has no __version__) and faiss 1.16.0 run under Python 3.12; annex {'backend': 'rust', 'native_available': True, 'native_version': '0.3.0', 'native_reason': None, 'isa': 'avx2', 'native_graph': True, 'canonical_candidates_last': 0, 'accelerated': ['fast_scan', 'fast_gather', 'canon_gather', 'row_norms', 'select']} under Python 3.14
+round 1  hnswlib  build_s =   1.73   rss_mb =    17.3
+round 1  faiss    build_s =   2.15   rss_mb =    26.8
+round 1  annex    build_s =   4.78   rss_mb =    24.5
+round 2  hnswlib  build_s =   1.64   rss_mb =    17.3
+round 2  faiss    build_s =   2.07   rss_mb =    26.8
+round 2  annex    build_s =   4.69   rss_mb =    24.5
+round 3  hnswlib  build_s =   1.64   rss_mb =    17.3
+round 3  faiss    build_s =   2.08   rss_mb =    26.9
+round 3  annex    build_s =   4.73   rss_mb =    24.4

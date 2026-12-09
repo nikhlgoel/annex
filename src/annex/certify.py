@@ -11,8 +11,8 @@ or in a kernel cannot pass: it is caught by arithmetic the engine did not do.
 
 What a certificate does and does not say (PROVE rules R1, R3, R6):
 
-* It speaks for the **dense stage** of one query: a vector, a filter, a snapshot. A hybrid (text) query is refused
-  rather than certified in part.
+* It speaks for one query: a vector, a filter, a snapshot. A text or hybrid query gets a ``claim: "exact_hybrid"``
+  certificate (see :mod:`annex.certify_hybrid`); the dense stage inside it is an ordinary certificate of this kind.
 * "Exact" is relative to the canonical score (``annex.kernel`` docstring), identical on every machine. Rows whose
   distances lie within float64 rounding of the k-th hit are reported as ``ties_within_rounding`` and are not failures:
   their order is decided by the canonical definition, which the verifier re-evaluates exactly for the returned rows.
@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .errors import QueryError
+from .errors import AnnexError, QueryError
 from .index.space import ExactSpace
 from .query.filter import compile_filter
 from .types import Metric
@@ -133,25 +133,65 @@ def _canonical_py(x: np.ndarray, q: np.ndarray, metric: Metric) -> float:
 
 
 def verify_certificate(
-    col: Collection, cert: dict[str, Any], vector, confine: dict | None = None
+    col: Collection,
+    cert: dict[str, Any],
+    vector,
+    confine: dict | None = None,
+    trusted_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     """Check ``cert`` for ``vector`` against the rows of ``col``, without the search path. Returns a report;
     ``report["ok"]`` is true only if every check passed. A certificate is untrusted input: whatever is wrong with
     it (missing fields, wrong types) gives ``ok`` false and a reason, never an exception."""
     checks: list[tuple[str, bool, str]] = []
     try:
-        return _verify(col, cert, vector, checks, confine)
+        report = _dispatch(col, cert, vector, checks, confine)
+        return _with_signature(report, cert, trusted_keys)
     except (
         KeyError,
         TypeError,
         AttributeError,
         ValueError,
         IndexError,
-        OverflowError,
+        ArithmeticError,  # includes ZeroDivisionError and OverflowError
         RecursionError,
+        AnnexError,  # a hostile filter in the certificate: the engine's own refusal is a failed check
     ) as exc:
         checks.append(("well-formed", False, f"{type(exc).__name__}: {exc}"))
         return {"ok": False, "checks": checks}
+
+
+def _dispatch(col, cert, vector, checks, confine) -> dict[str, Any]:
+    if cert.get("claim") == "exact_hybrid":
+        from .certify_hybrid import verify_hybrid
+
+        return verify_hybrid(col, cert, vector, checks, confine)
+    if vector is None:
+        checks.append(("query", False, "a query vector is needed"))
+        return {"ok": False, "checks": checks}
+    return _verify(col, cert, vector, checks, confine)
+
+
+def _with_signature(
+    report: dict[str, Any], cert: dict[str, Any], trusted_keys: list[str] | None
+) -> dict[str, Any]:
+    """Add the signature to the report. A signature that does not verify fails the certificate; with ``trusted_keys`` a
+    certificate that is unsigned, or signed by another key, fails too (origin, not only integrity)."""
+    from .signing import check_signature
+
+    sig = check_signature(cert, trusted_keys)
+    report["signature"] = sig
+    if sig["present"] or trusted_keys is not None:
+        ok = sig["valid"] if sig["present"] else False
+        if trusted_keys is not None:
+            ok = ok and bool(sig["trusted"])
+        detail = (
+            "not signed"
+            if not sig["present"]
+            else f"key {sig['key_id']}, {'trusted' if sig['trusted'] else 'origin not checked' if sig['trusted'] is None else 'NOT a trusted key'}"
+        )
+        report["checks"].append(("signature", ok, detail))
+        report["ok"] = bool(report["ok"]) and ok
+    return report
 
 
 def _verify(
@@ -288,6 +328,10 @@ def export_proof_bundle(
 ) -> dict[str, Any]:
     """Everything ``tools/verify_certificate.py`` needs, as plain JSON: the certificate, the query as stored, and every row of
     the certified scope (id, birth sequence, the stored float32 vector). The standalone verifier imports nothing from ANNEX."""
+    if cert.get("claim") == "exact_hybrid":
+        from .certify_hybrid import export_hybrid_bundle
+
+        return export_hybrid_bundle(col, cert, vector, confine)
     q = col._prepare(vector)
     snap = int(cert["snapshot"])
     filt = compile_filter(cert.get("filter"))
@@ -308,14 +352,14 @@ def export_proof_bundle(
 
 
 def require_certifiable(col: Collection, vector, text) -> None:
-    """``certify=True`` applies to a dense query over exact vectors."""
+    """``certify=True`` applies to a dense query over exact vectors, a text query, or both (hybrid)."""
     from .index.space import ExactSpace
 
-    if vector is None or text:
-        raise QueryError(
-            "certify=True needs a vector query and no text: only the dense stage is certified"
-        )
-    if not isinstance(col._index.space, ExactSpace):
+    if vector is None and not text:
+        raise QueryError("certify=True needs a vector query, a text query, or both")
+    if text and col._bm25 is None:
+        raise QueryError("certify=True with text needs the text index, which this collection lacks")
+    if vector is not None and not isinstance(col._index.space, ExactSpace):
         raise QueryError(
             "certify=True needs exact (float32) vectors; this collection stores product-quantised codes"
         )

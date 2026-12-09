@@ -1,0 +1,47 @@
+# kernel cycle profile of the build, same data: AFTER step A (4-row quads, chunked early-exit selection; no clone of the candidate list)
+# 2026-12-09T15:27:13Z
+build of 20000 x 128: 4.51 s (225493 ns per insert); distances 94527710
+section (cycles inclusive)               calls  % build cycles/call  items/call
+insert (whole add)                       20000   100.0%      588573         1.0
+  greedy descent                         19999     1.1%        6766         1.0
+  beam search (insert)                   21381    49.8%      274182         1.0
+  select neighbours (new node)           21381    19.1%      105122         1.0
+  prune an over-full neighbour          144611    29.2%       23755         1.0
+gather in a beam search                3817843    25.7%         792         7.6
+gather in select neighbours           11071848    36.6%         389         3.6
+gather in a prune                       144611     3.0%        2440        30.6
+gather in descent                       105753     0.9%        1011        13.1
+beam: neighbour list and unvisited filter     4226012     5.2%         145         1.0
+beam: heap updates after the gather     3817843     9.5%         294         7.6
+beam: pop the next candidate           4247393     5.1%         142         1.0
+all gathers together: 66.2% of the build
+everything that is not a gather: 33.8% (heaps, the visited marks, sorting, copying, link updates)
+select checks 11071848: rejected by one of the first 8 chosen 5616476 (50.7%), by a later one 693471 (6.3%), kept 4761901 (43.0%)
+cycles per gather call by batch size (beam search | select neighbours):
+   1:    436 (  436/row) |    387 (  387/row)
+   2:    454 (  227/row) |    388 (  194/row)
+   3:    469 (  156/row) |    390 (  130/row)
+   4:    493 (  123/row) |    389 (   97/row)
+   5:    671 (  134/row) |      0 (    0/row)
+   6:    685 (  114/row) |      0 (    0/row)
+   7:    697 (  100/row) |      0 (    0/row)
+   8:    720 (   90/row) |      0 (    0/row)
+   9:    966 (  107/row) |      0 (    0/row)
+  10:    945 (   95/row) |      0 (    0/row)
+  11:    992 (   90/row) |      0 (    0/row)
+  12:    990 (   82/row) |      0 (    0/row)
+  13:   1173 (   90/row) |      0 (    0/row)
+  14:   1190 (   85/row) |      0 (    0/row)
+  15:   1207 (   80/row) |      0 (    0/row)
+  16:   1234 (   77/row) |      0 (    0/row)
+  17:   1596 (   94/row) |      0 (    0/row)
+  18:   1458 (   81/row) |      0 (    0/row)
+  19:   1476 (   78/row) |      0 (    0/row)
+  20:   1498 (   75/row) |      0 (    0/row)
+  21:   1747 (   83/row) |      0 (    0/row)
+  22:   1804 (   82/row) |      0 (    0/row)
+  23:   1824 (   79/row) |      0 (    0/row)
+  24:   1797 (   75/row) |      0 (    0/row)
+  25:   2138 (   86/row) |      0 (    0/row)
+  26:   2157 (   83/row) |      0 (    0/row)
+  27:   2272 (   84/row) |      0 (    0/row)

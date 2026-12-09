@@ -133,6 +133,14 @@ class ExactSpace(VectorSpace):
         self._data[key] = vector
         self._norms[key] = kernel.row_norms(self._data[key : key + 1])[0]
 
+    def set_many(self, keys: np.ndarray, matrix: np.ndarray) -> None:
+        """Store the rows of ``matrix`` at ``keys``, with the same canonical norms ``set`` would write."""
+        if len(keys) == 0:
+            return
+        self._ensure(int(np.max(keys)))
+        self._data[keys] = matrix
+        self._norms[keys] = kernel.row_norms(np.ascontiguousarray(self._data[keys]))
+
     def get(self, key: int) -> np.ndarray:
         return self._data[key]
 
