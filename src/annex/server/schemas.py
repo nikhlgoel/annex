@@ -111,7 +111,7 @@ class SearchRequest(BaseModel):
     include_vectors: bool = False
     explain: bool = True
     #: answer exactly and return a certificate that ``/verify`` (or tools/verify_certificate.py) can check; a vector
-    #: query only, and not for scoped callers yet
+    #: query only; for a scoped caller it covers the rows that caller may read
     certify: bool = False
     strict: bool = (
         False  # unknown fields, type and case mismatches become 400s instead of diagnostics
