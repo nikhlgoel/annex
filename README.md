@@ -152,6 +152,11 @@ res.certificate          # the claim, the scope (a digest of the rows), what was
 papers.verify(res.certificate, q)["ok"]   # re-derived without the search path: no index, no planner, no fast pass
 ```
 
+Over HTTP: `POST /v1/collections/papers/search` with `"certify": true` returns the certificate, `POST .../verify` checks it.
+
+A third party can check it without trusting ANNEX: `papers.export_proof_bundle(res.certificate, q)` writes the scope as JSON, and
+`python3 tools/verify_certificate.py bundle.json` (standard library only, one file) recomputes every distance and the claim.
+
 The answer is exact by the canonical score, and the certificate says so in a form a program can verify. If the engine's pruning
 were wrong, the verifier would fail it (`tests/test_certified_search.py`, RESULTS R35).
 

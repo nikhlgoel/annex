@@ -24,9 +24,11 @@ from typing import Any
 
 import numpy as np
 
-from .db import Collection, Database
+from .db import Collection, Database, _check_record
+from .errors import SchemaError
 
 BATCH = 2000
+MAX_LINE = 16 * 1024 * 1024  # a JSONL line longer than this is skipped, and never held in memory
 
 
 @dataclass
@@ -43,7 +45,13 @@ class ImportReport:
 
 
 def _collection(db: Database, name: str, dim: int, metric: str, index: str) -> Collection:
-    return db.create_collection(name, dim, metric=metric, index=index)
+    coll = db.create_collection(name, dim, metric=metric, index=index)
+    if coll.metric.value != metric:
+        # an existing collection keeps its metric: loading vectors made for another one would give wrong answers silently
+        raise ValueError(
+            f"collection {name!r} already exists with metric {coll.metric.value!r}, not {metric!r}"
+        )
+    return coll
 
 
 def import_arrays(
@@ -57,11 +65,22 @@ def import_arrays(
     metric: str = "cosine",
     index: str = "hnsw",
 ) -> ImportReport:
-    x = np.atleast_2d(np.asarray(vectors, dtype=np.float32))
+    try:
+        x = np.asarray(vectors, dtype=np.float32)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"the vectors must be numbers in equal-length rows: {exc}") from exc
+    if x.ndim != 2:
+        raise ValueError(f"the vectors must be a 2-D array (rows of equal length), got {x.ndim}-D")
     n = len(x)
+    if n == 0 or x.shape[1] == 0:
+        raise ValueError("the source holds no vectors")
     if ids is not None and len(ids) != n:
         raise ValueError("ids and vectors have different lengths")
     coll = _collection(db, name, x.shape[1], metric, index)
+    if coll.config.dim != x.shape[1]:
+        raise ValueError(
+            f"collection {name!r} has dimension {coll.config.dim}, the vectors have {x.shape[1]}"
+        )
     rep = ImportReport(name, read=n)
     seen: set[str] = set()
     batch: list[dict] = []
@@ -72,17 +91,36 @@ def import_arrays(
             batch.clear()
 
     for i in range(n):
-        doc_id = str(ids[i]) if ids is not None else str(i)
-        if not doc_id or doc_id in seen:
-            rep.skipped.append(f"row {i}: {'empty' if not doc_id else 'duplicate'} id {doc_id!r}")
+        raw_id = ids[i] if ids is not None else i
+        if raw_id is None:
+            rep.skipped.append(f"row {i}: null id")
             continue
-        seen.add(doc_id)
-        rec: dict[str, Any] = {"id": doc_id, "vector": x[i]}
+        doc_id = str(raw_id)
+        if doc_id in seen:
+            rep.skipped.append(f"row {i}: duplicate id {doc_id!r}")
+            continue
+        if not np.isfinite(x[i]).all():
+            rep.skipped.append(f"row {i} ({doc_id!r}): the vector holds NaN or infinity")
+            continue
+        if metric == "cosine" and not x[i].any():
+            rep.skipped.append(f"row {i} ({doc_id!r}): a zero vector has no direction (cosine)")
+            continue
         meta = metadata[i] if metadata is not None else None
+        text = texts[i] if texts is not None else None
+        if meta is not None and not isinstance(meta, dict):
+            rep.skipped.append(f"row {i} ({doc_id!r}): metadata is not an object")
+            continue
+        rec: dict[str, Any] = {"id": doc_id, "vector": x[i]}
         if meta:
             rec["metadata"] = _clean(meta, rep, i)
-        if texts is not None and texts[i]:
-            rec["text"] = str(texts[i])
+        if text:
+            rec["text"] = str(text)
+        try:  # one bad row must not reject the batch it sits in: check it alone, name it, go on
+            _check_record(doc_id, rec.get("metadata", {}), rec.get("text"))
+        except SchemaError as exc:
+            rep.skipped.append(f"row {i}: {exc}")
+            continue
+        seen.add(doc_id)
         batch.append(rec)
         if len(batch) >= BATCH:
             flush()
@@ -116,19 +154,61 @@ def import_jsonl(
 ) -> ImportReport:
     ids: list[Any] = []
     vecs: list[Any] = []
-    metas: list[dict | None] = []
-    texts: list[str | None] = []
-    for i, rec in enumerate(_records(Path(path))):
-        vec = rec.get("vector", rec.get("embedding"))
-        if vec is None:
-            raise ValueError(f"line {i + 1}: no 'vector' or 'embedding'")
-        ids.append(rec.get("id", i))
-        vecs.append(vec)
-        metas.append(rec.get("metadata", rec.get("payload", rec.get("metadatas"))))
-        texts.append(rec.get("text", rec.get("document", rec.get("documents"))))
-    return import_arrays(
+    metas: list[Any] = []
+    texts: list[Any] = []
+    bad: list[str] = []
+    dim: int | None = None
+    with Path(path).open("rb") as fh:
+        n = 0
+        while True:
+            raw = fh.readline(MAX_LINE + 1)
+            if not raw:
+                break
+            n += 1
+            if len(raw) > MAX_LINE and not raw.endswith(b"\n"):
+                while True:  # drop the rest of the line without keeping it
+                    rest = fh.readline(MAX_LINE)
+                    if not rest or rest.endswith(b"\n"):
+                        break
+                bad.append(f"line {n}: too long (more than {MAX_LINE // (1024 * 1024)} MB)")
+                continue
+            try:
+                line = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                bad.append(f"line {n}: not valid UTF-8")
+                continue
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except (ValueError, RecursionError):
+                bad.append(f"line {n}: not valid JSON (or nested too deeply)")
+                continue
+            vec = rec.get("vector", rec.get("embedding")) if isinstance(rec, dict) else None
+            if (
+                not isinstance(vec, list)
+                or not vec
+                or not all(isinstance(v, int | float) and not isinstance(v, bool) for v in vec)
+            ):
+                bad.append(f"line {n}: no 'vector' or 'embedding' that is a list of numbers")
+                continue
+            if dim is None:
+                dim = len(vec)
+            elif len(vec) != dim:
+                bad.append(f"line {n}: vector of {len(vec)} numbers, the first one had {dim}")
+                continue
+            ids.append(rec.get("id", len(ids)))
+            vecs.append(vec)
+            metas.append(rec.get("metadata", rec.get("payload", rec.get("metadatas"))))
+            texts.append(rec.get("text", rec.get("document", rec.get("documents"))))
+    if not vecs:
+        raise ValueError("the file holds no usable records" + (f" ({bad[0]})" if bad else ""))
+    rep = import_arrays(
         db, name, vecs, ids=ids, metadata=metas, texts=texts, metric=metric, index=index
     )
+    rep.read += len(bad)
+    rep.skipped = bad + rep.skipped
+    return rep
 
 
 def import_npy(
@@ -142,11 +222,17 @@ def import_npy(
 ) -> ImportReport:
     loaded = np.load(Path(path), allow_pickle=False)
     if isinstance(loaded, np.lib.npyio.NpzFile):
+        if "vectors" not in loaded.files:
+            raise ValueError(f"the .npz file has no array named 'vectors' (it has {loaded.files})")
         vectors = loaded["vectors"]
         if ids is None and "ids" in loaded.files:
             ids = [str(i) for i in loaded["ids"]]
     else:
         vectors = loaded
+    if vectors.ndim != 2:
+        raise ValueError(f"the array must be 2-D (one row per vector), got {vectors.ndim}-D")
+    if vectors.dtype.kind not in "fiu":
+        raise ValueError(f"the array must hold numbers, not {vectors.dtype}")
     return import_arrays(
         db, name, vectors, ids=None if ids is None else list(ids), metric=metric, index=index
     )

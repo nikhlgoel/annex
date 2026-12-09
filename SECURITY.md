@@ -291,3 +291,16 @@ Fixed: repeat counts are ASCII digits only, and every pattern is compiled by
 The core engine has exactly one runtime dependency (NumPy). The server, CLI and
 development extras are pinned by range and updated weekly by Dependabot; the
 Rust kernel's dependencies are audited on the same schedule.
+
+## Certificates and importers (2026-12-09)
+
+- A certificate is untrusted input to `Collection.verify`: malformed ones fail cleanly, hit ids must be distinct, and the snapshot must exist. A certificate repeating the nearest hit used to verify (fixed, RESULTS R37).
+- `annex.compat` `save_index` and `write_index` replaced any directory they were given; they now refuse one that is not their own earlier save.
+- Importers never trust foreign fields: names starting with an underscore (the reserved scope and provenance fields) are renamed, and every row is validated alone so one bad row cannot sink a batch.
+- Importers read JSONL as bytes with a 16 MB line cap, decode strictly per line and skip (and name) a line that is too long, not UTF-8, not JSON or nested too deeply; `verify` never raises on a hostile certificate, including a filter nested to the stack limit; collections are limited to 65,536 dimensions.
+
+## Replication safety (2026-12-09)
+
+- A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41); the schedule explorer in `benchmarks/experiments/hunt/raft_explore.py` is the standing check.
+- A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error. All replicas still share one cluster credential (a holder can impersonate any member's name; per-node keys are not built).
+
