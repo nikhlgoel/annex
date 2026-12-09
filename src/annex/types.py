@@ -111,6 +111,7 @@ class SearchResult:
     took_ms: float = 0.0
     candidates_scanned: int = 0
     plan: dict[str, Any] = field(default_factory=dict)
+    certificate: dict[str, Any] | None = None  # set by ``search(..., certify=True)``
 
     def __iter__(self):  # pragma: no cover - trivial
         return iter(self.hits)

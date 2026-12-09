@@ -42,6 +42,7 @@ from typing import Any, cast
 
 import numpy as np
 
+from .certify import build_certificate, require_certifiable, verify_certificate
 from .config import CollectionConfig, StorageConfig, check_name
 from .errors import (
     ConflictError,
@@ -1009,11 +1010,15 @@ class Collection:
         keys.flags.writeable = False
         return keys
 
-    def _exact_search(self, query: np.ndarray, k: int, keys: np.ndarray) -> list[tuple[int, float]]:
+    def _exact_search(
+        self, query: np.ndarray, k: int, keys: np.ndarray, proof: dict | None = None
+    ) -> list[tuple[int, float]]:
         """The ``k`` nearest of ``keys`` (ascending, distinct: ``_live_keys``) as
         ``(key, canonical float64 distance)`` by ``(distance, key)``."""
         if keys.size == 0:
             return []
+        if proof is not None:
+            return self._index.space.exact_topk(query, k, keys, proof=proof)  # type: ignore[call-arg]
         return self._index.space.exact_topk(query, k, keys)
 
     def search(
@@ -1032,6 +1037,7 @@ class Collection:
         explain: bool = True,
         strict: bool = False,
         scope_visible: Callable[[str], bool] | None = None,
+        certify: bool = False,
     ) -> SearchResult:
         """Dense, lexical or hybrid retrieval with metadata filtering.
 
@@ -1056,6 +1062,10 @@ class Collection:
             diagnostics only describe those scopes, and lexical statistics (collection size,
             average length, document frequency) come only from them, so a score never depends
             on documents of scopes the caller cannot read.
+        certify:
+            Answer exactly and attach a certificate (``result.certificate``) that
+            :meth:`verify` can check without the search path (see :mod:`annex.certify`).
+            A dense query only: no text, and exact (float32) vectors.
         """
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
@@ -1069,6 +1079,9 @@ class Collection:
             raise QueryError(
                 f"query text must be a string of at most {MAX_QUERY_TEXT_CHARS} characters"
             )
+        if certify:
+            require_certifiable(self, vector, text)
+        certificate: dict | None = None
         with Stopwatch() as sw:
             snap = snapshot.seq if snapshot is not None else self.current_seq
             filt = compile_filter(filter)
@@ -1096,7 +1109,14 @@ class Collection:
             dense: list[tuple[int, float]] = []
             if has_vec:
                 q = self._prepare(vector)
-                if plan.strategy is Strategy.EXACT_SCAN or (
+                if certify:
+                    keys = self._live_keys(snap, allow, cands, filt=filt, exact=exact)
+                    scanned = int(keys.size)
+                    proof: dict = {}
+                    dense = self._exact_search(q, k, keys, proof) if keys.size else []
+                    certificate = build_certificate(self, proof, dense, q, k, snap, filter, keys)
+                    plan.explain["certified"] = True
+                elif plan.strategy is Strategy.EXACT_SCAN or (
                     plan.strategy is Strategy.HYBRID
                     and plan.explain.get("vector_stage") == "exact_scan"
                 ):
@@ -1136,7 +1156,13 @@ class Collection:
             took_ms=sw.ms,
             candidates_scanned=scanned,
             plan=info,
+            certificate=certificate,
         )
+
+    def verify(self, certificate: dict, vector) -> dict:
+        """Check a certificate from ``search(..., certify=True)`` for ``vector``, by arithmetic the search
+        did not do (see :mod:`annex.certify`). Returns a report; ``report["ok"]`` says whether every check held."""
+        return verify_certificate(self, certificate, vector)
 
     def ids_where(self, field: str, value: Any) -> list[DocId]:
         """Ids of current documents whose metadata ``field`` equals ``value``."""

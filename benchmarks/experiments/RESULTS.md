@@ -1698,3 +1698,65 @@ either `threadpoolctl` (a new dependency) or an environment variable set before 
 index trains (k-means uses BLAS `gemm`) and a deployment shares the machine, set `OPENBLAS_NUM_THREADS=1`. Not measured: other BLAS builds (MKL,
 Accelerate) and other CPUs.
 
+## R34: where the gap to hnswlib and FAISS stands, and a construction distance that was measured and not adopted (T065; `perf/compare-hnsw-libs-2026-12-09.txt`, `perf/fixed-lane-f32-micro-2026-12-09.txt`)
+
+**The three-way comparison once more** (the setup of R23, one run). Inside this run, queries per second at equal beam width (Annex native graph / FAISS
+`IndexHNSWFlat` / hnswlib): ef 16: 45,654 / 36,497 / 65,898; ef 32: 31,090 / 23,681 / 43,727; ef 64: 19,398 / 15,103 / 27,852; ef 128: 10,925 / 8,918 / 15,151;
+ef 256: 5,819 / 4,628 / 8,044. Annex is 1.22x to 1.31x FAISS's speed at every beam width and 0.68x to 0.72x of hnswlib's (so hnswlib is 1.41x to 1.45x faster at ef 32 and 64). Recall at ef 16 and 32 is higher than FAISS's (0.936 and 0.970
+against 0.908 and 0.966) and 0.001 to 0.003 lower from ef 64 up (0.984, 0.992, 0.997 against 0.987, 0.993, 0.998). The build is 5.10 s against 2.95 s (FAISS, 1.73x) and 2.02 s (hnswlib, 2.52x). So on queries Annex is ahead of
+FAISS and behind hnswlib; on the build it is behind both. The ratio to FAISS, 1.22x to 1.31x across five beam widths in one run, is steadier than the absolute
+figures, which drift (hnswlib's ef 32 figure was 37,751 on 2026-12-04). One run, one machine; the earlier runs (R23 to R32) are the ones the picture rests on.
+
+**Where one query goes.** An unfiltered ef 32 query through `NativeHNSWIndex.search` takes 25.6 us; the Rust call alone takes 25.0 us. The wrapper (array conversion, the mask lookup, building the result list) costs about
+1 us (`ascontiguousarray` 0.12 us, the result list 0.6 us). The Python layer is not where the remaining distance to hnswlib is.
+
+**A fixed-lane float32 construction distance** (ADR 0009, point 5, the one lever R24 left open). The question: the build is 57% canonical gathers (R26); a distance with a defined summation order in 32
+float32 lanes (four AVX2 accumulators, no FMA, a fixed fold) is cheaper per row than the canonical float64 chain and just as machine-independent. I measured it before changing any graph code (`fixed-lane-f32-micro`):
+the AVX2 form equals its scalar definition bit for bit, and it takes 15.5 to 18.4 ns per distance against 24.4 to 41.2 ns for the canonical gather, **1.6x to 2.2x faster, not the 4x to 5x the instruction count suggests**. Rows of a 10 MB
+matrix are read at random, and a row is eight cache lines: what is left is memory, not arithmetic. Taking 1.9x on 57% of a build saves about 27% of it, 5.1 s to about 3.7 s, still 1.25x FAISS's build, and it would
+change every graph (the Python reference graph, which the native graph must equal neighbour list for neighbour list, would need the same distance, and every stored digest and test of the graph changes). **Not adopted.** The
+prototype stays in `kernel/src/core.rs` as an ignored test (`micro_f32`) so that the measurement can be repeated.
+
+**What would move the build.** Not the arithmetic, which is now close to the memory bound, but fewer rows read per insert or less memory latency per row: a layout with each node's vector next to its links (hnswlib's layout; Annex keeps the
+matrix separate for the database's sake), or a deterministic batch-parallel build (insertions of a batch searched against the frozen graph on several threads and committed in a fixed order, so the graph depends on the batch size and
+not on the thread count). The second is an Annex-shaped idea and a decision of its own: it changes the graph.
+
+## R35: certified search (T066; `perf/certified-search-2026-12-09.txt`, `tests/test_certified_search.py`)
+
+The first capability built for what ANNEX is meant to be (`docs/DIRECTION.md`), not for a benchmark. `search(vector, k=10, certify=True)` answers exactly and
+attaches a certificate: the claim (the exact k nearest by the canonical score of this scope, at this snapshot, for this filter and query), the scope as a digest of
+`(document id, birth sequence)` of every visible row, what was read, how many rows the proof ruled out, and the bound constants and threshold it rests on. The
+engine already had the proof inside `kernel.exact_topk` (a fast pass and a rigorous error bound that give a candidate set provably holding the true top-k); this
+records it instead of discarding it.
+
+`Collection.verify(certificate, vector)` does not use the search path. It rebuilds the scope from the version table, recomputes the returned distances from their
+definition in plain Python (a sequential float64 chain; they must match the certificate bit for bit), recomputes every other row a second way (numpy float64) and
+fails if any row outside the answer is nearer than the k-th hit by more than rounding allows. Ties within rounding are reported, not failed.
+
+**Tests (11, all new).** Verification passes for L2, cosine and dot, with a filter, and at an old snapshot after later deletes and writes; a swapped, dropped, bit-edited,
+re-scoped or wrong-query certificate is rejected; ties are reported; text queries and product-quantised collections are refused. The test that matters most: with the
+engine's candidate selection deliberately broken (the nearer half of the candidates dropped, `monkeypatch` of `kernel._candidates`) the engine returns a wrong answer and
+its own certificate fails verification. Full suite: 1,443 passed.
+
+**Cost** (20,000 x 128, cosine, k = 10, one run): 7.8 ms per certified query against 9.0 ms for the plain exact search (which carried a trivial filter here; the honest
+reading is that the certificate costs nothing measurable). The proof ruled out 99.95% of the rows without a canonical distance. Verifying one certificate takes 67 ms
+because it recomputes every row; that is the price of a check that shares nothing with the engine. A certificate is about 1.2 KB of JSON.
+
+**Limits, stated.** One query's dense stage only; hybrid (text) queries are refused. Exact (float32) vectors only. The verifier is the engine's own library, so it is not
+yet a check by a different implementation or on a different machine (the prototype's Rust verifier is). What it does not claim: that the certificate is signed or that
+the stored vectors are the ones the application meant to store.
+
+## R36: moving to ANNEX: facades and importers (T067; `perf/compat-against-real-libs-2026-12-09.txt`, `tests/test_compat_and_migrate.py`, `docs/MIGRATION.md`)
+
+The second capability built for the direction in `docs/DIRECTION.md`: someone using hnswlib or FAISS can change one import (`from annex.compat import hnswlib`,
+`from annex.compat import faiss`) or load their data once (`annex import`, `annex.migrate`) and keep their application. Underneath is a real ANNEX collection.
+
+**Against the real libraries** (hnswlib 0.8.0 and FAISS 1.16.0 on the same 400 vectors, run in a separate environment because the libraries are not dependencies): the
+hnswlib facade returns the same labels as hnswlib for the same query (`uint64` arrays, `float32` distances, largest difference 3.8e-6, squared L2); the FAISS flat facade returns the same ids and dtypes (`int64`, `float32`, largest
+difference 1.9e-6). Importing a FAISS index file and an hnswlib index file gives collections whose answers equal the source's (the hnswlib check uses a wide beam on the source, because its default
+beam is approximate). **What this is not**: a claim about speed (the facades go through the collection API and are slower than the C++ libraries on a bare index) or about every call of either library;
+unsupported calls raise `NotImplementedError` and are listed in each module's docstring.
+
+**Tests** (10 new, 1 skipped where the libraries are absent): shapes, dtypes and distance conventions for l2, inner product and cosine against brute force; labels and ids, deletion, a label filter, capacity errors and resize; padding with -1 and inf; save and load; the importers' reports (duplicate and empty ids are skipped and
+named, a field starting with an underscore is renamed and noted instead of becoming a reserved field); the field names of Chroma, Qdrant and pgvector exports. Full suite: 1,453 passed, 1 skipped.
+

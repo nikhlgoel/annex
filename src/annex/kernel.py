@@ -244,12 +244,20 @@ def _round_up_f32(x: float) -> np.float32:
 
 
 def _candidates(
-    fast: np.ndarray, norms: np.ndarray | None, qnorm: float, metric: Metric, k: int, dim: int
+    fast: np.ndarray,
+    norms: np.ndarray | None,
+    qnorm: float,
+    metric: Metric,
+    k: int,
+    dim: int,
+    info: dict | None = None,
 ) -> np.ndarray | None:
     """Positions that may be among the ``k`` nearest (``None``: every position).
 
     Sound by the bounds in the module docstring: every row whose canonical distance is among
-    the ``k`` smallest is returned.
+    the ``k`` smallest is returned. ``info``, when given, receives the numbers the proof rests on:
+    the bound constants ``g`` and ``a`` and the ``threshold`` (L2: the largest fast value kept;
+    DOT and COSINE: the k-th smallest upper limit, a row is kept when its lower limit is not above it).
     """
     if metric is Metric.L2:
         g, a = l2_bound(dim)
@@ -259,6 +267,8 @@ def _candidates(
         limit = _round_up_f32((kth * (1.0 + g) + 2.0 * a) / (1.0 - g) * (1.0 + 2.0**-50))
         if not np.isfinite(limit):
             return None
+        if info is not None:
+            info.update(g=g, a=a, threshold=float(limit))
         hit = fast <= limit
         bad = ~np.isfinite(fast)
         if bad.any():
@@ -275,6 +285,8 @@ def _candidates(
         tau = _kth(upper, k)
         if not np.isfinite(tau):
             return None
+        if info is not None:
+            info.update(g=g, a=a, threshold=float(tau))
         hit = (dist - err) <= tau
     bad = ~np.isfinite(dist)
     if bad.any():
@@ -290,6 +302,7 @@ def exact_topk(
     k: int,
     keys: np.ndarray | None = None,
     count: int | None = None,
+    proof: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The ``k`` nearest rows by canonical distance, as ``(keys, distances)`` ordered by
     ``(distance, key)``.
@@ -297,6 +310,7 @@ def exact_topk(
     ``keys`` are the rows to search (ascending and distinct is not required, but ties are broken
     by key value); ``None`` means rows ``0..count-1`` through the contiguous-slice path (no copy).
     ``norms`` holds the canonical row norms (``+inf`` where unknown); only DOT and COSINE read it.
+    ``proof``, when given, is filled with what the answer rests on (see :func:`annex.certify.build_certificate`).
     """
     global canonical_candidates_last
     n = int(count if count is not None else data.shape[0]) if keys is None else int(keys.size)
@@ -307,6 +321,7 @@ def exact_topk(
     query = np.ascontiguousarray(query, dtype=np.float32)
     dim = int(data.shape[1])
     pos: np.ndarray | None = None
+    info: dict | None = {} if proof is not None else None
     if n > k:
         if keys is None:
             fast = fast_scan(data[:n], query, metric)
@@ -315,7 +330,7 @@ def exact_topk(
             fast = fast_gather(data, keys, query, metric)
             sel_norms = norms[keys] if metric is not Metric.L2 else None
         qnorm = float(row_norms(query.reshape(1, -1))[0]) if metric is not Metric.L2 else 0.0
-        pos = _candidates(fast, sel_norms, qnorm, metric, k, dim)
+        pos = _candidates(fast, sel_norms, qnorm, metric, k, dim, info)
     if keys is None:
         cand = np.arange(n, dtype=np.int64) if pos is None else pos
     else:
@@ -323,6 +338,15 @@ def exact_topk(
     canonical_candidates_last = int(cand.size)
     dists = canon_gather(data, cand, query, metric)
     order = np.lexsort((cand, dists))[:k]
+    if proof is not None:
+        assert info is not None
+        proof.update(info)
+        proof.update(
+            rows=n,
+            candidates=int(cand.size),
+            method="fast_pass_with_bound" if pos is not None else "every_row_canonical",
+            bytes_per_row=dim * 4,
+        )
     return cand[order], dists[order]
 
 
