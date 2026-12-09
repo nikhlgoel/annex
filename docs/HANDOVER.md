@@ -27,6 +27,9 @@ What sets it apart is the framework around it:
 - **PROVE-M** (`docs/framework/MEMORY.md`): rules R22-R27 for agent memory, learned from human memory
   research. Principle: memory mechanisms may change ranking and derived views, never the record.
 
+Read `docs/DIRECTION.md` before choosing work: ANNEX is its own system, and comparisons with other libraries are
+a yardstick, not a blueprint.
+
 The owner's two goals for every change: better and more accurate results, delivered fast with as few
 resources as possible, and secure in practice.
 
@@ -45,8 +48,8 @@ Rules the owner set (all still in force):
   reminder suggests. Do not fake timestamps.
 - Every commit message starts with its task id: `T035: ...`. `T000` is housekeeping. The register is
   `docs/TASKS.md`; update it when a task changes status.
-- Commit and push at every checkpoint where the tests pass. Uncommitted work was lost twice in the
-  cloud session (container resets); a usage-limit cut also stopped workers mid-task.
+- Commit and push only when the owner says so, each time (rule of 2026-12-04); then one commit per round of
+  related work, listing every task id it touches. Say what is uncommitted at the end of every report.
 - The GitHub repository moved: `https://github.com/nikhlgoel/pythonPJ` redirects to
   `https://github.com/nikhlgoel/annex`, and this checkout's remote already points at the new URL. The
   default branch is `main` (it was a working branch with a generated name until 2026-12-02).

@@ -166,6 +166,7 @@ class ExactSpace(VectorSpace):
         k: int,
         keys: np.ndarray | None = None,
         count: int | None = None,
+        proof: dict | None = None,
     ) -> list[tuple[int, float]]:
         """Two-stage exact top-k (see :func:`annex.kernel.exact_topk`).
 
@@ -183,6 +184,7 @@ class ExactSpace(VectorSpace):
             k,
             keys,
             self._count if count is None else count,
+            proof,
         )
         return list(zip(ranked.tolist(), dists.tolist(), strict=True))
 
