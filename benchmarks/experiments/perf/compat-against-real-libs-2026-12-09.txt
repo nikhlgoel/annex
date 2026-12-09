@@ -1,0 +1,6 @@
+# PYTHONPATH=src ~/cmp312/bin/python benchmarks/experiments/perf/compat_against_real_libs.py   2026-12-09, Python 3.12, hnswlib 0.8.0, FAISS 1.16.0; 400 random 16-d vectors, 9 queries.
+imported 400 of 400 into 'f' | imported 400 of 400 into 'h'
+faiss import answers equal faiss: True
+hnswlib import answers equal hnswlib: True
+facade vs real hnswlib: same labels True | max distance difference 3.814697265625e-06 | dtypes uint64 uint64 float32 float32
+facade vs real faiss flat: same ids True | max distance difference 1.9073486328125e-06 | dtypes int64 int64 float32 float32

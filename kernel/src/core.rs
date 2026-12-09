@@ -832,3 +832,121 @@ mod tests {
         assert_eq!(top_k(&dists, 10), sorted[..10].to_vec());
     }
 }
+
+/// Prototype, measured and not used: a fixed-lane float32 inner product (32 lanes in four AVX2 accumulators, no FMA, a
+/// fixed reduction order) against the canonical gather, on the same rows. `cargo test --release micro_f32 -- --ignored --nocapture`.
+#[cfg(all(test, target_arch = "x86_64"))]
+mod micro_f32 {
+    use super::*;
+    use std::arch::x86_64::*;
+    use std::time::Instant;
+
+    /// The scalar definition: lane `j` of 32 adds `x[i] * q[i]` for every `i = j (mod 32)`, in index order, each product and each
+    /// sum rounded as f32; the 32 lanes are then added as ((l0+l1)+(l2+l3))... pairwise in the fixed order below.
+    fn lanes_scalar(x: &[f32], q: &[f32]) -> f32 {
+        let mut l = [0.0f32; 32];
+        for (i, (a, b)) in x.iter().zip(q).enumerate() {
+            let p = a * b;
+            l[i % 32] += p;
+        }
+        reduce32(l)
+    }
+    fn reduce32(l: [f32; 32]) -> f32 {
+        // fold 32 -> 16 -> 8 -> 4 -> 2 -> 1 by adding lane j to lane j + half
+        let mut v = l.to_vec();
+        let mut h = 16;
+        while h >= 1 {
+            for j in 0..h {
+                v[j] += v[j + h];
+            }
+            h /= 2;
+        }
+        v[0]
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn lanes_avx2(x: &[f32], q: &[f32]) -> f32 {
+        let (mut a0, mut a1, mut a2, mut a3) =
+            (_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps());
+        let mut i = 0;
+        while i + 32 <= x.len() {
+            let xp = x.as_ptr().add(i);
+            let qp = q.as_ptr().add(i);
+            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(xp), _mm256_loadu_ps(qp)));
+            a1 = _mm256_add_ps(
+                a1,
+                _mm256_mul_ps(_mm256_loadu_ps(xp.add(8)), _mm256_loadu_ps(qp.add(8))),
+            );
+            a2 = _mm256_add_ps(
+                a2,
+                _mm256_mul_ps(_mm256_loadu_ps(xp.add(16)), _mm256_loadu_ps(qp.add(16))),
+            );
+            a3 = _mm256_add_ps(
+                a3,
+                _mm256_mul_ps(_mm256_loadu_ps(xp.add(24)), _mm256_loadu_ps(qp.add(24))),
+            );
+            i += 32;
+        }
+        // lane j of the 32: accumulator j / 8, lane j % 8. Fold 32 -> 16: a0 + a2, a1 + a3 ; 16 -> 8: (a0+a2) + (a1+a3)
+        let s = _mm256_add_ps(_mm256_add_ps(a0, a2), _mm256_add_ps(a1, a3));
+        let lo = _mm256_castps256_ps128(s);
+        let hi = _mm256_extractf128_ps(s, 1);
+        let f4 = _mm_add_ps(lo, hi); // lane j + 4
+        let f2 = _mm_add_ps(f4, _mm_movehl_ps(f4, f4)); // lane j + 2
+        let f1 = _mm_add_ss(f2, _mm_shuffle_ps(f2, f2, 1)); // lane 0 + lane 1
+        _mm_cvtss_f32(f1)
+    }
+
+    #[test]
+    fn the_avx2_lanes_equal_the_scalar_definition_bit_for_bit() {
+        for seed in 0..200u64 {
+            let x: Vec<f32> =
+                (0..128).map(|i| ((seed * 131 + i * 17) % 1000) as f32 / 331.0 - 1.4).collect();
+            let q: Vec<f32> =
+                (0..128).map(|i| ((seed * 7 + i * 29) % 997) as f32 / 401.0 - 1.1).collect();
+            let a = lanes_scalar(&x, &q);
+            let b = unsafe { lanes_avx2(&x, &q) };
+            assert_eq!(a.to_bits(), b.to_bits(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn micro() {
+        let (n, dim) = (20_000usize, 128usize);
+        let mut s = 7u64;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as u32
+        };
+        let data: Vec<f32> = (0..n * dim).map(|_| (next() % 2000) as f32 / 1000.0 - 1.0).collect();
+        let q: Vec<f32> = (0..dim).map(|_| (next() % 2000) as f32 / 1000.0 - 1.0).collect();
+        for batch in [8usize, 11, 16, 32, 64] {
+            let reps = 200_000 / batch;
+            let keysets: Vec<Vec<u32>> =
+                (0..reps).map(|_| (0..batch).map(|_| next() % n as u32).collect()).collect();
+            let mut out = vec![0.0f64; batch];
+            let mut best_c = f64::MAX;
+            let mut best_f = f64::MAX;
+            let mut sink = 0.0f64;
+            for _round in 0..5 {
+                let t = Instant::now();
+                for ks in &keysets {
+                    canon_gather(&data, dim, ks, &q, Metric::Cosine, &mut out).unwrap();
+                    sink += out[0];
+                }
+                best_c = best_c.min(t.elapsed().as_nanos() as f64 / (reps * batch) as f64);
+                let t = Instant::now();
+                for ks in &keysets {
+                    for (o, &k) in out.iter_mut().zip(ks) {
+                        let r = &data[k as usize * dim..(k as usize + 1) * dim];
+                        *o = 1.0 - unsafe { lanes_avx2(r, &q) } as f64;
+                    }
+                    sink += out[0];
+                }
+                best_f = best_f.min(t.elapsed().as_nanos() as f64 / (reps * batch) as f64);
+            }
+            println!("batch {batch:3}: canonical gather {best_c:6.1} ns/distance | fixed-lane f32 {best_f:6.1} ns/distance | {:.2}x  (sink {sink:.1})", best_c / best_f);
+        }
+    }
+}

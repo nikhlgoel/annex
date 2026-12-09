@@ -1,0 +1,9 @@
+# cargo test --release micro_f32 -- --nocapture --include-ignored   (kernel/src/core.rs, module micro_f32; prototype, not used by the engine)
+# 2026-12-09, WSL2, 13th Gen Intel Core i5-13450HX. Random rows of a 20,000 x 128 float32 matrix (10.2 MB), dot (cosine on unit vectors), best of five rounds.
+# The fixed-lane f32 distance: 32 lanes in four AVX2 accumulators, a product rounded and then a sum rounded (no FMA), lanes folded 32 -> 16 -> 8 -> 4 -> 2 -> 1
+# in a fixed order; the AVX2 form equals its scalar definition bit for bit (test the_avx2_lanes_equal_the_scalar_definition_bit_for_bit).
+batch   8: canonical gather   36.5 ns/distance | fixed-lane f32   21.9 ns/distance | 1.67x
+batch  11: canonical gather   41.2 ns/distance | fixed-lane f32   18.4 ns/distance | 2.24x
+batch  16: canonical gather   25.9 ns/distance | fixed-lane f32   16.4 ns/distance | 1.58x
+batch  32: canonical gather   24.8 ns/distance | fixed-lane f32   15.6 ns/distance | 1.59x
+batch  64: canonical gather   24.4 ns/distance | fixed-lane f32   15.5 ns/distance | 1.57x

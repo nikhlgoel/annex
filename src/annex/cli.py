@@ -102,6 +102,52 @@ def ingest(
     console.print(f"[green]ingested[/green] {total} documents into {name}")
 
 
+@app.command("import")
+def import_cmd(
+    name: str,
+    source: Path = typer.Argument(
+        ..., help="a .jsonl, .npy/.npz, FAISS index or hnswlib index file"
+    ),
+    data: str = DATA_OPT,
+    fmt: str = typer.Option("auto", "--format", help="auto, jsonl, npy, faiss or hnswlib"),
+    metric: str = typer.Option(
+        "cosine", help="l2, cosine or dot: a property of the source, never guessed"
+    ),
+    index: str = typer.Option("hnsw", help="hnsw or flat"),
+    dim: int = typer.Option(0, help="vector size (hnswlib files only)"),
+) -> None:
+    """Import vectors from another system (see docs/MIGRATION.md)."""
+    from . import migrate
+
+    kind = fmt
+    if kind == "auto":
+        kind = {".jsonl": "jsonl", ".npy": "npy", ".npz": "npy", ".bin": "hnswlib"}.get(
+            source.suffix, "faiss"
+        )
+    db = _db(data)
+    try:
+        if kind == "jsonl":
+            rep = migrate.import_jsonl(db, name, source, metric=metric, index=index)
+        elif kind == "npy":
+            rep = migrate.import_npy(db, name, source, metric=metric, index=index)
+        elif kind == "faiss":
+            rep = migrate.import_faiss(
+                db, name, source, metric=None if metric == "cosine" else metric, index=index
+            )
+        elif kind == "hnswlib":
+            if dim < 1:
+                raise _fail("an hnswlib file needs --dim")
+            space = {"l2": "l2", "dot": "ip", "cosine": "cosine"}[metric]
+            rep = migrate.import_hnswlib(db, name, source, dim=dim, space=space, index=index)
+        else:
+            raise _fail(f"unknown format {kind!r}")
+    finally:
+        db.close()
+    console.print(f"[green]{rep}[/green]")
+    for line in rep.skipped[:10] + rep.notes[:10]:
+        console.print(f"  {line}")
+
+
 @app.command()
 def query(
     name: str,
