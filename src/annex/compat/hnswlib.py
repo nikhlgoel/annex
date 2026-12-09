@@ -29,6 +29,7 @@ from ..config import HNSWConfig
 from ..db import Database
 from ..types import Metric
 
+MARKER = "ANNEX-HNSWLIB-FACADE"
 _SPACES = {"l2": Metric.L2, "ip": Metric.DOT, "cosine": Metric.COSINE}
 
 
@@ -37,6 +38,20 @@ def _drop(directory: str, db: Database | None) -> None:
         with contextlib.suppress(Exception):  # a finalizer has nobody to report to
             db.close()
     shutil.rmtree(directory, ignore_errors=True)
+
+
+def _labels(ids) -> list[int]:
+    """hnswlib labels are non-negative integers below 2**64; anything else is an error, not a silent conversion."""
+    arr = np.asarray(ids)
+    if arr.dtype.kind not in "iu" and not (
+        arr.dtype == object
+        and all(isinstance(i, int) and not isinstance(i, bool) for i in arr.ravel())
+    ):
+        raise ValueError("labels must be integers")
+    out = [int(i) for i in arr.ravel()]
+    if any(i < 0 or i >= 2**64 for i in out):
+        raise ValueError("labels must be non-negative integers below 2**64")
+    return out
 
 
 class Index:
@@ -102,16 +117,15 @@ class Index:
         if x.shape[1] != self.dim:
             raise ValueError(f"data has dimension {x.shape[1]}, the index has {self.dim}")
         n0 = self.get_current_count()
-        labels = (
-            list(range(n0, n0 + len(x)))
-            if ids is None
-            else [int(i) for i in np.asarray(ids).ravel()]
-        )
+        labels = list(range(n0, n0 + len(x))) if ids is None else _labels(ids)
         if len(labels) != len(x):
             raise ValueError("ids and data have different lengths")
         fresh = sum(1 for lb in set(labels) if str(lb) not in self._coll)
         if self.get_current_count() + fresh > self._max:
             raise RuntimeError("The number of elements exceeds the specified limit")
+        self._deleted.difference_update(
+            labels
+        )  # adding a deleted label brings it back, as in hnswlib
         self._coll.upsert_many(
             {"id": str(lb), "vector": x[i], "metadata": {"label": lb}}
             for i, lb in enumerate(labels)
@@ -190,14 +204,20 @@ class Index:
             res = self._coll.search(q, k=k, ef=max(self._ef, k), explain=False)
             hits = res.hits
             if filter is not None:
-                # the predicate sees the label, as in hnswlib; ask for more and keep the allowed ones
-                wide = self._coll.search(
-                    q,
-                    k=min(len(self._coll), max(k * 20, 200)),
-                    ef=max(self._ef, k * 20),
-                    explain=False,
+                # the predicate is evaluated on every live label, then the search is restricted to the ones it allows, so a
+                # selective filter finds its k answers instead of searching a wider list and hoping
+                allowed = [int(lb) for lb in self._labels() if filter(int(lb))]
+                hits = (
+                    self._coll.search(
+                        q,
+                        k=k,
+                        filter={"label": {"$in": allowed}},
+                        ef=max(self._ef, k),
+                        explain=False,
+                    ).hits
+                    if allowed
+                    else []
                 )
-                hits = [h for h in wide.hits if filter(int(h.id))][:k]
             if len(hits) < k:
                 raise RuntimeError(
                     "Cannot return the results in a contiguous 2D array. Probably ef or M is too small"
@@ -218,8 +238,13 @@ class Index:
         self._coll.flush()
         target = Path(path_to_index)
         if target.exists():
+            if not (target / MARKER).exists():
+                raise FileExistsError(
+                    f"{target} exists and is not an ANNEX-saved index: refusing to replace it"
+                )
             shutil.rmtree(target)
         shutil.copytree(self._dir, target)  # type: ignore[arg-type]
+        (target / MARKER).write_text(f"{self.space} {self.dim}\n")
 
     def load_index(
         self, path_to_index: str, max_elements: int = 0, allow_replace_deleted: bool = False
@@ -227,9 +252,15 @@ class Index:
         if allow_replace_deleted:
             raise NotImplementedError("allow_replace_deleted is not supported")
         src = Path(path_to_index)
-        if not (src / "index").exists():
+        marker = src / MARKER
+        if not marker.exists():
             raise RuntimeError(
                 "not an ANNEX-saved index (an index file from the real hnswlib is read with annex.migrate.import_hnswlib)"
+            )
+        space, dim = marker.read_text().split()
+        if space != self.space or int(dim) != self.dim:
+            raise RuntimeError(
+                f"the saved index is space={space!r}, dim={dim}; this Index is space={self.space!r}, dim={self.dim}"
             )
         self._dir = tempfile.mkdtemp(prefix="annex-hnswlib-")
         shutil.copytree(src, self._dir, dirs_exist_ok=True)

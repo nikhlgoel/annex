@@ -1760,3 +1760,99 @@ unsupported calls raise `NotImplementedError` and are listed in each module's do
 **Tests** (10 new, 1 skipped where the libraries are absent): shapes, dtypes and distance conventions for l2, inner product and cosine against brute force; labels and ids, deletion, a label filter, capacity errors and resize; padding with -1 and inf; save and load; the importers' reports (duplicate and empty ids are skipped and
 named, a field starting with an underscore is renamed and noted instead of becoming a reserved field); the field names of Chroma, Qdrant and pgvector exports. Full suite: 1,453 passed, 1 skipped.
 
+## R37: hunting the new surface (T068; `tests/test_hunt_new_surface.py`, `benchmarks/experiments/hunt/`)
+
+The first hunt phase (`docs/PHASES.md`) on what R35 and R36 added, with patterns the code was not written with: odd inputs, then a property check on fresh random data, then a model of the database in a plain dict.
+
+**Found and fixed (25 failing tests on the old code, all pass now):**
+1. **The verifier accepted a certificate that repeated the nearest hit** ("the 3 nearest are the nearest, three times"): the count matched, each distance was right and no row was nearer than the k-th. A soundness hole in the one component whose job is to say no. Hit ids must now be distinct.
+2. **The verifier raised on a malformed certificate** (missing field, wrong type) instead of answering. A certificate is untrusted input; any such defect now gives `ok: false` and a reason.
+3. **A certificate could name a snapshot that does not exist yet** and verify. Now refused.
+4. **`save_index` and `write_index` deleted the target directory** if it existed (`save_index("/home/me/data")` removed it). Both now refuse a directory that is not their own earlier save.
+5. **hnswlib facade**: negative, fractional, boolean and out-of-range labels were converted silently (1.5 became 1, which collides with 1); now `ValueError`. Re-adding a deleted label counted it twice. `load_index` accepted an index saved for another space or dimension and returned wrong distances. A selective `filter` searched a wider list and filtered it, so a 0.3% filter found none of its answers; it now evaluates the predicate on the live labels and restricts the search to them.
+6. **Importers**: one NaN row, bad id or oversized metadata rejected the whole batch of 2,000 it sat in; a null id was stored as the string "None"; an empty source gave an obscure error; a non-object metadata raised `AttributeError`; a bad JSONL line aborted the import without saying which; importing into an existing collection of another metric succeeded silently and made every answer wrong. Each row is now checked alone, skipped and named in the report; the metric must match.
+
+**Looked for and not found.** 750 random trials of certified search against brute force (random metric, size 1 to 400, dimension 1 to 40, duplicates, wild scales, random deletes and updates, filters, an old snapshot certificate after later writes) and the facades against brute force on 20 fresh shapes each, five seeds: 0 problems. A model-based run of 60 random histories of up to 120 operations (upsert, batch, delete, transaction, erase, snapshot, vacuum, close and reopen, flat and HNSW, three metrics) against a plain dict, checking contents, metadata, text, exact search, snapshots and certificates after every reopen: 0 problems (the model first reported "lost rows" in snapshots after an erase; that is the engine's rule R13, erasure outranks repeatability, and the model was wrong, not the engine). Patterns used: adversarial inputs, property-based, model-based, round trip. Not yet used on this surface: mutation of the new tests, concurrent writers, crash injection in the importers.
+
+## R38: security pass on the importers, the verifier and the dimension limit, and a data sweep (T069; `tests/test_hostile_inputs.py`, `benchmarks/experiments/hunt/hostile_probes.py`)
+
+Phase S, then phase D, of `docs/PHASES.md`, on the surface R35 and R36 opened: files an importer reads, certificates a verifier is handed, and what a caller can ask the engine to allocate.
+
+**Found and fixed (7 tests failed on the old code, all pass now):**
+1. **A deeply nested JSON line (200,000 `[`) raised `RecursionError` out of `import_jsonl`**, aborting the whole import. It is now skipped and named.
+2. **Invalid UTF-8 and binary junk** in a JSONL file raised or were mishandled; a **50 MB line** was read whole. Lines are read as bytes with a cap (16 MB; a longer line is dropped without being kept), decoded strictly per line, and every defect is reported with its line number.
+3. **NumPy input**: a 1-D array was silently taken as one vector, a 3-D array gave an engine error, a `.npz` without `vectors` a bare `KeyError`, an array of strings a conversion error. All are now a `ValueError` that says what is wrong.
+4. **Vectors of another size than an existing collection's** failed deep inside a batch; now one clear error before anything is written.
+5. **A certificate whose filter is nested to the stack limit raised `RecursionError` from `verify`.** The verifier's rule is that nothing in an untrusted certificate may raise; this was the one case left.
+6. **The library accepted any dimension** (`create_collection("c", 10**8)` asked for 381 GiB and failed with `MemoryError`; the HTTP API already capped it at 16,384). `CollectionConfig` now refuses more than 65,536.
+
+**Probed and sound.** A catastrophic regex in a certificate's filter returns at once (the linear-time matcher, R15); a certificate with 10^6 hits, a `k` of 10^400, a dimension of 10^9, a negative snapshot or a `nan` distance is rejected quickly; collection names with `..` or NUL are refused; ids with path segments or NUL are skipped; a NumPy file holding Python objects is refused (`allow_pickle=False`); six threads adding to and querying the hnswlib facade at once gave no error and the right count (600 of 600). Not tested here: concurrent writers on the importers (they take the collection's own lock), and a crash in the middle of an import (the batches are atomic, each of 2,000 rows).
+
+**Data sweep (phase D).** The full suite passes (1,489, 1 skipped). Twelve new seeds of the property checks (100 trials each: random metric, size, dimension, duplicates, scales, deletes, filters, snapshots; certified search and both facades against brute force) found 0 problems, and six new seeds of the model-based run (72 histories with reopen) found 0. Every seed is new, so no result depends on one lucky dataset.
+
+## R39: a verifier that shares nothing with the engine, and a certificate that commits to the data (T070; `tools/verify_certificate.py`, `tests/test_standalone_verifier.py`, `perf/certified-search-with-vector-digest-2026-12-09.txt`)
+
+R35 named a limit: the verifier was the engine's own library. `tools/verify_certificate.py` removes it. It is one file that imports only `hashlib`,
+`json`, `struct` and `sys`, takes a bundle (`Collection.export_proof_bundle(certificate, query)`: the certificate, the query and every row of the scope as plain JSON) and
+recomputes the canonical distance of **every** row with a sequential loop over Python floats, which are IEEE doubles; the check is then exact, with no tolerance. A third party can read it in a few minutes and run it on a machine that has never seen
+ANNEX (`python3 tools/verify_certificate.py bundle.json`; the tests run it with `python -I` so it cannot find ANNEX by accident).
+
+**A gap this exposed, closed.** The first version of the test altered one row's vector inside the bundle, and the standalone verifier accepted it: the scope digest named ids and birth
+sequences, not values, so a row that stayed farther than the k-th hit could be changed freely. The certificate now carries `scope.vectors_sha256`, a digest of every stored float32 of the scope in a fixed order, and both verifiers recompute it. A bundle whose vectors were altered no longer verifies.
+
+**Tests (6 new, over three metrics):** the standalone verifier accepts what the engine certified; it imports only the standard library (checked from its syntax tree); it rejects a swapped, dropped, repeated, bit-edited, withheld-row, altered-vector and wrong-query bundle; it fails cleanly on garbage.
+
+**Cost.** Binding the data into the certificate costs a gather and a hash of the scope: certified search went from 7.8 ms (R35) to 16.1 ms per query at 20,000 x 128 (1.9x the plain exact search's 8.4 ms), and verifying from 67 to 90 ms. The proof still rules out 99.95% of the rows. That is the price of a certificate that cannot be re-pointed at other data; a cached per-row hash would remove most of it and is not done.
+
+**Still open.** The certificate is not signed (it proves a claim about data, not who made the claim); the bundle holds the whole scope, so it is for audits, not for every query; hybrid results are not certified.
+
+## R40: certified search over HTTP, and hostile bodies against it (T071; `tests/test_http_certify.py`)
+
+The capability is for any language, not only Python: `POST /v1/collections/{name}/search` takes `"certify": true` and returns `certificate`; `POST /v1/collections/{name}/verify` takes
+`{certificate, vector}` and returns the verifier's report (`ok` and every check). Scoped callers (authority mode) are refused with a 400 for now: a certificate names the whole scope it was computed over, and a principal's view
+of a scope needs its own design.
+
+**Hunt on the new endpoints** (phase H, patterns: adversarial inputs and type confusion). Fourteen hostile values (null, empty and nested containers, a 5,000-character string, -1, 10^30, 1e308, a boolean, a NUL byte) were put into
+each of eight search fields and both verify fields, and into nine fields of the certificate itself: no 5xx anywhere. **One defect found:** the certificate's `canonical` field (the name of the scoring definition) could be changed to any text and the
+certificate still verified, in both verifiers. A claim about which definition the distances follow now has to be the one the verifier implements. A mutation test over every claim-carrying field ("junk" in each) now requires the verifier to
+reject it; the fields that only describe how the answer was found (`work`, `bound`, `method`, `kernel`) are deliberately not required to matter.
+
+**A regression caught by the full suite, not by the new tests:** scoped searches return a result type without a `certificate`; the first version of the response code read it directly and 28 server tests failed until it used `getattr`. Full suite: 1,511 passed, 1 skipped.
+
+## R41: hunting the older code, and two Raft safety bugs (T072; `tests/test_raft_commit_bound.py`, `benchmarks/experiments/hunt/`)
+
+Phase H on what was built before this round, with patterns the earlier tests did not use.
+
+**The HTTP API, from its own schema.** `api_fuzz.py` reads the OpenAPI document and, for every route and every body field, sends 10 hostile values (null, empty and nested containers, a 3,000-character string, `../`,
+NUL, 2^63, 1e308, booleans, `{"$or": []}`, a catastrophic regex, ...), and hostile path parameters (`..`, `%2e%2e`, NUL, 5,000 characters, `%`). 3,015 requests open, then 15,075 in authority mode as five different principals
+(alice, mallory, curator, root, peer): **no 5xx and no request over 5 s.**
+
+**The storage files, byte by byte** (`storage_damage.py`). Every file of a small collection was truncated at every byte and, separately, had every byte flipped, then reopened: 5,438 damaged copies of a log-only store and 5,744 with a flushed segment.
+Every one either was refused with a clean ANNEX error (3,484 and 4,781) or served a state the database really passed through (a prefix of the acknowledged writes); **none served a state it never had.**
+
+**Raft, with a random schedule explorer** (`raft_explore.py`): 3 or 5 nodes, message loss up to 30%, duplicated and reordered messages, random partitions and heals, proposals sent to any node, and the safety properties of the paper checked every millisecond of virtual time
+(one leader per term; a committed entry never changes; a leader elected after a commit holds it; same index and term means same command; applied sequences are prefixes of each other). It found **two real bugs in `annex.cluster.raft`**:
+
+1. **A follower committed up to the end of its own log**, `min(leader_commit, last_index)`, instead of up to the last entry of the message it was answering. A follower whose log ends in a stale tail (entries of an older term the leader never had) therefore marked them committed and applied them to its
+   state machine: a replica running a command the cluster never decided. Found by reading the divergence of seed 364 back to its cause; the deterministic test (a follower with `[a, b, STALE]` answering a message that carries only `b`) fails on the old code (commit 3, applied `STALE`) and passes now.
+2. **A follower reported the length of its log as its match index**, so the leader counted the stale tail as replicated and could commit an entry on a quorum that did not hold it (seed 364 again: one replica applied 43 and skipped 41). The reply now reports what the message proved, and a late reply can no longer move a follower's match backwards.
+   A third, smaller flaw sat behind them: the apply loop advanced past an index whose entry was missing; it now stays.
+
+**Verified two ways.** After the fixes 3,000 random schedules (23,692 committed entries) found 0 violations. Putting each bug back and rerunning 500 schedules: the explorer catches bug 2 (1 violation) but not bug 1, which needs a specific stale-tail pattern and is caught only by the deterministic test, so both tests stay. (The explorer's first invariant for leader completeness was wrong, flagging deposed leaders of older terms; corrected to compare with the term in which the entry was committed.)
+
+Full suite: 1,514 passed, 1 skipped.
+
+## R42: the cluster peer and the principals file as hostile input (T073; `tests/test_raft_hostile_peer.py`, `tests/test_principals_file.py`)
+
+Phase S on what a cluster key holder, and the file that grants authority, can do. The wire codec (`cluster/wire.py`) already refuses malformed JSON; this pass asked what a peer can do with *well-formed* messages that lie.
+
+**Raft (11 tests failed on the old code, all pass now).** An authenticated peer could:
+1. **Corrupt a replica's log**: an entry with a gap in its index, entries out of order, or terms that go down was appended as sent, so the log no longer matched its own indexes and `entry_at` read the wrong entry afterwards.
+2. **Take over from outside the membership**: a node that is not a member (or was removed) sent `AppendEntries` in term 9, was accepted as leader, and its entry was appended and committed; it also received a vote.
+3. **Speak for another node**: a message from `g` claiming to be leader `l`, or a reply from `g` in `f`'s name ("f holds entry 1"), was believed, so one peer could forge the quorum.
+4. **Roll a state machine back**: an `InstallSnapshot` older than what the replica had committed was installed and restored (the state went back to "as of 2" while the log said 3).
+A message is now dropped before it touches any state unless its sender is a member and is the node it names, its entries continue the log one index at a time with non-decreasing terms no later than the message's own, and a snapshot is installed only if it is newer than the commit point. The schedule explorer (R41) over 1,500 seeds after the change: 0 violations; membership changes still pass their tests.
+**Left open, stated:** all replicas share one `cluster` credential, so a holder of it can still impersonate any member's name; binding each node to its own key is a design change. What a holder can no longer do is corrupt a log, forge a quorum for another node, roll back state, or lead from outside the membership.
+
+**The principals file (3 tests).** JSON lets a key repeat and keeps the last: `"admin": false, ..., "admin": true` showed a reviewer the first and loaded the second (and `"id": "a", "id": "root"` loaded `root`). A repeated key anywhere in the file is now a `ConfigError`. A file nested 100,000 deep raised `RecursionError` out of the loader; it is a `ConfigError` now. Already sound and checked: upper-case digests and duplicate digests are refused, unknown keys are errors, NaN limits are refused, trailing garbage and a BOM are errors, comparison of keys is constant-time.
+

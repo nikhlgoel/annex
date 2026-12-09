@@ -203,6 +203,17 @@ def _limits(entry: dict, who: str) -> Limits:
     return Limits(**raw)
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON lets a key repeat and keeps the last: in a file that grants authority, ``"admin": false`` followed later by
+    ``"admin": true`` would show a reviewer the first and run the second. A repeated key is an error."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"the key {key!r} appears twice in one object")
+        out[key] = value
+    return out
+
+
 class Authority:
     """The set of principals and their credentials."""
 
@@ -230,8 +241,10 @@ class Authority:
         """Read a principals file. Unknown keys are errors: a misspelt ``wirte`` must not become
         a principal that silently has less (or, with a different typo, more) authority."""
         try:
-            doc = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            doc = json.loads(
+                Path(path).read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
+            )
+        except (OSError, ValueError, RecursionError) as exc:
             raise ConfigError(f"cannot read principals file {path}: {exc}") from exc
         if (
             not isinstance(doc, dict)

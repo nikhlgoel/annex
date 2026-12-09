@@ -1,3 +1,4 @@
+# ruff: noqa
 import tempfile, pathlib
 import numpy as np, faiss, hnswlib
 from annex import Database
