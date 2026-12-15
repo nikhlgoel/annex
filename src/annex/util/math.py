@@ -18,18 +18,43 @@ import numpy as np
 from ..errors import SchemaError
 from ..types import Metric
 
-_EPS = 1e-12
+#: the smallest norm :func:`l2_normalize` divides by; a shorter vector comes out short of unit
+#: length, so ingest refuses it (see :func:`check_normalizable`), using this same constant
+NORM_FLOOR = 1e-12
 
 
 def l2_normalize(x: np.ndarray, axis: int = -1) -> np.ndarray:
     """Return ``x`` scaled to unit L2 norm along ``axis`` (zero-safe)."""
     norm = np.linalg.norm(x, axis=axis, keepdims=True)
-    return x / np.maximum(norm, _EPS)
+    return x / np.maximum(norm, NORM_FLOOR)
+
+
+def check_normalizable(vec: np.ndarray) -> None:
+    """Refuse a vector :func:`l2_normalize` cannot bring to unit length.
+
+    A norm below :data:`NORM_FLOOR` (zero included) is divided by the floor and stays short; a
+    norm that overflows (huge components: their squares pass float32's range) divides it to zeros.
+    The norm is computed exactly as the normaliser computes it, so the two cannot disagree.
+    """
+    if not vec.any():
+        raise SchemaError("a zero vector has no direction: cosine similarity is undefined for it")
+    with np.errstate(over="ignore", under="ignore"):
+        norm = float(np.linalg.norm(vec, axis=-1))
+    if not norm >= NORM_FLOOR:
+        raise SchemaError(
+            f"a vector this short (norm {norm:.3g}, below {NORM_FLOOR:g}) cannot be scaled to unit "
+            "length: its direction is lost to rounding"
+        )
+    if not np.isfinite(norm):
+        raise SchemaError("a vector this long cannot be scaled to unit length: its norm overflows")
 
 
 def validate_vector(vec, dim: int, dtype: str = "float32") -> np.ndarray:
     """Coerce ``vec`` into a contiguous 1-D array of ``dim`` elements."""
-    arr = np.asarray(vec, dtype=dtype)
+    try:
+        arr = np.asarray(vec, dtype=dtype)
+    except (TypeError, ValueError) as exc:  # a string, a ragged list, None: the caller's input
+        raise SchemaError(f"a vector must be a list of numbers: {exc}") from exc
     if arr.ndim == 2 and arr.shape[0] == 1:
         arr = arr[0]
     if arr.ndim != 1:  # never flatten: a (2, 8) batch is not a 16-d vector
@@ -43,7 +68,10 @@ def validate_vector(vec, dim: int, dtype: str = "float32") -> np.ndarray:
 
 def coerce_vectors(vecs, dim: int, dtype: str = "float32") -> np.ndarray:
     """Coerce a batch into a contiguous ``(n, dim)`` matrix."""
-    arr = np.asarray(vecs, dtype=dtype)
+    try:
+        arr = np.asarray(vecs, dtype=dtype)
+    except (TypeError, ValueError) as exc:
+        raise SchemaError(f"vectors must be lists of numbers: {exc}") from exc
     if arr.ndim == 1:
         arr = arr.reshape(1, -1)
     if arr.ndim != 2 or arr.shape[1] != dim:

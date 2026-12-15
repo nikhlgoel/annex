@@ -5,17 +5,21 @@ JSON-serialisable record of the claim ("these are the exact ``k`` nearest, by th
 at this snapshot"), of what was read to establish it, and of the numbers the proof rests on. ``Collection.verify``
 checks a certificate **without using the search path**: no planner, no index, no fast pass and no kernel. It
 rebuilds the scope from the version table, recomputes the returned distances from their definition (a sequential
-float64 chain, in plain Python), recomputes *every other row's* distance a second way, and fails if any row outside the
-answer is nearer than the k-th hit by more than rounding could explain. So a bug in the engine's pruning, in an index
+float64 chain, in plain Python), recomputes *every other row's* distance a second way (NumPy, with a bound on its
+rounding), and settles every row that bound cannot settle by the definition itself. It fails if any row outside the answer
+is nearer than the k-th hit, or as near and first by the engine's tie rule. So a bug in the engine's pruning, in an index
 or in a kernel cannot pass: it is caught by arithmetic the engine did not do.
 
 What a certificate does and does not say (PROVE rules R1, R3, R6):
 
 * It speaks for one query: a vector, a filter, a snapshot. A text or hybrid query gets a ``claim: "exact_hybrid"``
   certificate (see :mod:`annex.certify_hybrid`); the dense stage inside it is an ordinary certificate of this kind.
-* "Exact" is relative to the canonical score (``annex.kernel`` docstring), identical on every machine. Rows whose
-  distances lie within float64 rounding of the k-th hit are reported as ``ties_within_rounding`` and are not failures:
-  their order is decided by the canonical definition, which the verifier re-evaluates exactly for the returned rows.
+* "Exact" is relative to the canonical score (``annex.kernel`` docstring), identical on every machine. Rows outside the
+  answer whose canonical distance *equals* the k-th hit's are reported as ``ties_within_rounding`` and are not failures
+  when they come after it by the engine's tie rule (ascending row key, i.e. insertion order). A row strictly nearer, however
+  slightly, is a wrong answer.
+* A certificate is untrusted input: its numbers must have their exact JSON types (an integer is not ``"2"``, ``2.0`` or
+  ``true``), and its filter is plain JSON (:func:`certificate_filter`), so what is signed is what the verifier recompiles.
 * The scope is named by a digest of ``(document id, birth sequence)`` of every visible row, so a certificate cannot be
   replayed against a different set of rows.
 """
@@ -23,6 +27,7 @@ What a certificate does and does not say (PROVE rules R1, R3, R6):
 from __future__ import annotations
 
 import hashlib
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -42,6 +47,70 @@ _U64 = 2.0**-53
 
 def _gamma64(n: int) -> float:
     return n * _U64 / (1.0 - n * _U64)
+
+
+def count_field(value: Any, name: str, *, least: int = 0) -> int:
+    """An integer field of a certificate, exactly as JSON gives it: an ``int``, not a string, a float or a boolean
+    (``int("2")`` and ``int(2.5)`` would let a certificate claim one thing and be checked as another)."""
+    if type(value) is not int or value < least:
+        raise TypeError(f"{name} must be an integer of at least {least}, got {value!r}")
+    return value
+
+
+def number_field(value: Any, name: str) -> float:
+    """A real-valued field of a certificate (``rrf_k``, a weight): a finite, non-negative JSON number, not a string or a
+    boolean."""
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise TypeError(f"{name} must be a finite, non-negative number, got {value!r}")
+    return float(value)
+
+
+_OPERAND_LISTS = ("$in", "$nin", "$between")
+
+
+def certificate_filter(spec: Any) -> Any:
+    """The filter a certificate carries: a plain JSON copy of ``spec`` that compiles to the same predicate, so what is
+    signed, what is exported and what a verifier recompiles are one thing (and a caller who later changes its own dict
+    does not change the certificate).
+
+    NumPy integers, booleans, strings and 64-bit floats become the Python values they equal; a set or tuple holding the
+    operands of ``$in``, ``$nin`` or ``$between`` becomes a list (the operator reads it the same way). Refused with
+    :class:`QueryError`, because JSON cannot carry them or the predicate would change on the way: NaN and infinities,
+    narrower NumPy floats (a ``float32`` compares in float32, its JSON value would not), a tuple anywhere else (a tuple never
+    equals the list that JSON makes of it), a non-string key, and any other type."""
+    return _plain(spec, None)
+
+
+def _plain(value: Any, op: str | None) -> Any:
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float or isinstance(value, np.float64):
+        if not math.isfinite(value):
+            raise QueryError(
+                f"a certified search's filter cannot hold {float(value)!r}: JSON has no such number"
+            )
+        return float(value)
+    if isinstance(value, np.bool_ | np.integer | np.str_):
+        return value.item()
+    if isinstance(value, dict):
+        out = {}
+        for key, sub in value.items():
+            if type(key) is not str:
+                raise QueryError(f"a certified search's filter has a non-string key {key!r}")
+            out[key] = _plain(sub, key)
+        return out
+    if isinstance(value, list):
+        return [_plain(v, None) for v in value]
+    if op in _OPERAND_LISTS and isinstance(value, tuple | set | frozenset):
+        items = [_plain(v, None) for v in value]
+        if isinstance(value, tuple):
+            return items
+        # a set has no order of its own: sort it so the certificate (and its signature) is the same every time
+        return sorted(items, key=lambda v: (type(v).__name__, repr(v)))
+    raise QueryError(
+        f"a certified search's filter must be plain JSON values; {type(value).__name__} {value!r} is not"
+        + (" (pass a Python number)" if isinstance(value, np.generic) else "")
+    )
 
 
 def scope_digest(pairs: list[tuple[str, int]]) -> str:
@@ -89,7 +158,7 @@ def build_certificate(
         "k": int(k),
         "returned": len(dense),
         "snapshot": int(snap),
-        "filter": flt,
+        "filter": certificate_filter(flt),
         "query_sha256": hashlib.sha256(
             np.ascontiguousarray(query, dtype=np.float32).tobytes()
         ).hexdigest(),
@@ -218,7 +287,10 @@ def _verify(
     ):
         return report
     metric = Metric(cert["metric"])
-    dim = int(cert["dim"])
+    dim = count_field(cert["dim"], "dim", least=1)
+    k = count_field(cert["k"], "k", least=1)
+    snap = count_field(cert["snapshot"], "snapshot")
+    certified_rows = count_field(cert["scope"]["rows"], "scope.rows")
     if not check("same collection shape", metric is col.metric and dim == col.config.dim):
         return report
     q = col._prepare(vector)
@@ -227,7 +299,6 @@ def _verify(
         hashlib.sha256(np.ascontiguousarray(q, dtype=np.float32).tobytes()).hexdigest()
         == cert["query_sha256"],
     )
-    snap = int(cert["snapshot"])
     if not check(
         "snapshot is not in the future",
         0 <= snap <= col.current_seq,
@@ -240,7 +311,9 @@ def _verify(
 
     # the scope, from the version table alone
     with col._lock:
-        rows: list[tuple[str, int, np.ndarray]] = []
+        # (id, birth, vector, row key): the key is the engine's tie rule; keys only grow, and a rebuild renumbers them
+        # in the same order, so their order is the order the certified search saw
+        rows: list[tuple[str, int, np.ndarray, int]] = []
         for key, ver in col._versions.items():
             if (
                 ver.born <= snap < ver.dead
@@ -248,29 +321,33 @@ def _verify(
                 and (fence is None or fence.predicate(ver.metadata))
             ):
                 rows.append(
-                    (ver.doc_id, ver.born, np.array(col._index.space.get(key), dtype=np.float32))
+                    (
+                        ver.doc_id,
+                        ver.born,
+                        np.array(col._index.space.get(key), dtype=np.float32),
+                        int(key),
+                    )
                 )
     check(
         "scope size",
-        len(rows) == int(cert["scope"]["rows"]),
-        f"{len(rows)} rows now, {cert['scope']['rows']} certified",
+        len(rows) == certified_rows,
+        f"{len(rows)} rows now, {certified_rows} certified",
     )
-    check("scope digest", scope_digest([(d, b) for d, b, _ in rows]) == cert["scope"]["digest"])
+    check("scope digest", scope_digest([(r[0], r[1]) for r in rows]) == cert["scope"]["digest"])
     ordered = sorted(rows, key=lambda r: (r[0], r[1]))
     check(
         "the scope's vectors are the certified ones",
         vectors_digest(
-            np.stack([v for _, _, v in ordered]) if ordered else np.empty((0, dim), np.float32)
+            np.stack([r[2] for r in ordered]) if ordered else np.empty((0, dim), np.float32)
         )
         == cert["scope"]["vectors_sha256"],
     )
 
     hits = cert["hits"]
-    k = int(cert["k"])
     check(
         "count", len(hits) == min(k, len(rows)), f"{len(hits)} hits for k={k} over {len(rows)} rows"
     )
-    by_id = {d: (b, v) for d, b, v in rows}
+    by_id = {r[0]: r for r in rows}
     if not check("hits are distinct", len({h["id"] for h in hits}) == len(hits)):
         return report
     if not check("hits are in scope", all(h["id"] in by_id for h in hits)) or not rows:
@@ -281,17 +358,23 @@ def _verify(
     returned: list[float] = []
     exact_all = True
     for h in hits:
-        d = _canonical_py(by_id[h["id"]][1], q, metric)
+        d = _canonical_py(by_id[h["id"]][2], q, metric)
         returned.append(d)
         exact_all &= d.hex() == h["distance"]
     check("returned distances are the canonical values", exact_all)
-    check("order", all(returned[i] <= returned[i + 1] for i in range(len(returned) - 1)))
+    # the engine orders by (distance, row key): equal distances keep insertion order
+    ranked = [(returned[i], by_id[h["id"]][3]) for i, h in enumerate(hits)]
+    check("order", all(ranked[i] < ranked[i + 1] for i in range(len(ranked) - 1)))
 
-    # completeness: every other row, a second way (float64, numpy's own summation order)
+    # completeness. Every other row, a second way (float64, NumPy's own summation order), with a bound on how far
+    # rounding can move that value from the canonical one. A row the bound puts clearly beyond the k-th hit is settled;
+    # a row the bound puts clearly before it is a wrong answer. Every row in between is settled by the canonical
+    # definition itself, as the returned rows were: nearer by any amount is a wrong answer, equal is a tie and must come
+    # after the k-th hit by the tie rule. Rounding never excuses a nearer row.
     if hits:
-        kth = returned[-1]
+        kth, kth_key = ranked[-1]
         got = {h["id"] for h in hits}
-        X = np.stack([v for _, _, v in rows]).astype(np.float64)
+        X = np.stack([r[2] for r in rows]).astype(np.float64)
         q64 = q.astype(np.float64)
         if metric is Metric.L2:
             d_all = ((X - q64) ** 2).sum(axis=1)
@@ -303,21 +386,32 @@ def _verify(
         tol = 4.0 * _gamma64(dim + 3) * np.abs(scale) + dim * 2.0**-100 + 4.0 * _U64 * np.abs(d_all)
         nearer = 0
         ties = 0
+        recomputed = 0
         worst = None
-        for i, (doc_id, _, _) in enumerate(rows):
-            if doc_id in got:
+        for i, (doc_id, _, vec, key) in enumerate(rows):
+            if (
+                doc_id in got or d_all[i] > kth + tol[i]
+            ):  # a NaN is not settled here: recomputed below
                 continue
             if d_all[i] < kth - tol[i]:
+                wrong = True
+            else:
+                recomputed += 1
+                d = _canonical_py(vec, q, metric)
+                wrong = d < kth or (d == kth and key < kth_key)
+                ties += int(d == kth and not wrong)
+            if wrong:
                 nearer += 1
                 worst = doc_id if worst is None else worst
-            elif d_all[i] <= kth + tol[i]:
-                ties += 1
         check(
             "no row outside the answer is nearer than the k-th hit",
             nearer == 0,
-            f"{nearer} nearer, first: {worst}" if nearer else "",
+            f"{nearer} nearer (or as near and first by the tie rule), first: {worst}"
+            if nearer
+            else "",
         )
         report["ties_within_rounding"] = ties
+        report["rows_recomputed_canonically"] = recomputed
         report["rows_checked"] = len(rows)
     report["ok"] = all(ok for _, ok, _ in checks)
     return report

@@ -8,11 +8,13 @@ up byte-identical.
 from __future__ import annotations
 
 import hashlib
+import math
 from typing import Any
 
 import numpy as np
 
 from ..db import Collection
+from ..errors import ClusterError
 
 
 def encode_command(op: str, **kwargs: Any) -> dict:
@@ -20,6 +22,83 @@ def encode_command(op: str, **kwargs: Any) -> dict:
     if "vector" in kwargs and kwargs["vector"] is not None:
         kwargs["vector"] = np.asarray(kwargs["vector"], dtype=np.float32).tolist()
     return {"op": op, **kwargs}
+
+
+class CommandError(ClusterError, ValueError):
+    """A replicated command the state machine cannot apply.  Also a ``ValueError``, which is what
+    ``apply`` raised for an unknown op before commands were checked up front."""
+
+
+def _text_or_none(value: Any, what: str) -> None:
+    if value is not None and not isinstance(value, str):
+        raise CommandError(f"{what} must be a string or null, got {type(value).__name__}")
+
+
+def _check_document(doc: Any, what: str) -> None:
+    """The shape ``upsert`` (and a snapshot's documents) are applied from; the dimension is the
+    collection's to check."""
+    if not isinstance(doc, dict):
+        raise CommandError(f"{what} must be a JSON object")
+    if not isinstance(doc.get("id"), str) or not doc["id"]:
+        raise CommandError(f"{what}.id must be a non-empty string")
+    vector = doc.get("vector")
+    if (
+        not isinstance(vector, list)
+        or not vector
+        or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+            for x in vector
+        )
+    ):
+        raise CommandError(f"{what}.vector must be a non-empty list of finite numbers")
+    if doc.get("metadata") is not None and not isinstance(doc["metadata"], dict):
+        raise CommandError(f"{what}.metadata must be an object or null")
+    _text_or_none(doc.get("text"), f"{what}.text")
+
+
+def _check_ids(ids: Any, what: str) -> None:
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise CommandError(f"{what} must be a list of strings")
+
+
+def check_command(command: Any) -> None:
+    """Refuse a replicated command the state machine could not apply.
+
+    A committed entry is applied by every replica, so one that fails to apply is not one replica's
+    problem but the whole cluster's: it has to be refused before it reaches a log.  Raises
+    :class:`ClusterError`.
+    """
+    if not isinstance(command, dict):
+        raise CommandError(
+            f"a replicated command must be a JSON object, got {type(command).__name__}"
+        )
+    op = command.get("op")
+    if op == "upsert":
+        _check_document(command, "upsert")
+    elif op == "delete":
+        if not isinstance(command.get("id"), str):
+            raise CommandError("delete.id must be a string")
+    elif op == "erase":
+        _check_ids(command.get("ids"), "erase.ids")
+    elif op != "noop":
+        raise CommandError(f"unknown replicated op {op!r}")
+
+
+def check_snapshot(data: Any) -> None:
+    """Refuse a snapshot payload :meth:`CollectionStateMachine.restore` could not read."""
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        raise CommandError(f"a snapshot must be a JSON object or null, got {type(data).__name__}")
+    documents = data.get("documents", [])
+    if not isinstance(documents, list):
+        raise CommandError("snapshot.documents must be a list")
+    for doc in documents:
+        _check_document(doc, "snapshot document")
+    _check_ids(data.get("erased", []), "snapshot.erased")
+    applied = data.get("applied", 0)
+    if isinstance(applied, bool) or not isinstance(applied, int) or applied < 0:
+        raise CommandError("snapshot.applied must be a non-negative integer")
 
 
 class CollectionStateMachine:
@@ -85,6 +164,7 @@ class CollectionStateMachine:
         self.applied = int(snapshot.get("applied", self.applied))
 
     def apply(self, command: dict) -> None:
+        check_command(command)
         op = command.get("op")
         if op == "upsert":
             self.collection.upsert(
@@ -100,6 +180,4 @@ class CollectionStateMachine:
             self.erased |= {self._digest(d) for d in command["ids"]}
         elif op == "noop":
             pass
-        else:  # pragma: no cover - defensive
-            raise ValueError(f"unknown replicated op {op!r}")
         self.applied += 1

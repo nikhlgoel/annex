@@ -131,33 +131,39 @@ def test_recovery_applies_a_committed_transaction(tmp_path):
 
 
 def test_failure_half_way_stops_writes_until_reopen(coll, monkeypatch):
-    _, c = coll
+    # the batch is logged in one append, then applied record by record: a failure on the second
+    # record leaves memory holding the first, so writes stop until reopen; the frames are
+    # withdrawn from the log, so the failed batch is not there after it either
+    db, c = coll
     calls = {"n": 0}
-    real_put = c._store.put
+    real_apply = c._store.apply
 
     def flaky(*a, **k):
         calls["n"] += 1
         if calls["n"] == 2:
             raise OSError("No space left on device")
-        return real_put(*a, **k)
+        return real_apply(*a, **k)
 
-    monkeypatch.setattr(c._store, "put", flaky)
+    monkeypatch.setattr(c._store, "apply", flaky)
     with pytest.raises(OSError):
         c.upsert_many([{"id": "a", "vector": np.ones(DIM)}, {"id": "b", "vector": np.ones(DIM)}])
     with pytest.raises(CorruptionError):
         c.upsert("c", np.ones(DIM))
+    db.close()
+    c2 = Database(db.path).open_collection(c.name)
+    assert c2.get("a") is None and c2.get("b") is None
 
 
 def test_snapshots_never_see_half_a_transaction(coll, monkeypatch):
     _, c = coll
     seen = []
-    real_put = c._store.put
+    real_apply = c._store.apply
 
     def spy(*a, **k):
         seen.append(c.current_seq)  # what a reader opening a snapshot right now would get
-        return real_put(*a, **k)
+        return real_apply(*a, **k)
 
-    monkeypatch.setattr(c._store, "put", spy)
+    monkeypatch.setattr(c._store, "apply", spy)
     with c.transaction() as t:
         t.upsert("a", np.ones(DIM), {"pair": 1})
         t.upsert("b", np.ones(DIM), {"pair": 1})

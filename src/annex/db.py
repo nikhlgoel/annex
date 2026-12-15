@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import errno
+import functools
 import itertools
 import json
 import math
@@ -44,12 +45,14 @@ import numpy as np
 
 from .certify import (
     build_certificate,
+    certificate_filter,
     export_proof_bundle,
     require_certifiable,
     verify_certificate,
 )
 from .config import CollectionConfig, StorageConfig, check_name
 from .errors import (
+    ConfigError,
     ConflictError,
     CorruptionError,
     DatabaseLockedError,
@@ -69,7 +72,7 @@ from .query.index_plan import index_set
 from .query.payload import PayloadIndex
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .signing import SigningKey, sign_certificate
-from .storage import LSMStore
+from .storage import LSMStore, StoredRecord
 from .storage.sealed import read_sealed, write_sealed
 from .text import BM25Index, Tokenizer
 from .types import (
@@ -83,7 +86,7 @@ from .types import (
     SearchResult,
     Seq,
 )
-from .util.math import l2_normalize, score_from_distance, validate_vector
+from .util.math import check_normalizable, l2_normalize, score_from_distance, validate_vector
 from .util.timing import Stopwatch
 
 if sys.platform == "win32":
@@ -123,6 +126,21 @@ def _depth(value: Any) -> int:
     return deepest
 
 
+def _check_id(doc_id: Any) -> None:
+    """A delete names its document by a string id; anything else (a list, a number) is the caller's mistake."""
+    if not isinstance(doc_id, str):
+        raise SchemaError(f"document id must be a string, not {type(doc_id).__name__}")
+
+
+def _is_utf8(s: str) -> bool:
+    """Whether ``s`` encodes to UTF-8, i.e. holds no lone surrogate."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _scope_group(metadata: Metadata) -> str | None:
     """The confinement group of a document for lexical statistics: its string ``_scope``."""
     scope = metadata.get("_scope")
@@ -134,6 +152,9 @@ def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) ->
 
     Ids must survive URLs; metadata must be strict JSON (no NaN or Infinity, which strict
     parsers reject), at most MAX_METADATA_DEPTH deep and MAX_METADATA_BYTES long; text is capped.
+    Every string must be valid Unicode (no lone surrogate), because the log stores UTF-8 and
+    every reader returns UTF-8: such a string was accepted, then failed the write half-way (which
+    stopped all writes) or every later read of the record.
     """
     if not isinstance(doc_id, str) or not doc_id:
         raise SchemaError("document id must be a non-empty string")
@@ -141,6 +162,8 @@ def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) ->
         raise SchemaError(
             f"document id must be at most {MAX_ID_CHARS} characters and contain no NUL"
         )
+    if not _is_utf8(doc_id):
+        raise SchemaError(f"document id {doc_id!r} is not valid Unicode (a lone surrogate)")
     if any(part in (".", "..") for part in doc_id.split("/")):
         raise SchemaError(
             f"document id {doc_id!r} has a '.' or '..' path segment, which HTTP clients rewrite"
@@ -155,10 +178,18 @@ def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) ->
         raise SchemaError(f"metadata of {doc_id!r} is not strict JSON: {exc}") from exc
     if len(encoded) > MAX_METADATA_BYTES:
         raise SchemaError(f"metadata of {doc_id!r} exceeds {MAX_METADATA_BYTES} bytes as JSON")
+    # ``encoded`` escapes every non-ASCII character, so it hides a lone surrogate; the raw form
+    # shows one, in a key or a value at any depth
+    if not _is_utf8(json.dumps(metadata, ensure_ascii=False)):
+        raise SchemaError(
+            f"metadata of {doc_id!r} holds a string that is not valid Unicode (a lone surrogate)"
+        )
     if text is not None and (not isinstance(text, str) or len(text) > MAX_TEXT_CHARS):
         raise SchemaError(
             f"text of {doc_id!r} must be a string of at most {MAX_TEXT_CHARS} characters"
         )
+    if text is not None and not _is_utf8(text):
+        raise SchemaError(f"text of {doc_id!r} is not valid Unicode (a lone surrogate)")
     # the engine keeps its own copy, equal to what recovery would read back: a caller that
     # mutates its dict after the write must not change stored state or stale the payload index
     return json.loads(encoded)
@@ -205,12 +236,14 @@ class Transaction:
         text: str | None = None,
     ) -> Transaction:
         self._check_open()
+        _check_id(doc_id)
         self._ops.append(("upsert", (doc_id, vector, metadata or {}, text)))
         self._touched.add(doc_id)
         return self
 
     def delete(self, doc_id: DocId) -> Transaction:
         self._check_open()
+        _check_id(doc_id)
         self._ops.append(("delete", (doc_id,)))
         self._touched.add(doc_id)
         return self
@@ -306,7 +339,7 @@ class Collection:
 
         self._versions: dict[int, Version] = {}
         self._vis_init()
-        self._payload = PayloadIndex()
+        self._payload = PayloadIndex(self._lock)  # readers build its lists lazily, under this lock
         self._fields = FieldStats()  # value kinds per metadata field, for filter diagnostics
         #: the same, per ``_scope`` value, so a caller confined to some scopes is diagnosed from
         #: those scopes alone (a suggestion or a quoted value must not come from another tenant)
@@ -415,7 +448,7 @@ class Collection:
             bulk
         ):  # the graph is built in planned batches on every core, before any record is registered
             live = [r for r in records if r.vector is not None]
-            vectors = np.stack([self._prepare(r.vector) for r in live]) if live else None
+            vectors = np.stack([self._restore(r.vector) for r in live]) if live else None
             if vectors is not None:
                 self._index.add_many(np.arange(self._next_key, self._next_key + len(live)), vectors)
         for rec in records:
@@ -424,7 +457,7 @@ class Collection:
             key = self._next_key
             self._next_key += 1
             if not bulk:
-                self._index.add(key, self._prepare(rec.vector))
+                self._index.add(key, self._restore(rec.vector))
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
             self._versions[key] = Version(key, rec.id, rec.seq, INF, rec.metadata, rec.text)
@@ -448,11 +481,22 @@ class Collection:
         vec = validate_vector(vector, self.config.dim, self.config.dtype)
         if not self.metric.normalizes:
             return vec
-        if not vec.any():
-            raise SchemaError(
-                "a zero vector has no direction: cosine similarity is undefined for it"
-            )
+        check_normalizable(
+            vec
+        )  # a zero, too short or too long vector would be stored off unit length
         return l2_normalize(vec)
+
+    def _restore(self, vector) -> np.ndarray:
+        """A vector read back from the store. Writes store the prepared (for cosine, normalised) vector, and float32
+        normalisation is not idempotent: normalising it again on reopen changed the last bits of some rows, and with them
+        scores and certificates made before the restart. So a unit vector is kept bit for bit; only a row that is not unit
+        length (none is written today) is normalised as a write would."""
+        vec = validate_vector(vector, self.config.dim, self.config.dtype)
+        if self.metric.normalizes and vec.any():
+            norm = float(np.sqrt(np.dot(vec.astype(np.float64), vec.astype(np.float64))))
+            if abs(norm - 1.0) > 1e-4:
+                return l2_normalize(vec)
+        return vec
 
     # ------------------------------------------------------------------
     # writes
@@ -474,37 +518,135 @@ class Collection:
         :class:`ConflictError`, never a silent overwrite.
         """
         with self._lock:
+            self._check_writable()
             self._check_version(doc_id, if_version)
-            seq = self._apply_upsert(doc_id, vector, metadata or {}, text)
-            self._visible_seq = self._store.seq
-            return seq
+            owned = _check_record(doc_id, metadata or {}, text)
+            self._write([("upsert", (doc_id, self._prepare(vector), owned, text))], txn=False)
+            return self._store.seq
+
+    def _check_writable(self) -> None:
+        if self._broken:
+            raise CorruptionError(self._broken)
+
+    def _break(self, reason: str) -> None:
+        """Refuse writes until reopen; the store refuses too, so nothing in memory is flushed."""
+        self._broken = self._broken or reason
+        self._store.failed = self._store.failed or reason
+
+    def _write(
+        self, ops: Sequence[tuple[str, tuple[Any, ...]]], *, txn: bool, bulk: bool = False
+    ) -> int:
+        """Log validated ``ops`` (upserts and deletes) in one append, then apply them in memory.
+
+        Nothing in memory changes until the log holds the whole write, so a write that fails to
+        log leaves no trace: the log is cut back to where it was, and no index, sequence number or
+        scope serial keeps anything of it. An I/O error still refuses later writes until reopen,
+        which replays what the disk really holds. A failure after the log (a bug, memory) withdraws
+        the frames again, so the write stays failed after a restart too. Returns the number of
+        operations applied (a delete of an absent id is none). Callers hold the lock and have
+        validated every record.
+        """
+        self._check_writable()
+        serials = dict(self._scope_next), dict(self._scope_ceiling), dict(self._scope_disk)
+        mark = self._store.log_mark()
+        try:
+            planned = self._plan(ops)
+            if not planned:
+                return 0
+            records = [
+                StoredRecord(p[1], None, {}, None, p[2], True)
+                if p[0] == "delete"
+                else StoredRecord(p[1], np.asarray(p[2], dtype=np.float32), p[3], p[4], p[5])
+                for p in planned
+            ]
+            self._store.log(records, txn=txn)
+        except BaseException as exc:
+            self._scope_next, self._scope_ceiling, self._scope_disk = serials
+            if isinstance(exc, OSError) or self._store.failed:
+                self._break(
+                    f"a write failed on an I/O error and was rolled back ({exc!r}); reopen the "
+                    "collection to write again"
+                )
+            raise
+        try:
+            self._apply_planned(planned, records, bulk=bulk)
+        except BaseException as exc:
+            self._store.unlog(mark)
+            self._break(
+                f"a write failed after it was logged ({exc!r}); it was withdrawn from the log, "
+                "but memory may hold part of it: reopen the collection"
+            )
+            raise
+        self._visible_seq = self._store.seq
+        # the write is committed: what follows is upkeep, and a failure there is not this write's.
+        # It is reported to the next writer, as a refusal to write until reopen.
+        try:
+            self._store.maybe_flush()
+            if txn:
+                self._store.checkpoint(fsync=False)  # the commit was synced by `log`
+        except Exception as exc:  # noqa: BLE001 - see above
+            self._break(f"a flush after a committed write failed ({exc!r}); reopen the collection")
+        return len(planned)
+
+    def _plan(self, ops: Sequence[tuple[str, tuple[Any, ...]]]) -> list[tuple[Any, ...]]:
+        """Number each operation: ``("upsert", id, vec, meta, text, seq)`` or ``("delete", id, seq)``.
+
+        A scoped upsert gets its scope's next serial as its version (one carried over from another
+        record, a promotion or a correction, is replaced); a delete of an id that is absent at that
+        point of the write drops out, as it did when deletes were applied one by one.
+        """
+        planned: list[tuple[Any, ...]] = []
+        present: dict[DocId, bool] = {}
+        seq = self._store.seq
+        for op, args in ops:
+            if op == "upsert":
+                doc_id, vec, metadata, text = args
+                scope = metadata.get("_scope")
+                if isinstance(scope, str):
+                    metadata = {**metadata, "_sv": self._next_scope_version(scope)}
+                seq += 1
+                planned.append(("upsert", doc_id, vec, metadata, text, seq))
+                present[doc_id] = True
+            else:
+                doc_id = args[0]
+                if not present.get(doc_id, doc_id in self._current):
+                    continue
+                seq += 1
+                planned.append(("delete", doc_id, seq))
+                present[doc_id] = False
+        return planned
+
+    def _apply_planned(
+        self, planned: list[tuple[Any, ...]], records: list[StoredRecord], *, bulk: bool
+    ) -> None:
+        # More than a few documents into an index that builds in bulk: the vectors go into the index first, planned in
+        # batches on every core, under the keys the versions are about to take. Nothing can see a version before its row
+        # is written: visibility is set per record below, after this.
+        bulk = bulk and self._index.bulk_build and len(planned) > 1
+        if bulk:
+            first = self._next_key
+            self._index.add_many(
+                np.arange(first, first + len(planned)), np.stack([p[2] for p in planned])
+            )
+        for p, rec in zip(planned, records, strict=True):
+            self._store.apply(rec)
+            if p[0] == "upsert":
+                self._apply_upsert(*p[1:], indexed=bulk)
+            else:
+                self._apply_delete(p[1], p[2])
 
     def _apply_upsert(
         self,
         doc_id: DocId,
-        vector,
+        vec: np.ndarray,
         metadata: Metadata,
         text: str | None,
+        seq: Seq,
         *,
-        ready: bool = False,
-        txn: bool = False,
         indexed: bool = False,
-    ) -> Seq:
-        if self._broken:
-            raise CorruptionError(self._broken)
-        if not ready:
-            metadata = _check_record(doc_id, metadata, text)
-            vector = self._prepare(vector)
-        scope = metadata.get("_scope")
-        if isinstance(scope, str):
-            # a scoped write gets its scope's next serial as its version; one carried over from another record (a
-            # promotion, a correction) is replaced
-            metadata = {**metadata, "_sv": self._next_scope_version(scope)}
-        vec = vector
-        seq = self._store.next_seq()
-        self._store.put(doc_id, vec, metadata, text, seq=seq, txn=txn)
+    ) -> None:
+        """Enter one logged upsert into the in-memory tables and indexes."""
         self._deleted_at.pop(doc_id, None)
-
         old_key = self._current.get(doc_id)
         if old_key is not None:
             self._versions[old_key].dead = seq
@@ -527,7 +669,16 @@ class Collection:
         self._owner_add(metadata)
         self._note_sample(key)
         self._current[doc_id] = key
-        return seq
+
+    def _apply_delete(self, doc_id: DocId, seq: Seq) -> None:
+        """Enter one logged delete into the in-memory tables and indexes."""
+        key = self._current.pop(doc_id)
+        self._versions[key].dead = seq
+        if self._bm25 is not None:
+            self._bm25.uncount(key)
+        self._vis_set(key, self._versions[key].born, seq)
+        self._owner_sub(self._versions[key].metadata)
+        self._deleted_at[doc_id] = seq
 
     def _maybe_train(self, vec: np.ndarray) -> None:
         """Train the product quantiser once enough vectors have accumulated."""
@@ -550,81 +701,47 @@ class Collection:
     def upsert_many(self, records: Iterable[Record | dict]) -> int:
         """Batch upsert.  Returns the number of documents written.
 
-        A dict record may carry ``if_version``; one failed condition rejects the whole batch.
+        The batch is applied all-or-nothing. A dict record may carry ``if_version``; one failed
+        condition rejects the whole batch.
         """
         staged = []
         conditions: list[tuple[DocId, int]] = []
         for rec in records:  # validate the whole batch first: it is applied all-or-nothing
             if isinstance(rec, dict):
-                if rec.get("if_version") is not None:
-                    conditions.append((rec["id"], int(rec["if_version"])))
-                rec = Record(
-                    id=rec["id"],
-                    vector=np.asarray(rec["vector"], dtype=self.config.dtype),
-                    metadata=rec.get("metadata") or {},
-                    text=rec.get("text"),
-                )
+                try:
+                    if rec.get("if_version") is not None:
+                        conditions.append((rec["id"], int(rec["if_version"])))
+                    rec = Record(
+                        id=rec["id"],
+                        vector=rec["vector"],
+                        metadata=rec.get("metadata") or {},
+                        text=rec.get("text"),
+                    )
+                except KeyError as exc:
+                    raise SchemaError(f"a record has no {exc.args[0]!r}") from exc
+                except (TypeError, ValueError) as exc:
+                    raise SchemaError(f"if_version must be an integer: {exc}") from exc
+            elif not isinstance(rec, Record):
+                raise SchemaError(f"a record must be a Record or a dict, not {type(rec).__name__}")
             owned = _check_record(rec.id, rec.metadata, rec.text)
-            staged.append((rec.id, self._prepare(rec.vector), owned, rec.text))
+            staged.append(("upsert", (rec.id, self._prepare(rec.vector), owned, rec.text)))
         with self._lock:
+            self._check_writable()
             for doc_id, expected in conditions:
                 self._check_version(doc_id, expected)
-            with self._atomic():
-                # More than a few documents into an index that builds in bulk: the vectors go into the index first, planned
-                # in batches on every core, under the keys the versions are about to take. Nothing can see a version before
-                # its row is written: visibility is set per record below, after this.
-                bulk = self._index.bulk_build and len(staged) > 1
-                if bulk:
-                    first = self._next_key
-                    self._index.add_many(
-                        np.arange(first, first + len(staged)), np.stack([s[1] for s in staged])
-                    )
-                for doc_id, vec, metadata, text in staged:
-                    self._apply_upsert(
-                        doc_id, vec, metadata, text, ready=True, txn=True, indexed=bulk
-                    )
+            self._write(staged, txn=True, bulk=True)
         return len(staged)
-
-    @contextlib.contextmanager
-    def _atomic(self):
-        """Group writes into one logged unit; a failure half-way stops further writes until reopen."""
-        if self._broken:
-            raise CorruptionError(self._broken)
-        self._store.begin_txn()
-        try:
-            yield
-        except BaseException:
-            self._store.abort_txn()
-            self._broken = (
-                "a multi-document write failed half-way; reopen the collection to recover"
-            )
-            raise
-        self._store.commit_txn()
-        self._store.checkpoint()
-        self._visible_seq = self._store.seq
 
     def delete(self, doc_id: DocId, *, if_version: int | None = None) -> bool:
         """Delete a document.  Returns ``False`` if it was not present.
 
         ``if_version`` makes the delete conditional, as for :meth:`upsert`.
         """
-        if self._broken:
-            raise CorruptionError(self._broken)
+        _check_id(doc_id)
         with self._lock:
+            self._check_writable()
             self._check_version(doc_id, if_version)
-            key = self._current.pop(doc_id, None)
-            if key is None:
-                return False
-            seq = self._store.next_seq()
-            self._store.delete(doc_id, seq=seq)
-            self._versions[key].dead = seq
-            if self._bm25 is not None:
-                self._bm25.uncount(key)
-            self._vis_set(key, self._versions[key].born, seq)
-            self._owner_sub(self._versions[key].metadata)
-            self._deleted_at[doc_id] = seq
-            self._visible_seq = self._store.seq
-            return True
+            return bool(self._write([("delete", (doc_id,))], txn=False))
 
     def transaction(self) -> Transaction:
         """Open an optimistic, atomically-applied write transaction."""
@@ -640,6 +757,7 @@ class Collection:
             else:
                 staged.append((op, args))
         with self._lock:
+            self._check_writable()
             checks = dict.fromkeys(txn._touched, txn.start_seq)  # noqa: SLF001 - same module
             checks.update(txn._reads)  # noqa: SLF001 - a read is checked from the moment it was made
             for doc_id, since in checks.items():
@@ -652,27 +770,7 @@ class Collection:
                         f"document {doc_id!r} was modified concurrently "
                         f"(written at {written} > read at {since})"
                     )
-            applied = 0
-            with self._atomic():
-                for op, args in staged:
-                    if op == "upsert":
-                        doc_id, vec, metadata, text = args
-                        self._apply_upsert(doc_id, vec, metadata, text, ready=True, txn=True)
-                    else:
-                        doc_id = args[0]
-                        key = self._current.pop(doc_id, None)
-                        if key is None:
-                            continue
-                        seq = self._store.next_seq()
-                        self._store.delete(doc_id, seq=seq, txn=True)
-                        self._versions[key].dead = seq
-                        if self._bm25 is not None:
-                            self._bm25.uncount(key)
-                        self._vis_set(key, self._versions[key].born, seq)
-                        self._owner_sub(self._versions[key].metadata)
-                        self._deleted_at[doc_id] = seq
-                    applied += 1
-            return applied
+            return self._write(staged, txn=True)
 
     # ------------------------------------------------------------------
     # reads
@@ -691,7 +789,9 @@ class Collection:
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
-        return Snapshot(self._snapshots, self.current_seq, self)
+        # the sequence is read inside the registry's lock, so a concurrent vacuum cannot slip in between (see
+        # `SnapshotRegistry.acquire_current`)
+        return Snapshot(self._snapshots, self._seq_now, self)
 
     # ------------------------------------------------------------------
     # visibility arrays
@@ -884,7 +984,8 @@ class Collection:
         if (
             len(self._range_masks) >= self.RANGE_MASK_CACHE
         ):  # a caller that varies the bounds must not grow memory
-            self._range_masks.pop(next(iter(self._range_masks)))
+            # (two readers may evict at once: the second finds the key gone, or the cache emptied)
+            self._range_masks.pop(next(iter(self._range_masks), None), None)
         self._range_masks[cache_key] = mask
         return mask
 
@@ -914,7 +1015,13 @@ class Collection:
             probe = list(itertools.islice(cands, 64))
             if not probe:
                 return 0.0
-            hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
+            # ``get``: a candidate may be a dead version that a concurrent vacuum drops while this counts
+            versions = self._versions
+            hits = sum(
+                1
+                for k in probe
+                if (v := versions.get(k)) is not None and filt.predicate(v.metadata)
+            )
             return len(cands) * (hits / len(probe)) / total
         if filt.pure_index and filt.clauses == 1 and len(filt.ranges) == 1:
             # one numeric range and nothing else: the sorted list of the payload index counts it exactly, with a
@@ -923,15 +1030,18 @@ class Collection:
             ((field_name, bounds),) = filt.ranges.items()
             if self._payload.has_range(field_name):
                 return self._payload.range_count(field_name, bounds) / total
+        versions = self._versions
         if len(self._current) <= self.SAMPLE_SIZE:
             with self._lock:  # a writer resizing the dict mid-iteration would raise
-                probe = list(self._current.values())
-        else:
-            probe = [k for k in self._sample if k in self._versions and self._versions[k].is_live]
-        if not probe:
+                metas = [versions[k].metadata for k in self._current.values()]
+        else:  # one lookup per key: a concurrent vacuum or erasure may drop it between two
+            metas = [
+                v.metadata for k in self._sample if (v := versions.get(k)) is not None and v.is_live
+            ]
+        if not metas:
             return None
-        hits = sum(1 for k in probe if filt.predicate(self._versions[k].metadata))
-        return (hits + 0.5) / (len(probe) + 1)
+        hits = sum(1 for m in metas if filt.predicate(m))
+        return (hits + 0.5) / (len(metas) + 1)
 
     def _candidates(self, filt: Filter) -> set[int] | None:
         """Keys that may satisfy ``filt``, narrowed by the payload index.
@@ -1018,8 +1128,8 @@ class Collection:
         is exactly the order a walk over ``_versions`` produces: top-k ties resolve the same.
         Without ``filt`` this is the generic walk calling ``allow`` per version.
         """
-        if filt is None:
-            source = self._versions if candidates is None else sorted(candidates)
+        if filt is None:  # (a copy of the keys: a writer may resize the table while the walk runs)
+            source = list(self._versions) if candidates is None else sorted(candidates)
             return np.fromiter((k for k in source if allow(k)), dtype=np.int64)
         always = filt.always_true
         if candidates is None and always:
@@ -1111,7 +1221,161 @@ class Collection:
             ``tools/verify_certificate.py`` and no database (every row of its scope, as of now). The rows are pinned
             while it is made, so a concurrent write and vacuum cannot remove one. If the collection has a signing key
             the certificate is signed.
+
+        Concurrency: a search never waits for a writer (a text query takes the collection lock for a moment only if it
+        is free) and is never failed by one. Without ``snapshot`` it pins the current sequence for its duration, so a
+        vacuum keeps every version it can see; an erasure or index rebuild that overlaps it makes it run again, then
+        holding the collection lock (see :meth:`_consistent_read`).
         """
+        run = functools.partial(
+            self._search,
+            vector,
+            text=text,
+            k=k,
+            filter=filter,
+            snapshot=snapshot,
+            ef=ef,
+            rrf_k=rrf_k,
+            weights=weights,
+            oversample=oversample,
+            include_vectors=include_vectors,
+            explain=explain,
+            strict=strict,
+            scope_visible=scope_visible,
+            certify=certify,
+            corpus_filter=corpus_filter,
+            bundle=bundle,
+        )
+        return self._consistent_read(run, snapshot, text, scope_visible)
+
+    #: bumped (to odd) when an erasure or an index rebuild starts and (to even) when it ends; see `_consistent_read`
+    _epoch: int = 0
+    _rewrite_depth: int = 0
+
+    @contextlib.contextmanager
+    def _rewriting(self):
+        """Bracket a change that removes versions a reader may hold, or renumbers keys (erasure, index rebuild).
+
+        Vacuum does not need this: it drops only versions no reader can see (readers pin their snapshot). An erasure
+        removes visible versions and a rebuild renumbers every key, so a reader cannot be made safe by a pin; it notices
+        the epoch moved and runs again. Callers hold the collection lock; nesting (erase calls rebuild) counts once.
+        """
+        self._rewrite_depth += 1
+        if self._rewrite_depth == 1:
+            self._epoch += 1
+        try:
+            yield
+        finally:
+            self._rewrite_depth -= 1
+            if self._rewrite_depth == 0:
+                self._epoch += 1
+
+    def _seq_now(self) -> Seq:
+        return self._visible_seq
+
+    def _consistent_read(
+        self,
+        run: Callable[..., SearchResult],
+        snapshot: Snapshot | None,
+        text: object,
+        groups: Callable[[str], bool] | None,
+    ) -> SearchResult:
+        """Run a search against one snapshot, lock-free, and make sure no erasure or rebuild overlapped it.
+
+        Optimistic, like a sequence lock: read the epoch, search, read it again. If it moved (or was odd: one was in
+        progress), whatever the search did, raised or returned may rest on versions that vanished or keys that were
+        renumbered under it, so it runs again under the collection lock, where nothing can change. Erasures and
+        rebuilds are rare, so the retry is too, and the lock-free path costs two attribute reads.
+        """
+        epoch = self._epoch
+        if not epoch & 1:
+            try:
+                result = self._read_once(run, snapshot, text, groups)
+            except Exception:
+                if self._epoch == epoch:
+                    raise
+            else:
+                if self._epoch == epoch:
+                    return result
+        with self._lock:
+            return self._read_once(run, snapshot, text, groups)
+
+    def _read_once(
+        self,
+        run: Callable[..., SearchResult],
+        snapshot: Snapshot | None,
+        text: object,
+        groups: Callable[[str], bool] | None,
+    ) -> SearchResult:
+        """Choose the snapshot (pinned for the duration unless the caller pinned one) and, for a text query, the BM25
+        statistics of exactly that snapshot when they can be had cheaply; then run the search."""
+        bm25 = self._bm25
+        terms = stats = None
+        lexical = (
+            bm25 is not None and isinstance(text, str) and 0 < len(text) <= MAX_QUERY_TEXT_CHARS
+        )
+        if lexical:
+            assert bm25 is not None
+            terms = bm25.tokenizer.tokenize(text)  # outside the lock: a long query takes a while
+        # The running counters of the BM25 index are the statistics of the current sequence only while no write is half
+        # applied, that is while nobody else holds the collection lock. Try it without waiting; a busy lock leaves the
+        # statistics to the lexical stage (`_lexical_stats`), which can compute them for any snapshot.
+        pin = None
+        try:
+            held = lexical and self._lock.acquire(blocking=False)
+            try:
+                if snapshot is None:
+                    pin = Snapshot(self._snapshots, self._seq_now)
+                snap = (snapshot or cast(Snapshot, pin)).seq
+                if held and terms and snap == self._visible_seq:
+                    assert bm25 is not None
+                    stats = bm25.statistics(terms, groups)
+            finally:
+                if held:
+                    self._lock.release()
+            return run(view=(snap, terms, stats))
+        finally:
+            if pin is not None:  # a pin left open would stop every later vacuum at its sequence
+                pin.close()
+
+    def _lexical_stats(
+        self, snap: Seq, terms: list[str], groups: Callable[[str], bool] | None
+    ) -> tuple[int, float, dict[str, int]]:
+        """BM25 statistics ``(N, avgdl, df)`` of the documents visible at ``snap``: the running counters when ``snap``
+        is current and no write is in flight, else counted over the keys the visibility arrays say ``snap`` sees."""
+        bm25 = self._bm25
+        assert bm25 is not None
+        if self._lock.acquire(blocking=False):
+            try:
+                if snap == self._visible_seq:
+                    return bm25.statistics(terms, groups)
+            finally:
+                self._lock.release()
+        return bm25.statistics(terms, groups, universe=self._live_view(snap).keys.tolist())
+
+    def _search(
+        self,
+        vector=None,
+        *,
+        text: str | None = None,
+        k: int = 10,
+        filter: dict | None = None,  # noqa: A002 - mirrors the query DSL name
+        ef: int | None = None,
+        snapshot: Snapshot | None = None,
+        rrf_k: float = 60.0,
+        weights: Sequence[float] = (1.0, 1.0),
+        oversample: float = 1.0,
+        include_vectors: bool = False,
+        explain: bool = True,
+        strict: bool = False,
+        scope_visible: Callable[[str], bool] | None = None,
+        certify: bool = False,
+        corpus_filter: dict | None = None,
+        bundle: bool = False,
+        view: tuple[Seq, list[str] | None, tuple[int, float, dict[str, int]] | None],
+    ) -> SearchResult:
+        """:meth:`search` at the sequence ``view[0]``, which the caller keeps pinned; ``view[1:]`` are the query's
+        tokens and, when :meth:`_read_once` could take them, the BM25 statistics at that sequence."""
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
         try:
@@ -1160,10 +1424,14 @@ class Collection:
                 pinned.close()
         if certify:
             require_certifiable(self, vector, text)
+            # The search runs on exactly the filter the certificate will carry, and a filter JSON cannot
+            # carry (NaN, an infinity, a float32) is refused before any work is done, not after.
+            filter = certificate_filter(filter)
+            corpus_filter = certificate_filter(corpus_filter)
         certificate: dict | None = None
         dense_cert: dict | None = None
         with Stopwatch() as sw:
-            snap = snapshot.seq if snapshot is not None else self.current_seq
+            snap = view[0]
             filt = compile_filter(filter)
             diagnostics = self._diagnose(filter, scope_visible) if filter else []
             if strict and diagnostics:
@@ -1223,30 +1491,34 @@ class Collection:
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
-                # statistics are those of the live documents; a reader at an older snapshot gets those of its own
-                universe = (
-                    None
-                    if snap == self.current_seq
-                    else [key for key, v in self._versions.items() if v.born <= snap < v.dead]
+                # statistics are those of the documents visible at ``snap`` (R44): taken with the snapshot when that
+                # was cheap, else now; never counters read in the middle of a write
+                terms = view[1] if view[1] is not None else self._bm25.tokenizer.tokenize(text)
+                stats = (
+                    view[2]
+                    if view[2] is not None
+                    else self._lexical_stats(snap, terms, scope_visible)
                 )
                 lexical = self._bm25.search(
-                    text, plan.fetch_k, allow=allow, groups=scope_visible, universe=universe
+                    text, plan.fetch_k, allow=allow, groups=scope_visible, terms=terms, stats=stats
                 )
 
             ranked = self._merge(plan, dense, lexical, k, rrf_k, weights)
             if certify and text:
                 from .certify_hybrid import build_hybrid_certificate
 
-                corpus_keys = [
-                    key
-                    for key, v in self._versions.items()
-                    if v.born <= snap < v.dead
-                    and v.text
-                    and (
+                # the keys ``snap`` sees, from the visibility arrays: a writer may grow or shrink the version table
+                # while this runs, but cannot change what ``snap`` sees (vacuum spares it: it is pinned)
+                corpus_keys = []
+                for key in self._live_view(snap).keys.tolist():
+                    v = self._versions.get(key)
+                    if v is None:  # erased under us: `_consistent_read` runs the search again
+                        continue
+                    if v.text and (
                         scope_visible is None
                         or ((g := _scope_group(v.metadata)) is not None and scope_visible(g))
-                    )
-                ]
+                    ):
+                        corpus_keys.append(key)
                 certificate = build_hybrid_certificate(
                     self,
                     dense_cert=dense_cert,
@@ -1367,10 +1639,18 @@ class Collection:
     def _diagnose(self, spec: dict, visible: Callable[[str], bool] | None) -> list[str]:
         """Filter diagnostics over all documents, or only over the ``_scope`` values ``visible``
         accepts (the answer must not reveal what other scopes hold)."""
+        try:
+            return self._diagnose_once(spec, visible)
+        except RuntimeError:
+            # a writer resized a statistics table this was walking: ask again, alone
+            with self._lock:
+                return self._diagnose_once(spec, visible)
+
+    def _diagnose_once(self, spec: dict, visible: Callable[[str], bool] | None) -> list[str]:
         if visible is None:
             return self._fields.diagnose(spec)
         merged = FieldStats.merged(
-            s for scope, s in self._fields_by_scope.items() if visible(scope)
+            s for scope, s in list(self._fields_by_scope.items()) if visible(scope)
         )
         return merged.diagnose(spec)
 
@@ -1445,9 +1725,8 @@ class Collection:
         for d in ids:
             if not isinstance(d, str) or not d:
                 raise SchemaError("document id must be a non-empty string")
-        if self._broken:
-            raise CorruptionError(self._broken)
-        with self._lock:
+        with self._lock, self._rewriting():  # removes versions readers may hold: they run again
+            self._check_writable()
             idset = set(ids)
             keys = [k for k, v in self._versions.items() if v.doc_id in idset]
             redacted = sum(
@@ -1457,29 +1736,29 @@ class Collection:
             )
             traced = {self._versions[k].doc_id for k in keys}
             traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
-            retired = [k for d in ids for k in self._retired.pop(d, [])]
-            seq = self._store.next_seq()
-            for d in ids:  # before the versions go: the live record's owner loses it
-                live = self._current.get(d)
-                if live is not None:
-                    self._owner_sub(self._versions[live].metadata)
-            for key in keys + retired:
-                try:
-                    self._index.purge(key)
-                except Exception:  # noqa: BLE001 - a key the graph never held still has a row
-                    self._index.space.wipe(key)
-                if self._bm25 is not None:
-                    self._bm25.remove(key)
-                ver = self._versions.pop(key, None)
-                self._vis_drop(key)
-                if ver is not None:
-                    self._payload.remove(key, ver.metadata)
-                    self._stats_remove(ver.metadata)
-            for d in ids:
-                self._current.pop(d, None)
-                self._deleted_at[d] = seq
-            self._redactions.append(seq)
-            report = self._store.erase(ids, seq)
+            seq = self._store.seq + 1
+            # log first, as for every write: until the synced ERASE frame is in the log nothing in
+            # memory changes, so an erasure that failed leaves every document readable here
+            # exactly as it is on disk after a reopen
+            try:
+                self._store.log_erase(ids, seq)
+            except BaseException as exc:
+                if isinstance(exc, OSError) or self._store.failed:
+                    self._break(
+                        f"an erasure failed on an I/O error and was rolled back ({exc!r}); "
+                        "reopen the collection to write again"
+                    )
+                raise
+            # committed: recovery finishes it whatever happens below, so a failure from here on
+            # is reported (no receipt) and stops writes until a reopen finishes the erasure
+            try:
+                report = self._erase_committed(ids, keys, seq)
+            except BaseException as exc:
+                self._break(
+                    f"an erasure was committed but did not finish ({exc!r}); reopen the "
+                    "collection, which finishes it"
+                )
+                raise
             derived = {"vector_index": "rows wiped; graph re-linked around them"}
             space = getattr(self._index, "space", None)
             if isinstance(space, PQSpace) and space.is_trained:
@@ -1491,10 +1770,11 @@ class Collection:
                         "stale: trained on data that included the erased documents"
                     )
             self._visible_seq = self._store.seq
+            retired_count = report.pop("_retired")
         receipt = ErasureReceipt(
             seq=seq,
             documents=len(traced),
-            versions=len(keys) + len(retired),
+            versions=len(keys) + retired_count,
             stage="purged" if report["verified"] else "applied",
             verified=report["verified"],
             files_rewritten=len(report["files_written"]),
@@ -1513,6 +1793,32 @@ class Collection:
         if failure is not None:
             raise failure
         return receipt
+
+    def _erase_committed(self, ids: list[DocId], keys: list[int], seq: Seq) -> dict:
+        """Remove a logged erasure's documents from memory and the indexes, then purge the files."""
+        retired = [k for d in ids for k in self._retired.pop(d, [])]
+        for d in ids:  # before the versions go: the live record's owner loses it
+            live = self._current.get(d)
+            if live is not None:
+                self._owner_sub(self._versions[live].metadata)
+        for key in keys + retired:
+            try:
+                self._index.purge(key)
+            except Exception:  # noqa: BLE001 - a key the graph never held still has a row
+                self._index.space.wipe(key)
+            if self._bm25 is not None:
+                self._bm25.remove(key)
+            ver = self._versions.pop(key, None)
+            self._vis_drop(key)
+            if ver is not None:
+                self._payload.remove(key, ver.metadata)
+                self._stats_remove(ver.metadata)
+        for d in ids:
+            self._current.pop(d, None)
+            self._deleted_at[d] = seq
+        self._redactions.append(seq)
+        report = self._store.finish_erase(ids, seq)
+        return {**report, "_retired": len(retired)}
 
     def add_erase_listener(self, fn: Callable[[list[DocId]], object]) -> None:
         """Register ``fn(ids)``, called with the engine ids of every :meth:`erase_many` after its
@@ -1555,7 +1861,7 @@ class Collection:
 
     def rebuild_index(self) -> None:
         """Rebuild the ANN index from scratch (compacts graph tombstones)."""
-        with self._lock:
+        with self._lock, self._rewriting():  # renumbers every key under any reader: they run again
             new_index = build_index(self.config, capacity=max(1024, len(self._current) * 2))
             space = getattr(new_index, "space", None)
             live = [(key, self._versions[key]) for key in self._current.values()]
@@ -1576,10 +1882,12 @@ class Collection:
                 if bm25 is not None and ver.text:
                     bm25.add(new_key, ver.text, group=_scope_group(ver.metadata))
             self._index = new_index
-            self._payload.clear()  # keys were renumbered; rebuilt lazily on next use
             self._retired = {}  # the new graph holds only current versions
             self._sample, self._sample_seen = [], 0
             self._versions = versions
+            # keys were renumbered; rebuilt lazily on next use. A new index, and after the new table: a reader that
+            # looked up the payload index before the version table can then never build the new one from the old table
+            self._payload = PayloadIndex(self._lock)
             self._vis_init(versions)
             self._bm25 = bm25
             self._fields = FieldStats()
@@ -1609,17 +1917,18 @@ class Collection:
             self._store.close()
 
     def stats(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "documents": len(self._current),
-            "versions": len(self._versions),
-            "open_snapshots": len(self._snapshots),
-            "config": self.config.to_dict(),
-            "index": self._index.stats(),
-            "storage": self._store.stats(),
-            "text": self._bm25.stats() if self._bm25 else None,
-            "kernel": kernel_info(),
-        }
+        with self._lock:  # the text statistics walk the postings, which a writer resizes
+            return {
+                "name": self.name,
+                "documents": len(self._current),
+                "versions": len(self._versions),
+                "open_snapshots": len(self._snapshots),
+                "config": self.config.to_dict(),
+                "index": self._index.stats(),
+                "storage": self._store.stats(),
+                "text": self._bm25.stats() if self._bm25 else None,
+                "kernel": kernel_info(),
+            }
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<Collection {self.name!r} docs={len(self)} dim={self.config.dim}>"
@@ -1775,11 +2084,21 @@ class Database:
                 raise SchemaError(f"collection {name!r} already exists")
             return self.open_collection(name)
         storage = kwargs.pop("storage", None) or StorageConfig()
+        # A misspelt metric or index kind is a caller's mistake, so it raises the project's own
+        # ConfigError (a 4xx over HTTP, a plain message in the CLI and MCP), not a bare ValueError.
+        try:
+            metric = Metric(metric)
+            index = IndexKind(index)
+        except ValueError as exc:
+            raise ConfigError(
+                f"{exc}; metrics: {[m.value for m in Metric]}, "
+                f"index kinds: {[k.value for k in IndexKind]}"
+            ) from exc
         config = CollectionConfig(
             name=name,
             dim=dim,
-            metric=Metric(metric),
-            index=IndexKind(index),
+            metric=metric,
+            index=index,
             storage=storage,
             **kwargs,
         )

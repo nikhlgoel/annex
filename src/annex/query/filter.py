@@ -30,6 +30,12 @@ Predicate = Callable[[Metadata], bool]
 
 _MISSING = object()
 
+#: How deep boolean operators ($and, $or, $not) may nest.  Real filters nest a handful of levels;
+#: the compiler, the planner and the predicate itself recurse once per level, so an unbounded
+#: filter from a client is a way to exhaust the interpreter's stack (a 500 over HTTP).  64 is far
+#: above anything written by hand and far below Python's default recursion limit of 1000.
+MAX_DEPTH = 64
+
 
 def _get(meta: Metadata, path: str) -> Any:
     """Resolve a dotted path such as ``author.name``."""
@@ -383,24 +389,36 @@ def compile_filter(spec: dict | None) -> Filter:
             return
         ranges[key] = (lo, lo_in, hi, hi_in)
 
-    def build(node: Any, conj: bool = True) -> tuple[Predicate, tuple]:  # noqa: C901 - a compiler is a dispatch table
+    def clause_list(key: str, value: Any) -> list:
+        # a dict or a string would iterate as keys or characters and fail with a misleading message
+        if not isinstance(value, (list, tuple)):
+            raise QueryError(f"{key} needs a list of filters, got {type(value).__name__}")
+        return list(value)
+
+    def build(  # noqa: C901 - a compiler is a dispatch table
+        node: Any, conj: bool = True, depth: int = 0
+    ) -> tuple[Predicate, tuple]:
         if not isinstance(node, dict):
             raise QueryError(f"filter node must be a dict, got {type(node).__name__}")
+        if depth > MAX_DEPTH:
+            raise QueryError(f"filter nested deeper than {MAX_DEPTH} levels")
         parts: list[Predicate] = []
         trees: list[tuple] = []
         for key, value in node.items():
+            if not isinstance(key, str):
+                raise QueryError(f"filter keys must be strings, got {type(key).__name__}")
             if key == "$and":
-                subs = [build(v, conj) for v in value]
+                subs = [build(v, conj, depth + 1) for v in clause_list(key, value)]
                 parts.append(_all_of([p for p, _ in subs]))
                 trees.append(("and", tuple(t for _, t in subs)))
             elif key == "$or":
                 pure[0] = False
-                subs = [build(v, False) for v in value]
+                subs = [build(v, False, depth + 1) for v in clause_list(key, value)]
                 parts.append(_any_of([p for p, _ in subs]))
                 trees.append(("or", tuple(t for _, t in subs)))
             elif key == "$not":
                 pure[0] = False
-                sub, sub_tree = build(value, False)
+                sub, sub_tree = build(value, False, depth + 1)
                 parts.append(_negate(sub))
                 trees.append(("not", sub_tree))
             elif key.startswith("$"):
