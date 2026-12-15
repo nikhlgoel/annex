@@ -1,4 +1,4 @@
-"""Lexical statistics follow the live documents, not the write history (R44): a document's BM25 score, and a hybrid
+"""Lexical statistics follow the live documents, not the write history (R45): a document's BM25 score, and a hybrid
 result, are the same whether the collection was built fresh, grew through updates and deletes, was vacuumed, or was
 reopened; a reader at an older snapshot gets the statistics of exactly what it can see."""
 

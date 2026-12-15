@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .types import DocId, Metadata, Seq
@@ -73,6 +74,21 @@ class SnapshotRegistry:
             self._open[handle] = seq
             return handle
 
+    def acquire_current(self, read: Callable[[], Seq]) -> tuple[int, Seq]:
+        """Register a reader at the sequence ``read()`` returns, read inside the registry lock; returns the handle and
+        that sequence.
+
+        Reading the sequence first and registering it second leaves a window in which a vacuum computes its horizon
+        without this reader and drops versions the reader is about to read. With the read inside the lock, a vacuum
+        (which holds the collection lock, so the sequence cannot move while it runs) either sees this reader, or ran
+        its horizon first, and then the reader reads a sequence at least that horizon: nothing it drops is visible there.
+        """
+        with self._lock:
+            seq = read()
+            handle = next(self._counter)
+            self._open[handle] = seq
+            return handle, seq
+
     def release(self, handle: int) -> None:
         with self._lock:
             self._open.pop(handle, None)
@@ -97,11 +113,18 @@ class Snapshot:
 
     __slots__ = ("_registry", "_handle", "seq", "collection")
 
-    def __init__(self, registry: SnapshotRegistry, seq: Seq, collection=None) -> None:
+    def __init__(
+        self, registry: SnapshotRegistry, seq: Seq | Callable[[], Seq], collection=None
+    ) -> None:
+        """``seq`` is a sequence number, or a function returning the current one: that is then read and registered in
+        one step (see :meth:`SnapshotRegistry.acquire_current`)."""
         self._registry = registry
-        self.seq = seq
         self.collection = collection
-        self._handle = registry.acquire(seq)
+        if callable(seq):
+            self._handle, self.seq = registry.acquire_current(seq)
+        else:
+            self.seq = seq
+            self._handle = registry.acquire(seq)
 
     def close(self) -> None:
         self._registry.release(self._handle)

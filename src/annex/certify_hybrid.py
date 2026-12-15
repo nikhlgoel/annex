@@ -14,8 +14,12 @@ at this snapshot*. Three parts, each checkable without the search path:
   quotients of the ranks), including the cases where one stage is empty.
 
 BM25 is defined here, not by the index: ``annex-bm25-v1`` with the tokenizer ``annex-tok-v2`` (lowercase and word characters from tables frozen from Unicode 16.0.0, the stop list and light suffix stripper of :mod:`annex.text.tokenizer`; independent of the runtime, ``spec/TOKENIZER.md``), ``k1 = 1.2``, ``b = 0.75``, ``idf = ln(1 + (N - df +
-0.5) / (df + 0.5))``, terms added in query order. Scores are compared with a relative tolerance of 1e-12 (``math.log`` may
-differ by an ulp between C libraries); ties within it are reported, as for the dense stage.
+0.5) / (df + 0.5))``, terms added in query order. The engine computes the same expression in the same order, so on one
+machine its scores and the verifier's agree bit for bit; then the check is exact, and equal scores must keep the engine's
+tie rule (ascending row key). Only ``math.log`` may differ between C libraries, by an ulp or so; when a claimed score is not
+the recomputed one bit for bit, scores are compared within :func:`lexical_slack` (a few dozen ulps, what such a ``log``
+can move a score) and rows inside it are reported as ties. That window is the one place a certificate does not pin the
+answer exactly: closing it needs a BM25 definition with a portable logarithm.
 """
 
 from __future__ import annotations
@@ -26,7 +30,15 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .certify import CANONICAL, FORMAT, _verify, scope_digest
+from .certify import (
+    CANONICAL,
+    FORMAT,
+    _verify,
+    certificate_filter,
+    count_field,
+    number_field,
+    scope_digest,
+)
 from .query.filter import compile_filter
 from .text import Tokenizer
 from .types import Metric
@@ -38,7 +50,6 @@ if TYPE_CHECKING:  # pragma: no cover
 BM25 = "annex-bm25-v1"
 TOKENIZER = "annex-tok-v2"
 K1, B = 1.2, 0.75
-RTOL = 1e-12
 
 
 def texts_digest(rows: list[tuple[str, int, str]]) -> str:
@@ -51,8 +62,11 @@ def texts_digest(rows: list[tuple[str, int, str]]) -> str:
     return h.hexdigest()
 
 
-def _close(a: float, b: float) -> bool:
-    return abs(a - b) <= RTOL * max(1.0, abs(b))
+def lexical_slack(score: float, n_terms: int) -> float:
+    """How far a BM25 score can move when another C library's ``math.log`` gives each idf an ulp or so differently:
+    that error carried through the few correctly rounded operations per query term, with a wide margin. Nothing else in
+    the definition depends on the platform."""
+    return 64.0 * (n_terms + 2) * 2.0**-53 * abs(score)
 
 
 def bm25_scores(
@@ -142,7 +156,7 @@ def build_hybrid_certificate(
         "dim": col.config.dim,
         "k": int(k),
         "snapshot": int(snap),
-        "filter": flt,
+        "filter": certificate_filter(flt),
         "text": text,
         "query_sha256": None
         if query is None
@@ -159,7 +173,7 @@ def build_hybrid_certificate(
             "tokenizer": TOKENIZER,
             "k1": K1,
             "b": B,
-            "corpus_filter": corpus_filter,
+            "corpus_filter": certificate_filter(corpus_filter),
             "corpus": {
                 "rows": len(corpus),
                 "digest": scope_digest([(d, b) for d, b, _ in corpus]),
@@ -174,15 +188,16 @@ def build_hybrid_certificate(
 
 def _rows(col: Collection, cert: dict[str, Any], confine: dict | None):
     """Corpus rows ``(id, born, text)`` and candidate ids, rebuilt from the version table by the certificate's own filters,
-    confined to what the verifier may read."""
-    snap = int(cert["snapshot"])
+    confined to what the verifier may read, and each corpus row's key (the engine's tie rule)."""
+    snap = count_field(cert["snapshot"], "snapshot")
     filt = compile_filter(cert.get("filter"))
     cfilt = compile_filter(cert["lexical"].get("corpus_filter"))
     fence = compile_filter(confine) if confine else None
     corpus: list[tuple[str, int, str]] = []
     cands: list[tuple[str, int]] = []
+    keys: dict[str, int] = {}
     with col._lock:
-        for ver in col._versions.values():
+        for key, ver in col._versions.items():
             if not (ver.born <= snap < ver.dead) or not ver.text:
                 continue
             if fence is not None and not fence.predicate(ver.metadata):
@@ -190,9 +205,76 @@ def _rows(col: Collection, cert: dict[str, Any], confine: dict | None):
             if not cfilt.is_trivial and not cfilt.predicate(ver.metadata):
                 continue
             corpus.append((ver.doc_id, int(ver.born), ver.text))
+            keys[ver.doc_id] = int(key)
             if filt.is_trivial or filt.predicate(ver.metadata):
                 cands.append((ver.doc_id, int(ver.born)))
-    return corpus, cands
+    return corpus, cands, keys
+
+
+def check_lexical(
+    check,
+    scores: dict[str, float],
+    claimed: list[tuple[str, float]],
+    fetch_k: int,
+    n_terms: int,
+    keys: dict[str, int] | None,
+) -> int:
+    """The lexical top-F against every candidate's recomputed score. ``keys`` (id to row key) lets the in-library
+    verifier check the engine's tie rule; the standalone verifier has no keys and accepts equal scores in any order.
+    Returns the number of ties left out of the list."""
+    rec = [scores.get(d) for d, _ in claimed]
+    if not check(
+        "lexical scores are the recomputed values",
+        all(
+            r is not None and abs(r - s) <= lexical_slack(r, n_terms)
+            for r, (_, s) in zip(rec, claimed, strict=True)
+        ),
+    ):
+        return 0
+    # bit for bit: the verifier's arithmetic is the engine's (same logarithm), so nothing is left to rounding
+    same = all(r == s for r, (_, s) in zip(rec, claimed, strict=True))
+
+    def first(a: str, sa: float, b: str, sb: float) -> bool | None:
+        """Does ``a`` rightly rank before ``b``? ``None``: they are equal, or (not ``same``) too close to say."""
+        if sa != sb and (
+            same or abs(sa - sb) > lexical_slack(sa, n_terms) + lexical_slack(sb, n_terms)
+        ):
+            return sa > sb
+        if sa == sb and same and keys is not None:
+            return keys[a] < keys[b]
+        return None
+
+    ids = [d for d, _ in claimed]
+    check(
+        "lexical order",
+        all(
+            first(ids[i], rec[i], ids[i + 1], rec[i + 1]) is not False for i in range(len(ids) - 1)
+        ),
+    )
+    ties = 0
+    if claimed:
+        got = set(ids)
+        worse = []
+        if len(claimed) < fetch_k:
+            worse = [d for d in scores if d not in got]
+        else:
+            last, low = ids[-1], min(rec)
+            for d, s in scores.items():
+                if d in got:
+                    continue
+                verdict = first(d, s, last, low)
+                if verdict:
+                    worse.append(d)
+                elif verdict is None:
+                    ties += 1
+        check(
+            "no candidate left out scores above the last lexical hit",
+            not worse,
+            f"{len(worse)} left out, first: {worse[:1]}",
+        )
+    else:
+        check("no candidate matches the query when the lexical list is empty", not scores)
+    return ties
 
 
 def verify_hybrid(
@@ -226,35 +308,42 @@ def verify_hybrid(
     text = cert["text"]
     if not check("the query text is a string", isinstance(text, str)):
         return report
-    snap, k, fetch_k = int(cert["snapshot"]), int(cert["k"]), int(fusion["fetch_k"])
+    snap = count_field(cert["snapshot"], "snapshot")
+    k = count_field(cert["k"], "k", least=1)
+    fetch_k = count_field(fusion["fetch_k"], "fusion.fetch_k", least=1)
+    rrf_k = number_field(fusion["rrf_k"], "fusion.rrf_k")
+    weights = fusion["weights"]
+    if type(weights) is not list or len(weights) != 2:
+        raise TypeError(f"fusion.weights must be a list of two numbers, got {weights!r}")
+    weights = [number_field(x, "fusion.weights") for x in weights]
+    dim = count_field(cert["dim"], "dim", least=1)
+    corpus_rows = count_field(lex["corpus"]["rows"], "lexical.corpus.rows")
+    cand_rows = count_field(lex["candidates"]["rows"], "lexical.candidates.rows")
     if not check("snapshot is not in the future", 0 <= snap <= col.current_seq):
         return report
     check("fetch depth covers k", fetch_k >= k >= 1, f"fetch_k={fetch_k}, k={k}")
     metric = Metric(cert["metric"])
-    check(
-        "same collection shape",
-        metric is col.metric and int(cert["dim"]) == col.config.dim,
-    )
+    check("same collection shape", metric is col.metric and dim == col.config.dim)
 
-    corpus, cands = _rows(col, cert, confine)
+    corpus, cands, keys = _rows(col, cert, confine)
     cand_ids = {d for d, _ in cands}
     check(
         "corpus size and digest",
-        len(corpus) == int(lex["corpus"]["rows"])
+        len(corpus) == corpus_rows
         and scope_digest([(d, b) for d, b, _ in corpus]) == lex["corpus"]["digest"],
-        f"{len(corpus)} rows now, {lex['corpus']['rows']} certified",
+        f"{len(corpus)} rows now, {corpus_rows} certified",
     )
     check(
         "corpus texts are the certified ones", texts_digest(corpus) == lex["corpus"]["texts_sha256"]
     )
     check(
         "candidates are the corpus rows that pass the filter",
-        len(cands) == int(lex["candidates"]["rows"])
-        and scope_digest(cands) == lex["candidates"]["digest"],
+        len(cands) == cand_rows and scope_digest(cands) == lex["candidates"]["digest"],
     )
 
     # the lexical stage, from the texts alone
-    scores = bm25_scores(corpus, cand_ids, text)
+    tok = Tokenizer()
+    scores = bm25_scores(corpus, cand_ids, text, tok)
     claimed = [(h["id"], float.fromhex(h["score"])) for h in lex["hits"]]
     ids = [d for d, _ in claimed]
     if not check(
@@ -266,31 +355,9 @@ def verify_hybrid(
         len(claimed) == min(fetch_k, len(scores)),
         f"{len(claimed)} hits, {len(scores)} candidates match, depth {fetch_k}",
     )
-    check(
-        "lexical scores are the recomputed values",
-        all(d in scores and _close(scores[d], s) for d, s in claimed),
+    report["lexical_ties_within_rounding"] = check_lexical(
+        check, scores, claimed, fetch_k, len(tok.tokenize(text)), keys
     )
-    check(
-        "lexical order",
-        all(claimed[i][1] >= claimed[i + 1][1] * (1 - RTOL) for i in range(len(claimed) - 1)),
-    )
-    if claimed:
-        kth = min(scores.get(d, math.inf) for d, _ in claimed)
-        got = set(ids)
-        if len(claimed) < fetch_k:
-            worse = [d for d in scores if d not in got]
-        else:
-            worse = [d for d, s in scores.items() if d not in got and s > kth * (1 + RTOL) + RTOL]
-        check(
-            "no candidate left out scores above the last lexical hit",
-            not worse,
-            f"{len(worse)} left out, first: {worse[:1]}",
-        )
-        report["lexical_ties_within_rounding"] = sum(
-            1 for d, s in scores.items() if d not in got and _close(s, kth)
-        )
-    else:
-        check("no candidate matches the query when the lexical list is empty", not scores)
 
     # the dense stage
     dense_cert = cert.get("dense")
@@ -305,9 +372,9 @@ def verify_hybrid(
         check(
             "the dense stage is an exact top-F of the same query, filter and snapshot",
             sub_report["ok"]
-            and int(dense_cert["k"]) == fetch_k
+            and count_field(dense_cert["k"], "dense.k") == fetch_k
             and dense_cert["filter"] == cert.get("filter")
-            and int(dense_cert["snapshot"]) == snap
+            and count_field(dense_cert["snapshot"], "dense.snapshot") == snap
             and dense_cert["query_sha256"] == cert["query_sha256"],
         )
         dense_list = [(h["id"], float.fromhex(h["distance"])) for h in dense_cert["hits"]]
@@ -315,14 +382,7 @@ def verify_hybrid(
         check("a text-only claim has no query vector", cert.get("query_sha256") is None)
 
     # the fusion
-    want = fuse(
-        dense_list,
-        claimed,
-        k,
-        float(fusion["rrf_k"]),
-        [float(x) for x in fusion["weights"]],
-        metric,
-    )
+    want = fuse(dense_list, claimed, k, rrf_k, weights, metric)
     got_hits = [(h["id"], h["score"]) for h in cert["hits"]]
     check(
         "the answer is the fusion of the two certified lists",

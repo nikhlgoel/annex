@@ -22,23 +22,64 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import click
 import typer
 from rich.console import Console
 from rich.table import Table
+from typer.core import TyperGroup
 
 from . import __version__
 from .authority import SOURCES, Authority, new_credentials
 from .db import Database
-from .errors import ConfigError
+from .errors import AnnexError, ConfigError, NotFoundError
+from .types import IndexKind, Metric
 
-app = typer.Typer(add_completion=False, help="Annex vector search engine")
+
+class _CleanErrors(TyperGroup):
+    """Report a bad argument as ``error: ...`` and exit 1, never as a Python traceback.
+
+    What the engine refuses for a reason of the caller's own making (an unknown collection, a bad
+    name or dimension, a malformed JSON argument, an unreadable file) is an ``AnnexError``,
+    ``ValueError`` or ``OSError``; a bug of ours is none of those and still shows its traceback.
+    """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except (AnnexError, ValueError, OSError) as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+
+
+app = typer.Typer(add_completion=False, help="Annex vector search engine", cls=_CleanErrors)
 principal_app = typer.Typer(add_completion=False, help="Manage principals files (authority mode)")
 app.add_typer(principal_app, name="principal")
 console = Console()
 
 
-def _db(path: str) -> Database:
+def _db(path: str, *, create: bool = False) -> Database:
+    """Open the database at ``path``. Only ``create`` and ``import`` may make a new one: for every other command
+    a missing directory is a typo, and opening it would leave an empty database behind."""
+    if not create and not Path(path).is_dir():
+        raise NotFoundError(f"no database at {path} (`annex create` or `annex import` makes one)")
     return Database(path)
+
+
+def _choice(option: str, value: str, enum: type) -> None:
+    """Refuse a value that is not one of the enum's, naming the ones that are."""
+    allowed = [member.value for member in enum]
+    if value not in allowed:
+        raise ConfigError(f"{option} must be one of {', '.join(allowed)}, got {value!r}")
+
+
+def _json_arg(option: str, text: str | None) -> Any:
+    """Parse a JSON command-line argument, saying which one was malformed."""
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise ConfigError(f"{option} is not valid JSON: {exc}") from exc
 
 
 DATA_OPT = typer.Option(".annex-data", "--data", "-d", help="database directory")
@@ -70,8 +111,24 @@ def create(
     data: str = DATA_OPT,
 ) -> None:
     """Create a collection."""
-    coll = _db(data).create_collection(name, dim, metric=metric, index=index)
-    console.print(f"[green]created[/green] {name} dim={dim} metric={metric} index={index}")
+    _choice("--metric", metric, Metric)
+    _choice("--index", index, IndexKind)
+    if dim < 1:
+        raise ConfigError(f"--dim must be at least 1, got {dim}")
+    db = _db(data, create=True)
+    existed = name in db.list_collections()
+    coll = db.create_collection(name, dim, metric=metric, index=index)
+    cfg = coll.config
+    if (cfg.dim, cfg.metric.value, cfg.index.value) != (dim, metric, index):
+        # the engine hands back an existing collection as it is; saying "created" with the
+        # requested values would describe a collection that does not exist
+        coll.close()
+        raise ConfigError(
+            f"collection {name!r} already exists with dim={cfg.dim} metric={cfg.metric.value} "
+            f"index={cfg.index.value}"
+        )
+    verb = "exists" if existed else "created"
+    console.print(f"[green]{verb}[/green] {name} dim={dim} metric={metric} index={index}")
     coll.close()
 
 
@@ -119,12 +176,14 @@ def import_cmd(
     """Import vectors from another system (see docs/MIGRATION.md)."""
     from . import migrate
 
+    _choice("--metric", metric, Metric)
+    _choice("--index", index, IndexKind)
     kind = fmt
     if kind == "auto":
         kind = {".jsonl": "jsonl", ".npy": "npy", ".npz": "npy", ".bin": "hnswlib"}.get(
             source.suffix, "faiss"
         )
-    db = _db(data)
+    db = _db(data, create=True)
     try:
         if kind == "jsonl":
             rep = migrate.import_jsonl(db, name, source, metric=metric, index=index)
@@ -159,14 +218,10 @@ def query(
     data: str = DATA_OPT,
 ) -> None:
     """Search a collection and print the result table plus the query plan."""
+    query_vector = _json_arg("--vector", vector)
+    query_filter = _json_arg("--filter", filter_)
     coll = _db(data).open_collection(name)
-    res = coll.search(
-        json.loads(vector) if vector else None,
-        text=text,
-        k=k,
-        filter=json.loads(filter_) if filter_ else None,
-        ef=ef,
-    )
+    res = coll.search(query_vector, text=text, k=k, filter=query_filter, ef=ef)
     table = Table(title=f"{name}: top {len(res)} ({res.took_ms:.2f} ms)")
     table.add_column("#", justify="right")
     table.add_column("id")

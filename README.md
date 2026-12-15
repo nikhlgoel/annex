@@ -314,11 +314,14 @@ Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
 - This is Python plus a small Rust kernel. Query throughput is well below a
   SIMD C++ engine; the design and its testability are the artefact, not the
   constant factor.
-- **Index construction is the weak spot**: 119 s for 20,000 inserts, because the
-  neighbour-selection heuristic runs per insert in Python. The kernel
-  accelerated queries, not builds. Tracked as open Phase 6 work, not omitted.
-- Raft has no pre-vote, no leadership transfer and no read-index leases. The
-  transport has no authentication — see [SECURITY.md](SECURITY.md).
+- **Index construction is slower than the libraries on equal threads**: SIFT
+  20,000 x 128 builds in 3.9 s one vector at a time and 0.56 s in bulk on 16
+  threads, the same graph for any thread count (R50, R51). That is 2.3x
+  hnswlib's time and 1.5x FAISS's on equal threads; what remains is the cost of
+  the canonical float64 distance (limit L17 in `docs/PHASES.md`).
+- Raft has no pre-vote, no leadership transfer and no read-index leases. Raft
+  traffic carries the bearer key but is not encrypted: run it over TLS on a
+  private network — see [SECURITY.md](SECURITY.md).
 - One writer per collection. Concurrent *readers* scale freely.
 
 ## Status
