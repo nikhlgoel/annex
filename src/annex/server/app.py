@@ -354,6 +354,14 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail="immutable collections need a principals file"
             )
+        wanted = {
+            "dim": body.dim,
+            "metric": body.metric,
+            "index": body.index,
+            "enable_text_index": body.enable_text_index,
+            "scoped": authority is not None,
+            "immutable": body.immutable,
+        }
         coll = db.create_collection(
             body.name,
             body.dim,
@@ -363,6 +371,23 @@ def create_app(
             scoped=authority is not None,
             immutable=body.immutable,
         )
+        # asking again for a collection that exists is fine when it asks for the same thing; an
+        # answer that describes another configuration than the one requested would be a lie
+        cfg = coll.config
+        held = {
+            "dim": cfg.dim,
+            "metric": cfg.metric.value,
+            "index": cfg.index.value,
+            "enable_text_index": cfg.enable_text_index,
+            "scoped": cfg.scoped,
+            "immutable": cfg.immutable,
+        }
+        differs = [f"{k} is {held[k]!r}, not {v!r}" for k, v in wanted.items() if held[k] != v]
+        if differs:
+            raise ConflictError(
+                f"collection {body.name!r} already exists with another configuration: "
+                + "; ".join(differs)
+            )
         return coll.stats()
 
     @app.get("/v1/collections/{name}", tags=["collections"], dependencies=auth)

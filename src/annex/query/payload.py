@@ -15,6 +15,7 @@ result can never differ from an unindexed scan.
 from __future__ import annotations
 
 import bisect
+import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -60,7 +61,15 @@ class PayloadIndex:
     #: ...but small collections may always be indexed
     min_distinct_allowed = 1_000
 
-    def __init__(self) -> None:
+    def __init__(self, lock: threading.RLock | None = None) -> None:
+        """``lock`` is the one every writer holds while it calls :meth:`add` or :meth:`remove` (the collection's).
+
+        Readers take no lock, so the lists a query builds on first use are built under it: built beside a writer, a
+        list could miss the key being written, for good. And a reader's range slice is checked against ``_mutations``.
+        """
+        self._lock = lock if lock is not None else threading.RLock()
+        #: odd while :meth:`add` or :meth:`remove` runs, bumped twice by each (a sequence lock for :meth:`range_keys`)
+        self._mutations = 0
         self._fields: dict[str, dict[Any, set[int]]] = {}
         self._refused: set[str] = set()
         self._sorted: dict[str, list[tuple[float, int]]] = {}
@@ -81,6 +90,12 @@ class PayloadIndex:
             return True
         if field in self._refused:
             return False
+        with self._lock:
+            if field in self._fields or field in self._refused:  # built by another reader meanwhile
+                return field in self._fields
+            return self._build(field, versions)
+
+    def _build(self, field: str, versions: Mapping[int, Any]) -> bool:
         lists: dict[Any, set[int]] = {}
         limit = max(self.min_distinct_allowed, int(self.max_cardinality_ratio * len(versions)))
         for key, ver in versions.items():
@@ -98,14 +113,17 @@ class PayloadIndex:
         """Build the sorted ``(value, key)`` list for numeric range filters on ``field``."""
         if field in self._sorted:
             return
-        pairs = []
-        for key, ver in versions.items():
-            v = _value(ver.metadata, field)
-            if v is not _MISSING and _numeric(v):
-                pairs.append((v, key))
-        pairs.sort()
-        self._sorted[field] = pairs
-        self._key_arrays.pop(field, None)
+        with self._lock:
+            if field in self._sorted:
+                return
+            pairs = []
+            for key, ver in versions.items():
+                v = _value(ver.metadata, field)
+                if v is not _MISSING and _numeric(v):
+                    pairs.append((v, key))
+            pairs.sort()
+            self._sorted[field] = pairs
+            self._key_arrays.pop(field, None)
 
     def _span(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> tuple[list, int, int]:
         pairs = self._sorted[field]
@@ -135,8 +153,17 @@ class PayloadIndex:
         return stop - start
 
     def range_keys(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> set[int]:
-        pairs, start, stop = self._span(field, bounds)
-        return {k for _, k in pairs[start:stop]}
+        # Two bisections and a slice: an insertion between them shifts the list, and the slice then drops a key that
+        # matches. Lock-free when no write ran meanwhile (``_mutations`` unchanged and even), else again under the lock.
+        seen = self._mutations
+        if not seen & 1:
+            pairs, start, stop = self._span(field, bounds)
+            keys = {k for _, k in pairs[start:stop]}
+            if self._mutations == seen:
+                return keys
+        with self._lock:
+            pairs, start, stop = self._span(field, bounds)
+            return {k for _, k in pairs[start:stop]}
 
     def has_key_array(self, field: str) -> bool:
         return field in self._key_arrays
@@ -159,6 +186,13 @@ class PayloadIndex:
         return arr[start:stop]
 
     def add(self, key: int, meta: Metadata) -> None:
+        self._mutations += 1
+        try:
+            self._add(key, meta)
+        finally:
+            self._mutations += 1
+
+    def _add(self, key: int, meta: Metadata) -> None:
         for field, pairs in self._sorted.items():
             v = _value(meta, field)
             if v is not _MISSING and _numeric(v):
@@ -173,6 +207,13 @@ class PayloadIndex:
                 lists.setdefault(v, set()).add(key)
 
     def remove(self, key: int, meta: Metadata) -> None:
+        self._mutations += 1
+        try:
+            self._remove(key, meta)
+        finally:
+            self._mutations += 1
+
+    def _remove(self, key: int, meta: Metadata) -> None:
         for field, pairs in self._sorted.items():
             v = _value(meta, field)
             if v is not _MISSING and _numeric(v):

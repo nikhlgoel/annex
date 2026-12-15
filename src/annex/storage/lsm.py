@@ -86,6 +86,7 @@ class LSMStore:
         self._recovered_erased: set[str] = (
             set()
         )  # ids dropped while recovering an unfinished erasure
+        self._failed: str | None = None  # see `failed`
 
         self.wal = WriteAheadLog(self.dir / "wal.log", sync=self.config.wal_sync)
         try:
@@ -246,6 +247,67 @@ class LSMStore:
         self._seq += 1
         return self._seq
 
+    def _check_usable(self) -> None:
+        if self.failed:
+            raise CorruptionError(self.failed)
+
+    @property
+    def failed(self) -> str | None:
+        """Why this store refuses to write until it is reopened (``None``: it does not).
+
+        Set by the owner when its in-memory state may differ from the log, or by the log when a
+        failed append could not be cut back out; a flush then would make that state durable.
+        """
+        return self._failed or self.wal.failed
+
+    @failed.setter
+    def failed(self, reason: str | None) -> None:
+        self._failed = reason
+
+    @staticmethod
+    def frame_of(rec: StoredRecord, *, txn: bool) -> Frame:
+        """The log frame for one record; raises before anything is written if it cannot be encoded."""
+        flags = FLAG_TXN if txn else 0
+        if rec.deleted:
+            return Frame(FrameType.DELETE, rec.seq, encode_delete(rec.id), flags)
+        return Frame(
+            FrameType.PUT, rec.seq, encode_put(rec.id, rec.vector, rec.metadata, rec.text), flags
+        )
+
+    def log(self, records: list[StoredRecord], *, txn: bool) -> None:
+        """Make ``records`` durable in the log in one append, without touching memory.
+
+        ``txn``: the frames are marked and followed by a commit marker, and the append is synced,
+        so the group is applied by recovery all or none. Either every frame is in the log or none
+        is (see :meth:`WriteAheadLog.append_many`); the caller applies them with :meth:`apply` after.
+        """
+        self._check_usable()
+        frames = [self.frame_of(r, txn=txn) for r in records]
+        last = max(r.seq for r in records)
+        if txn:
+            frames.append(Frame(FrameType.TXN_COMMIT, last, b""))
+        self.wal.append_many(frames, fsync=txn)
+        self._seq = max(self._seq, last)
+
+    def log_mark(self) -> int:
+        """The log's current end, for :meth:`unlog`."""
+        return self.wal.size_bytes
+
+    def unlog(self, mark: int) -> None:
+        """Cut the log back to ``mark``: frames written since never happened."""
+        self.wal.withdraw(mark)
+
+    def apply(self, rec: StoredRecord) -> None:
+        """Enter a record already made durable by :meth:`log` into the in-memory tables."""
+        self._apply_entry(rec)
+        self._memtable[rec.id] = rec
+        self._mutations_since_checkpoint += 1
+
+    def maybe_flush(self) -> None:
+        """Flush the memtable once it holds as many records as the configuration allows."""
+        if not self._in_txn and len(self._memtable) >= self.config.memtable_max_records:
+            self.flush()
+
     def put(
         self,
         rec_id: str,
@@ -256,36 +318,30 @@ class LSMStore:
         seq: Seq | None = None,
         txn: bool = False,
     ) -> StoredRecord:
-        seq = seq if seq is not None else self.next_seq()
+        self._check_usable()
+        seq = seq if seq is not None else self._seq + 1
+        vec = np.asarray(vector, dtype=np.float32)
+        rec = StoredRecord(rec_id, vec, metadata or {}, text, seq, False)
+        self.wal.append(self.frame_of(rec, txn=txn))  # all or nothing, before any state changes
         self._seq = max(self._seq, seq)
-        metadata = metadata or {}
-        payload = encode_put(rec_id, vector, metadata, text)
-        self.wal.append(Frame(FrameType.PUT, seq, payload, FLAG_TXN if txn else 0))
-        rec = StoredRecord(rec_id, np.asarray(vector, dtype=np.float32), metadata, text, seq, False)
-        self._apply_entry(rec)
-        self._memtable[rec_id] = rec
-        self._after_mutation()
+        self.apply(rec)
+        self.maybe_flush()
         return rec
 
     def delete(
         self, rec_id: str, *, seq: Seq | None = None, txn: bool = False
     ) -> StoredRecord | None:
+        self._check_usable()
         existing = self._table.get(rec_id)
         if existing is None or existing.deleted:
             return None
-        seq = seq if seq is not None else self.next_seq()
-        self._seq = max(self._seq, seq)
-        self.wal.append(Frame(FrameType.DELETE, seq, encode_delete(rec_id), FLAG_TXN if txn else 0))
+        seq = seq if seq is not None else self._seq + 1
         rec = StoredRecord(rec_id, None, {}, None, seq, True)
-        self._apply_entry(rec)
-        self._memtable[rec_id] = rec
-        self._after_mutation()
+        self.wal.append(self.frame_of(rec, txn=txn))
+        self._seq = max(self._seq, seq)
+        self.apply(rec)
+        self.maybe_flush()
         return rec
-
-    def _after_mutation(self) -> None:
-        self._mutations_since_checkpoint += 1
-        if not self._in_txn and len(self._memtable) >= self.config.memtable_max_records:
-            self.flush()
 
     def begin_txn(self) -> None:
         """Following writes form one unit: recovery applies all of them or none."""
@@ -298,8 +354,7 @@ class LSMStore:
     def commit_txn(self) -> None:
         self.wal.append(Frame(FrameType.TXN_COMMIT, self._seq, b""))
         self._in_txn = False
-        if len(self._memtable) >= self.config.memtable_max_records:
-            self.flush()
+        self.maybe_flush()
 
     # ------------------------------------------------------------------
     # reads
@@ -337,6 +392,7 @@ class LSMStore:
         """Persist the memtable as a new immutable segment, then rotate the WAL."""
         if not self._memtable:
             return None
+        self._check_usable()  # memory may hold a write the log does not: never make it durable
         name = f"seg-{len(self._segments):06d}-{int(time.time() * 1000)}-{os.urandom(3).hex()}.aseg"
         writer = SegmentWriter(self.dir / name, self.dim)
         for rec in sorted(self._memtable.values(), key=lambda r: r.id):
@@ -358,6 +414,7 @@ class LSMStore:
         """
         if len(self._segments) < 2:
             return None
+        self._check_usable()
         merged: dict[str, StoredRecord] = {}
         for name in self._segments:
             seg = Segment(self.dir / name)
@@ -399,10 +456,20 @@ class LSMStore:
         at any point is finished by recovery, which drops records older than the erasure, redoes
         the purge and shreds files the manifest no longer lists.
         """
-        digests = [self.digest(i) for i in ids]
+        self.log_erase(ids, seq)
+        return self.finish_erase(ids, seq)
+
+    def log_erase(self, ids: list[str], seq: Seq) -> None:
+        """Step (1) of :meth:`erase`, its commit point: once the synced ERASE frame is in the log,
+        recovery finishes the erasure whatever happens next. Fails all or nothing, touching no state."""
+        self._check_usable()
+        frame = Frame(FrameType.ERASE, seq, encode_erase([self.digest(i) for i in ids]))
+        self.wal.append_many([frame], fsync=True)
         self._seq = max(self._seq, seq)
-        self.wal.append(Frame(FrameType.ERASE, seq, encode_erase(digests)))
-        self.wal.flush()
+
+    def finish_erase(self, ids: list[str], seq: Seq) -> dict:
+        """Steps (2)-(5) of :meth:`erase`, after :meth:`log_erase`."""
+        digests = [self.digest(i) for i in ids]
         self._journal_append(
             {d.hex(): seq for d in digests}
         )  # survives the purge: backups replay it
@@ -568,9 +635,9 @@ class LSMStore:
                     hits.add(f.name)
         return hits
 
-    def checkpoint(self) -> None:
+    def checkpoint(self, *, fsync: bool = True) -> None:
         self.wal.append(Frame(FrameType.CHECKPOINT, self._seq, b""))
-        self.wal.flush()
+        self.wal.flush(fsync=fsync)
         self._write_manifest()
         self._mutations_since_checkpoint = 0
 

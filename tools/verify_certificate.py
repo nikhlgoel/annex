@@ -21,8 +21,9 @@ altered, or a row withheld, does not verify. What it takes on trust: that what A
 A hybrid (text) claim, ``"claim": "exact_hybrid"``, is checked the same way: the bundle then also carries every document of the corpus
 with its text. This file re-implements the analyzer (``annex-tok-v2``: lowercase and word characters from tables frozen from Unicode 16.0.0, a stop list, a light suffix stripper)
 and BM25 (``annex-bm25-v1``, ``k1 = 1.2``, ``b = 0.75``, ``idf = ln(1 + (N - df + 0.5) / (df + 0.5))``, terms added in query
-order), recomputes the score of every candidate document from its text, checks the lexical top-F against it (scores to a relative
-1e-12, since ``math.log`` may differ by an ulp between C libraries), checks the dense stage as above, and recomputes the fusion
+order), recomputes the score of every candidate document from its text, and checks the lexical top-F against it: exactly when the
+claimed scores are the recomputed ones bit for bit (the engine computes the same expression in the same order), otherwise within a
+few dozen ulps, since ``math.log`` may differ by an ulp between C libraries. It checks the dense stage as above, and recomputes the fusion
 (reciprocal rank, ``w / (K + rank + 1)``, summed dense first then lexical, stable sort by descending score) exactly. The analyzer does not depend on the Python that runs this file: its word characters and lower-casing are the tables in this file, frozen from Unicode 16.0.0 (spec/TOKENIZER.md).
 
 Signatures. A certificate may carry an Ed25519 signature (``annex-certificate-signature/1``: the canonical JSON of the certificate
@@ -56,6 +57,20 @@ def canonical(x: list[float], q: list[float], metric: str) -> float:
     return -s if metric == "dot" else 1.0 - s
 
 
+def count_field(value, name: str, least: int = 0) -> int:
+    """An integer field, exactly as JSON gives it: not a string, a float or a boolean."""
+    if type(value) is not int or value < least:
+        raise TypeError(f"{name} must be an integer of at least {least}, got {value!r}")
+    return value
+
+
+def number_field(value, name: str) -> float:
+    """A finite, non-negative JSON number (``rrf_k``, a weight), not a string or a boolean."""
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise TypeError(f"{name} must be a finite, non-negative number, got {value!r}")
+    return float(value)
+
+
 def scope_digest(pairs: list[tuple[str, int]]) -> str:
     h = hashlib.sha256()
     for doc_id, born in sorted(pairs):
@@ -85,6 +100,10 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
         return checks
     if not check("metric", metric in ("l2", "cosine", "dot")):
         return checks
+    dim = count_field(cert["dim"], "dim", 1)
+    k = count_field(cert["k"], "k", 1)
+    count_field(cert["snapshot"], "snapshot")
+    certified_rows = count_field(cert["scope"]["rows"], "scope.rows")
     check(
         "query is the one named", hashlib.sha256(f32_bytes(q)).hexdigest() == cert["query_sha256"]
     )
@@ -94,10 +113,9 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
     )
     check(
         "scope size",
-        len(rows) == cert["scope"]["rows"],
-        f"{len(rows)} rows, {cert['scope']['rows']} certified",
+        len(rows) == certified_rows,
+        f"{len(rows)} rows, {certified_rows} certified",
     )
-    dim = int(cert["dim"])
     if not check(
         "every vector has the certified dimension",
         all(len(r["vector"]) == dim for r in rows) and len(q) == dim,
@@ -111,7 +129,7 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
         packed.hexdigest() == cert["scope"]["vectors_sha256"],
     )
     hits = cert["hits"]
-    check("count", len(hits) == min(int(cert["k"]), len(rows)))
+    check("count", len(hits) == min(k, len(rows)))
     if not check("hits are distinct", len({h["id"] for h in hits}) == len(hits)):
         return checks
 
@@ -589,7 +607,7 @@ def _word_class(ranges) -> str:
 
 
 WORD = re.compile(_word_class(WORD_RANGES))
-K1, B, RTOL = 1.2, 0.75, 1e-12
+K1, B = 1.2, 0.75
 
 
 def stem(token: str) -> str:
@@ -615,8 +633,10 @@ def texts_digest(rows: list[dict]) -> str:
     return h.hexdigest()
 
 
-def close(a: float, b: float) -> bool:
-    return abs(a - b) <= RTOL * max(1.0, abs(b))
+def lexical_slack(score: float, n_terms: int) -> float:
+    """How far a score can move when another C library's ``math.log`` gives each idf an ulp or so differently, with a
+    wide margin. Nothing else in BM25 depends on the platform."""
+    return 64.0 * (n_terms + 2) * 2.0**-53 * abs(score)
 
 
 def bm25(corpus: list[dict], candidates: set[str], query: str) -> dict[str, float]:
@@ -667,7 +687,17 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
         and isinstance(cert["text"], str),
     ):
         return checks
-    metric, k, fetch_k = cert["metric"], int(cert["k"]), int(fusion["fetch_k"])
+    metric = cert["metric"]
+    k = count_field(cert["k"], "k", 1)
+    fetch_k = count_field(fusion["fetch_k"], "fusion.fetch_k", 1)
+    snapshot = count_field(cert["snapshot"], "snapshot")
+    rrf_k = number_field(fusion["rrf_k"], "fusion.rrf_k")
+    if type(fusion["weights"]) is not list or len(fusion["weights"]) != 2:
+        raise TypeError(f"fusion.weights must be a list of two numbers, got {fusion['weights']!r}")
+    weights = [number_field(x, "fusion.weights") for x in fusion["weights"]]
+    count_field(cert["dim"], "dim", 1)
+    corpus_rows = count_field(lex["corpus"]["rows"], "lexical.corpus.rows")
+    cand_rows = count_field(lex["candidates"]["rows"], "lexical.candidates.rows")
     if not check("metric", metric in ("l2", "cosine", "dot")) or not check(
         "fetch depth covers k", fetch_k >= k >= 1
     ):
@@ -676,7 +706,7 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     cands = [r for r in rows if r["candidate"]]
     check(
         "corpus is the one named",
-        len(corpus) == lex["corpus"]["rows"]
+        len(corpus) == corpus_rows
         and scope_digest([(r["id"], r["born"]) for r in corpus]) == lex["corpus"]["digest"],
     )
     check(
@@ -685,12 +715,13 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     cand_ids = {r["id"] for r in cands}
     check(
         "candidates are the one named, and inside the corpus",
-        len(cands) == lex["candidates"]["rows"]
+        len(cands) == cand_rows
         and scope_digest([(r["id"], r["born"]) for r in cands]) == lex["candidates"]["digest"]
         and cand_ids <= {r["id"] for r in corpus},
     )
 
     scores = bm25(corpus, cand_ids, cert["text"])  # every candidate, by the definition
+    n_terms = len(tokenize(cert["text"]))
     claimed = [(h["id"], float.fromhex(h["score"])) for h in lex["hits"]]
     ids = [d for d, _ in claimed]
     if not check(
@@ -698,21 +729,37 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     ):
         return checks
     check("lexical count", len(claimed) == min(fetch_k, len(scores)))
-    check(
+    rec = [scores.get(d) for d in ids]
+    if not check(
         "lexical scores are the recomputed values",
-        all(d in scores and close(scores[d], s) for d, s in claimed),
-    )
+        all(
+            r is not None and abs(r - s) <= lexical_slack(r, n_terms)
+            for r, (_, s) in zip(rec, claimed, strict=True)
+        ),
+    ):
+        return checks
+    # bit for bit: this machine's arithmetic is the engine's, so nothing is left to rounding. Otherwise two scores
+    # closer than the slack cannot be told apart, and either order is accepted.
+    same = all(r == s for r, (_, s) in zip(rec, claimed, strict=True))
+
+    def outranks(sa: float, sb: float) -> bool | None:
+        if sa != sb and (
+            same or abs(sa - sb) > lexical_slack(sa, n_terms) + lexical_slack(sb, n_terms)
+        ):
+            return sa > sb
+        return None  # equal (the engine then orders by row key, which a bundle does not carry), or too close to say
+
     check(
         "lexical order",
-        all(claimed[i][1] >= claimed[i + 1][1] * (1 - RTOL) for i in range(len(claimed) - 1)),
+        all(outranks(rec[i], rec[i + 1]) is not False for i in range(len(rec) - 1)),
     )
     if claimed:
-        kth = min(scores.get(d, math.inf) for d, _ in claimed)
         got = set(ids)
+        low = min(rec)
         if len(claimed) < fetch_k:
             worse = [d for d in scores if d not in got]
         else:
-            worse = [d for d, s in scores.items() if d not in got and s > kth * (1 + RTOL) + RTOL]
+            worse = [d for d, s in scores.items() if d not in got and outranks(s, low)]
         check(
             "no candidate left out scores above the last lexical hit",
             not worse,
@@ -737,9 +784,9 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
             checks.append((f"dense: {name}", ok, detail))
         check(
             "the dense stage is the same query, filter and snapshot, to the fetch depth",
-            int(dense_cert["k"]) == fetch_k
+            count_field(dense_cert["k"], "dense.k") == fetch_k
             and dense_cert["filter"] == cert["filter"]
-            and dense_cert["snapshot"] == cert["snapshot"]
+            and count_field(dense_cert["snapshot"], "dense.snapshot") == snapshot
             and dense_cert["query_sha256"] == cert["query_sha256"],
         )
         dense = [(h["id"], float.fromhex(h["distance"])) for h in dense_cert["hits"]]
@@ -755,9 +802,9 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
         want = claimed[:k]
     else:
         fused: dict[str, float] = {}
-        for w, ranking in zip((float(x) for x in fusion["weights"]), (dense, claimed), strict=True):
+        for w, ranking in zip(weights, (dense, claimed), strict=True):
             for rank, (doc, _) in enumerate(ranking):
-                fused[doc] = fused.get(doc, 0.0) + w / (float(fusion["rrf_k"]) + rank + 1.0)
+                fused[doc] = fused.get(doc, 0.0) + w / (rrf_k + rank + 1.0)
         want = sorted(fused.items(), key=lambda kv: -kv[1])[:k]
     check(
         "the answer is the fusion of the two certified lists",

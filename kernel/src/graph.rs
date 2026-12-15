@@ -709,7 +709,8 @@ impl Graph {
             _ => Err(GraphError::UnknownKey(key)),
         }
     }
-    /// The neighbours of `key` on `level` (empty if there are none or no such node).
+    /// The neighbours of `key` on `level` (empty if there are none or no such node). A list above the key's level is
+    /// returned as it is, not hidden: it would be a broken graph, and the tests look for it.
     pub fn neighbors(&self, key: u32, level: usize) -> Vec<u32> {
         if level >= self.links.len() || !self.contains(key) {
             return Vec::new();
@@ -784,7 +785,7 @@ impl Graph {
         self.check(data, Some(key))?;
         prof!(ADD, 1);
         if self.contains(key) {
-            self.unlink(key);
+            self.detach(data, key);
         }
         self.ensure_key(key as usize);
         self.high = self.high.max(key as usize + 1);
@@ -1047,52 +1048,19 @@ impl Graph {
         }
     }
 
-    /// Detach `key` from the graph entirely (an overwrite). Does not touch the deleted flag.
-    fn unlink(&mut self, key: u32) {
+    /// Take `key`'s node out of the graph and reconnect every node that linked to it (a purge, and an overwrite), a port
+    /// of `_detach`. Links are not symmetric, so every list on the node's levels is checked; a node that lost the link is
+    /// re-linked from its remaining neighbours plus the detached node's, with the same diversity heuristic as insertion.
+    /// Dropping only the links back from the node's own neighbours, as an overwrite once did, left links to it from the
+    /// nodes it had not chosen, on levels it no longer had once it came back lower. Does not touch the deleted flag, and
+    /// does not read the node's own row (every distance below is between two other nodes).
+    fn detach(&mut self, data: &[f32], key: u32) {
         let k = key as usize;
         let top = self.levels[k];
         if top < 0 {
             return;
         }
         let top = (top as usize).min(self.links.len().saturating_sub(1));
-        for layer in self.links.iter_mut().take(top + 1) {
-            let mine = std::mem::take(&mut layer[k]);
-            for nb in mine {
-                let list = &mut layer[nb as usize];
-                if let Some(p) = list.iter().position(|&x| x == key) {
-                    list.remove(p);
-                }
-            }
-        }
-        for layer in &mut self.links {
-            layer[k].clear();
-        }
-        self.levels[k] = -1;
-        self.live -= 1;
-        if self.entry == Some(key) {
-            self.reelect_entry();
-        }
-    }
-
-    /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
-    pub fn remove(&mut self, key: u32) -> Result<(), GraphError> {
-        if !self.contains(key) {
-            return Err(GraphError::UnknownKey(key));
-        }
-        if !self.deleted[key as usize] {
-            self.deleted[key as usize] = true;
-            self.n_deleted += 1;
-        }
-        Ok(())
-    }
-
-    /// Remove `key` from the graph and reconnect what pointed at it, with the same diversity
-    /// heuristic as insertion. The caller wipes the vector afterwards: the distances below need it.
-    pub fn purge(&mut self, data: &[f32], key: u32) -> Result<(), GraphError> {
-        self.check(data, None)?;
-        let top = self.level_of(key)?;
-        let k = key as usize;
-        let top = top.min(self.links.len().saturating_sub(1));
         for lv in 0..=top {
             let via: Vec<u32> =
                 std::mem::take(&mut self.links[lv][k]).into_iter().filter(|&n| n != key).collect();
@@ -1123,12 +1091,33 @@ impl Graph {
         }
         self.levels[k] = -1;
         self.live -= 1;
+        if self.entry == Some(key) {
+            self.reelect_entry();
+        }
+    }
+
+    /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
+    pub fn remove(&mut self, key: u32) -> Result<(), GraphError> {
+        if !self.contains(key) {
+            return Err(GraphError::UnknownKey(key));
+        }
+        if !self.deleted[key as usize] {
+            self.deleted[key as usize] = true;
+            self.n_deleted += 1;
+        }
+        Ok(())
+    }
+
+    /// Remove `key` from the graph and reconnect what pointed at it, with the same diversity
+    /// heuristic as insertion. The caller wipes the vector afterwards: the distances below need it.
+    pub fn purge(&mut self, data: &[f32], key: u32) -> Result<(), GraphError> {
+        self.check(data, None)?;
+        self.level_of(key)?;
+        self.detach(data, key);
+        let k = key as usize;
         if self.deleted[k] {
             self.deleted[k] = false;
             self.n_deleted -= 1;
-        }
-        if self.entry == Some(key) {
-            self.reelect_entry();
         }
         Ok(())
     }
@@ -1744,6 +1733,36 @@ mod tests {
     #[test]
     fn degrees_respect_the_caps_and_links_stay_inside_the_layer() {
         let (g, _) = build(300, 12);
+        assert_layers_sound(&g);
+    }
+
+    #[test]
+    fn an_overwrite_on_a_lower_level_leaves_no_link_to_the_levels_it_left() {
+        // Every node of level 1 and above but the entry comes back on level 0. An overwrite once dropped only the links
+        // back from the node's own neighbours, so nodes that had chosen it kept pointing at it on levels it no longer had;
+        // a later insert then wrote a list for it there.
+        let (n, dim) = (400, 8);
+        let data = matrix(n, dim, 13);
+        let mut g = Graph::new(dim, Metric::L2, 8, 16, 40);
+        for key in 0..200u32 {
+            g.add(&data, key, level_for(key)).unwrap();
+        }
+        let entry = g.entry_point().unwrap();
+        for key in (0..200u32).filter(|&k| level_for(k) > 0 && k != entry) {
+            g.add(&data, key, 0).unwrap();
+            assert_layers_sound(&g);
+        }
+        let keys: Vec<u32> = (200..400).collect();
+        g.add_batch(&data, &keys, &levels_for(400)[200..], 2, BatchPlan::default()).unwrap();
+        assert_layers_sound(&g);
+        for key in (0..200u32).step_by(9) {
+            g.purge(&data, key).unwrap();
+            assert_layers_sound(&g);
+        }
+    }
+
+    /// Every list within its cap, on a level its node has, with no self link and no link to a node not on that level.
+    fn assert_layers_sound(g: &Graph) {
         for lv in 0..g.links.len() {
             let cap = if lv == 0 { 16 } else { 8 };
             for (k, list) in g.links[lv].iter().enumerate() {

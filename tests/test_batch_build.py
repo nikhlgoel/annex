@@ -254,7 +254,7 @@ def test_a_bulk_upsert_gives_a_searchable_collection_and_survives_reopen(tmp_pat
     db, c = _collection(tmp_path)
     assert c._index.bulk_build  # noqa: SLF001
     assert c.upsert_many(_records(data)) == len(data)
-    assert c.count() == len(data) if hasattr(c, "count") else True
+    assert len(c) == len(data)
     rng = np.random.default_rng(6)
     qs = data[rng.integers(0, len(data), 40)] + 0.02 * rng.standard_normal((40, 16)).astype(
         np.float32

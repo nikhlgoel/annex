@@ -14,6 +14,7 @@ from typing import Any
 
 from ..errors import ClusterError
 from .raft import (
+    CONFIG_KEY,
     AppendEntries,
     AppendEntriesReply,
     InstallSnapshot,
@@ -23,6 +24,7 @@ from .raft import (
     RequestVote,
     RequestVoteReply,
 )
+from .state_machine import CommandError, check_command, check_snapshot
 
 _TYPES = {
     cls.__name__: cls
@@ -72,11 +74,31 @@ def _check_fields(cls: type, body: dict[str, Any]) -> None:
             raise ClusterError(f"{what} must be a boolean, got {body[f.name]!r}")
 
 
+def _command(command: Any) -> Any:
+    """A log entry's command is either a membership change or an operation the state machine can
+    apply; anything else would fail on every replica that commits it (a membership change that is
+    not a list of node ids would fail the moment it is appended)."""
+    if isinstance(command, dict) and CONFIG_KEY in command:
+        members = command[CONFIG_KEY]
+        if command.keys() != {CONFIG_KEY} or not isinstance(members, list):
+            raise ClusterError(f"{CONFIG_KEY} must be the only key, holding a list of node ids")
+        for member in members:
+            _node(member, "member")
+    else:
+        try:
+            check_command(command)
+        except CommandError as exc:  # a peer's message is a ClusterError, whatever checked it
+            raise ClusterError(str(exc)) from exc
+    return command
+
+
 def decode_entry(raw: dict[str, Any]) -> LogEntry:
     if not isinstance(raw, dict) or not {"term", "index", "command"} <= raw.keys():
         raise ClusterError(f"malformed log entry {raw!r:.80}")
     return LogEntry(
-        _int(raw["term"], "entry term"), _int(raw["index"], "entry index"), raw["command"]
+        _int(raw["term"], "entry term"),
+        _int(raw["index"], "entry index"),
+        _command(raw["command"]),
     )
 
 
@@ -122,6 +144,10 @@ def decode_message(raw: dict[str, Any]) -> Message:
         if not isinstance(members, list):
             raise ClusterError("InstallSnapshot.members must be a list")
         body["members"] = tuple(_node(m, "member") for m in members)
+        try:
+            check_snapshot(body.get("data"))
+        except CommandError as exc:
+            raise ClusterError(str(exc)) from exc
     try:
         payload = cls(**body)
     except TypeError as exc:
