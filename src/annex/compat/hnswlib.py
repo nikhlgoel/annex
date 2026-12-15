@@ -2,8 +2,8 @@
 
 Covered: ``Index(space, dim)``, ``init_index``, ``add_items``, ``knn_query``, ``set_ef`` / ``ef``,
 ``get_current_count``, ``get_max_elements``, ``element_count``, ``get_ids_list``, ``get_items``, ``mark_deleted``,
-``unmark_deleted``, ``resize_index``, ``save_index``, ``load_index``; ``filter`` in ``knn_query`` (a callable on the
-label, as in hnswlib 0.8).
+``resize_index``, ``save_index``, ``load_index``; ``filter`` in ``knn_query`` (a callable on the label, as in hnswlib
+0.8). ``unmark_deleted`` raises ``NotImplementedError``: a deleted label is gone, and is added again instead.
 
 Conventions kept: labels are non-negative integers; ``knn_query`` returns ``(labels, distances)`` as arrays of shape
 ``(n_queries, k)``; ``l2`` distances are squared, ``cosine`` is ``1 - cosine similarity``, ``ip`` is ``1 - inner

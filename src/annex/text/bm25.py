@@ -14,6 +14,11 @@ stays in the postings (an older snapshot may still read it) but, once :meth:`unc
 longer contributes to ``N``, ``avgdl`` or ``df``. A live document therefore scores the same whether the index was
 built fresh, grew through many updates, or was reopened (R44). A reader at an older snapshot passes ``universe``, the
 keys visible there, and gets the statistics of exactly that set.
+
+**Readers take no lock.** A writer (which holds its collection's lock) may add or drop postings while a search runs,
+so no read path iterates a dictionary a writer resizes: a postings list is copied (one C-level copy) before it is
+walked. The running counters are a consistent set of statistics only between writes; the collection reads them under
+its lock (:meth:`statistics`) and passes them to :meth:`search`, or passes ``universe`` instead.
 """
 
 from __future__ import annotations
@@ -160,13 +165,14 @@ class BM25Index:
             return r
 
         if universe is not None:
-            members = [k for k in universe if k in self._doc_len and ok(k)]
+            # keys of ``universe`` are versions a snapshot sees: a writer never changes their length or postings
+            doc_len = self._doc_len
+            members = [k for k in universe if k in doc_len and ok(k)]
             n = len(members)
-            total = sum(self._doc_len[k] for k in members)
+            total = sum(map(doc_len.__getitem__, members))
             member_set = set(members)
-            dfs = {
-                t: sum(1 for k in self._postings.get(t, ()) if k in member_set) for t in set(terms)
-            }
+            # (intersection walks the postings in C, in one step: a writer cannot resize them mid-walk)
+            dfs = {t: len(member_set.intersection(self._postings.get(t, ()))) for t in set(terms)}
         elif groups is None:
             n, total = self._n, self._total_len
             dfs = {t: self._df.get(t, 0) for t in set(terms)}
@@ -175,6 +181,16 @@ class BM25Index:
             dfs = {t: self._scoped_df(t, groups) for t in set(terms)}
         avgdl = ((total / n) or 1.0) if n else 1.0
         return n, avgdl, dfs
+
+    def statistics(
+        self,
+        terms: list[str],
+        groups: Callable[[str], bool] | None = None,
+        universe: Collection[int] | None = None,
+    ) -> tuple[int, float, dict[str, int]]:
+        """``(N, avgdl, df per term)`` that :meth:`search` would score ``terms`` with (see ``_stats``). Without
+        ``universe`` these are the running counters: the caller makes sure no write is half applied while they are read."""
+        return self._stats(terms, groups, universe)
 
     def idf(self, term: str, groups: Callable[[str], bool] | None = None) -> float:
         """IDF of ``term``; with ``groups`` over only the groups that predicate accepts."""
@@ -186,16 +202,17 @@ class BM25Index:
 
     def _scoped_totals(self, groups: Callable[[str], bool]) -> tuple[int, int]:
         n = length = 0
-        for g, count in self._group_docs.items():
+        # (a copy: a writer may add or drop a group)
+        for g, count in list(self._group_docs.items()):
             if g is not None and groups(g):
                 n += count
-                length += self._group_len[g]
+                length += self._group_len.get(g, 0)
         return n, length
 
     def _scoped_df(self, term: str, groups: Callable[[str], bool]) -> int:
         return sum(
-            dfs[term]
-            for g, dfs in self._group_df.items()
+            dfs.get(term, 0)
+            for g, dfs in list(self._group_df.items())
             if g is not None and term in dfs and groups(g)
         )
 
@@ -207,6 +224,8 @@ class BM25Index:
         allow=None,
         groups: Callable[[str], bool] | None = None,
         universe: Collection[int] | None = None,
+        terms: list[str] | None = None,
+        stats: tuple[int, float, dict[str, int]] | None = None,
     ) -> list[tuple[int, float]]:
         """Return the top-``k`` ``(key, score)`` pairs, highest score first.
 
@@ -216,23 +235,29 @@ class BM25Index:
 
         Statistics are over the counted (live) documents. A reader at an older snapshot passes ``universe``, the keys
         visible at that snapshot, and the statistics are those of exactly that set, whatever has happened since.
+
+        ``terms`` is ``query`` already tokenized; ``stats`` is :meth:`statistics` for those terms, taken by the caller at
+        the right moment (it then decides the statistics, and ``universe`` only which keys are scored).
         """
-        terms = self.tokenizer.tokenize(query)
+        if terms is None:
+            terms = self.tokenizer.tokenize(query)
         if not terms:
             return []
-        n, avgdl, dfs = self._stats(terms, groups, universe)
+        n, avgdl, dfs = self._stats(terms, groups, universe) if stats is None else stats
         if n == 0:
             return []
         member = None if universe is None else set(universe)
         accepted: dict[str | None, bool] = {}
         scores: dict[int, float] = defaultdict(float)
+        doc_len = self._doc_len
         for term in terms:
             postings = self._postings.get(term)
             df = dfs[term]
             if not postings or df == 0:
                 continue
             idf = math.log(1.0 + (n - df + 0.5) / (df + 0.5))
-            for key, tf in postings.items():
+            # a copy (one C call): a writer may add to this list while it is walked
+            for key, tf in postings.copy().items():
                 if member is not None and key not in member:
                     continue
                 if groups is not None:
@@ -244,7 +269,7 @@ class BM25Index:
                         continue
                 if allow is not None and not allow(key):
                     continue
-                dl = self._doc_len.get(key, 0)
+                dl = doc_len.get(key, 0)
                 denom = tf + self.k1 * (1.0 - self.b + self.b * dl / avgdl)
                 scores[key] += idf * (tf * (self.k1 + 1.0)) / denom
         return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:k]

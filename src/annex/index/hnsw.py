@@ -101,7 +101,7 @@ class HNSWIndex(VectorIndex):
     def add(self, key: int, vector: np.ndarray) -> None:
         vector = np.ascontiguousarray(vector, dtype=np.float32)
         if key in self._levels:
-            self._unlink(key)
+            self._detach(key)
         self.space.set(key, vector)
         self._deleted.discard(key)
         self._insert(key, vector, self._random_level())
@@ -260,39 +260,17 @@ class HNSWIndex(VectorIndex):
                 self._max_level = level
                 self._entry = key
 
-    def _unlink(self, key: int) -> None:
-        """Detach ``key`` from the graph entirely (used on overwrite)."""
-        top = self._levels.pop(key, None)
-        if top is None:
-            return
-        for lv in range(min(top, len(self._links) - 1) + 1):
-            layer = self._links[lv]
-            for nb in layer.pop(key, []):
-                lst = layer.get(nb)
-                if lst and key in lst:
-                    lst.remove(key)
-        if self._entry == key:
-            self._entry = None
-            self._max_level = -1
-            for cand, lvl in self._levels.items():
-                if self._entry is None or lvl > self._max_level:
-                    self._entry, self._max_level = cand, lvl
+    def _detach(self, key: int) -> None:
+        """Take ``key``'s node out of the graph and reconnect every node that linked to it (a purge, and an overwrite).
 
-    def remove(self, key: int) -> None:
-        if key not in self._levels:
-            raise IndexError_(f"unknown key {key}")
-        self._deleted.add(key)
-
-    def purge(self, key: int) -> None:
-        """Remove ``key`` from the graph, reconnect what pointed at it, and wipe its vector.
-
-        Links are not symmetric, so every adjacency list is checked (O(n M), acceptable for
-        erasure). Each node that lost the link is re-linked from its remaining neighbours plus the
-        erased node's neighbours, with the same diversity heuristic as insertion.
+        Links are not symmetric, so every adjacency list on the node's levels is checked (O(n M)). Each node that lost
+        the link is re-linked from its remaining neighbours plus the detached node's neighbours, with the same diversity
+        heuristic as insertion. Dropping only the links back from the node's own neighbours, as an overwrite once did,
+        leaves links to it from the nodes it did not choose; when the key comes back on a lower level those point at
+        levels it no longer has, and a later search or batch walks into a node that is not there. The engine never
+        overwrites a key (every version gets a new one), so the cost is the cost of erasure.
         """
-        top = self._levels.get(key)
-        if top is None:
-            raise IndexError_(f"unknown key {key}")
+        top = self._levels[key]
         for lv in range(min(top, len(self._links) - 1) + 1):
             layer = self._links[lv]
             via = [n for n in layer.pop(key, []) if n != key]
@@ -305,12 +283,23 @@ class HNSWIndex(VectorIndex):
                     node, self._dists_from(node, sorted(pool)), limit
                 )
         del self._levels[key]
-        self._deleted.discard(key)
         if self._entry == key:
             self._entry, self._max_level = None, -1
             for cand, lvl in self._levels.items():
                 if self._entry is None or lvl > self._max_level:
                     self._entry, self._max_level = cand, lvl
+
+    def remove(self, key: int) -> None:
+        if key not in self._levels:
+            raise IndexError_(f"unknown key {key}")
+        self._deleted.add(key)
+
+    def purge(self, key: int) -> None:
+        """Remove ``key`` from the graph, reconnect what pointed at it (see :meth:`_detach`), and wipe its vector."""
+        if key not in self._levels:
+            raise IndexError_(f"unknown key {key}")
+        self._detach(key)
+        self._deleted.discard(key)
         self.space.wipe(key)
 
     # ------------------------------------------------------------------
