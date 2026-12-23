@@ -10,8 +10,7 @@ the property the research note rests on: they write to the activation log, and n
 (observed, told, inferred, summarised), its version or the collection's sequence; and no amount of use turns an
 inferred record into one a search for observed records returns.
 
-The test fails on a build in which a use rewrites a record (checked by hand against such a build; see
-``docs/research/human-memory.md``).
+The test fails on a build in which a use rewrites a record (checked by hand against such a build).
 """
 
 from __future__ import annotations

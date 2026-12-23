@@ -1,3 +1,0 @@
-# search_many against a loop of search, one thread, old kernel (same in both); NOT an idle machine: two other agents were building and benchmarking (load: 2.14 1.74 1.03)
-loop of search   us/query [177, 208, 170, 158, 168] median 170
-search_many      us/query [153, 133, 123, 119, 129] median 129

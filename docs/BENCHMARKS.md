@@ -1,5 +1,7 @@
 # Benchmarks
 
+Raw output files are not kept in the repository; the commands on this page reproduce the measurements.
+
 ## Running
 
 ```bash
@@ -34,8 +36,6 @@ annex bench --n 20000 --dim 128
 
 `n=20,000`, `dim=128`, 200 queries, `k=10`, clustered data, single thread,
 Python 3.11 + NumPy on one container vCPU, **with the native kernel enabled**.
-Raw output: [`benchmarks/results-n20000-d128.txt`](../benchmarks/results-n20000-d128.txt),
-machine-readable JSON alongside it.
 
 | Configuration | recall@10 | QPS | p50 | p95 | vector memory |
 |---|---:|---:|---:|---:|---:|
@@ -83,8 +83,7 @@ machine produces the same recall to the digit; latency varies with the host.
 ## Backend comparison
 
 `python benchmarks/backend_compare.py --n 50000 --dim 128` measures the NumPy
-and Rust paths per operation. Committed output:
-[`benchmarks/backend-compare-n50000-d128.txt`](../benchmarks/backend-compare-n50000-d128.txt).
+and Rust paths per operation.
 
 | Operation | NumPy | Rust | Speedup | Routed to |
 |---|---:|---:|---:|---|
@@ -117,9 +116,7 @@ Real data, real competitors. SIFT-128 (Euclidean) from
 [ann-benchmarks](http://ann-benchmarks.com/sift-128-euclidean.hdf5), first
 20,000 vectors, first 1,000 queries, k=10, recall against exact search on that
 subsample. All engines: M=16, efConstruction=200, one thread, one query at a
-time, each in its own process. Raw data:
-[`benchmarks/baseline-sift-n20000.json`](../benchmarks/baseline-sift-n20000.json),
-also appended to `logs/bench.jsonl`.
+time, each in its own process.
 
 Matched recall (nearest ef setting of each engine):
 
@@ -155,8 +152,6 @@ Reproduce: `pip install -e ".[bench]"`, download the HDF5, `make bench-baseline 
 SIFT-128, first 20,000 vectors, k=10, ef=64, 100 queries per case, each case's recall measured
 against exact search over the matching documents. "Before" is commit `a31b995`, the last commit
 before Stage 1; "after" is the current tree; same script, same machine.
-Raw: [`filtered-e2e-before-n20000.json`](../benchmarks/filtered-e2e-before-n20000.json),
-[`filtered-e2e-n20000.json`](../benchmarks/filtered-e2e-n20000.json), and `logs/bench.jsonl`.
 
 Through `Collection.search` (what a caller sees):
 
@@ -180,7 +175,7 @@ What changed, in order of effect:
 3. **`acorn`** helps only where no index can narrow the filter (`$or`, `$not`, near-unique fields):
    1.9x on the `$or` case. It is a niche tool here, not a headline.
 
-In isolation (`benchmarks/filtered-sift-n20000.json`, ef=64): `acorn` computes 5x fewer distances than
+In isolation (ef=64): `acorn` computes 5x fewer distances than
 walking-and-filtering at selectivity 0.1 and 35x fewer at 0.02, with recall 1.000 and 0.991. Below about 0.02
 it strands (recall 0.51 at 0.005, 0.06 at 0.001), which is why the planner withholds it there and the
 collection falls back to the exact scan on a short answer.

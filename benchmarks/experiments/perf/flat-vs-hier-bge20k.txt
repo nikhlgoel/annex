@@ -1,6 +1,0 @@
-hier: build 11.5s, stats {'type': 'hnsw', 'size': 20000, 'nodes': 20000, 'deleted': 0, 'levels': 5, 'avg_degree_l0': 25.3215, 'memory_bytes': 30880000, 'ef_search': 64, 'm': 16, 'native_graph': True}
-flat: build 11.7s, stats {'type': 'hnsw', 'size': 20000, 'nodes': 20000, 'deleted': 0, 'levels': 1, 'avg_degree_l0': 25.3218, 'memory_bytes': 30880000, 'ef_search': 64, 'm': 16, 'native_graph': True}
-ef  16  recall hier 0.9530 flat 0.9515 | us/query hier 139.8 flat 124.2 (flat/hier 0.889) | dist calls hier 405 flat 404
-ef  32  recall hier 0.9815 flat 0.9815 | us/query hier 204.8 flat 212.5 (flat/hier 1.038) | dist calls hier 619 flat 614
-ef  64  recall hier 0.9955 flat 0.9960 | us/query hier 270.4 flat 254.5 (flat/hier 0.941) | dist calls hier 1008 flat 995
-ef 128  recall hier 0.9980 flat 0.9980 | us/query hier 433.6 flat 411.9 (flat/hier 0.950) | dist calls hier 1671 flat 1649

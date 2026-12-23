@@ -5,7 +5,7 @@
 (* against the causal specification, under a network that delays,         *)
 (* reorders and duplicates whole-state messages.                           *)
 (*                                                                         *)
-(* Independent re-statement of benchmarks/experiments/sync_impl_model.py.  *)
+(* Independent re-statement of the edge-sync model.                        *)
 (* TLC explores every reachable state for the given bounds (the Python     *)
 (* checker stops at a depth).                                              *)
 (***************************************************************************)

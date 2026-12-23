@@ -91,8 +91,7 @@ For several users, agents or tenants sharing one collection, run the server in
 authority mode. Each caller is a **principal** with its own key; each record
 belongs to one **scope** (`user:alice`, `patient:30789`, `shared`), chosen by the
 writer and checked against what the writer's principal may write. This is how
-memory injection is stopped (PROVE rule R20; `benchmarks/experiments/RESULTS.md`,
-R10).
+memory injection is stopped (PROVE rule R20).
 
 Create the principals file with the CLI. Each call adds one principal and prints
 its key once; only the SHA-256 hash is stored, in a file readable by its owner
@@ -168,8 +167,7 @@ Residual side channels, not closed:
   serial as its version (`_sv`: 1, 2, 3 ... counting only that scope's writes), and a scoped
   caller is no longer shown the collection-wide commit sequence, so the gaps that
   showed other tenants' write volume are gone. Two places still show it and are open:
-  a certificate's `snapshot` and a bundle's `born` values (limit L9 in
-  `docs/PHASES.md`). An erasure receipt showed it too (`seq`) until 2026-12-16; a
+  a certificate's `snapshot` and a bundle's `born` values. An erasure receipt showed it too (`seq`) until 2026-12-16; a
   scoped caller's receipt now leaves out `seq`, `redacted_snapshots`,
   `files_rewritten` and `files_shredded`, which describe the whole collection. A crash can skip up to 64 serials of the
   scope that crashed (numbers are reserved from disk in blocks), which shows nothing about
@@ -202,8 +200,7 @@ cannot be given `requests_per_minute`, because replication shares the request
 path (a configuration error). The record quota applies to every caller of
 `ScopedCollection`, HTTP, MCP and library alike; the two rates and `--max-k` are
 applied by the HTTP and MCP servers, so a library caller that uses `ScopedCollection`
-directly applies them itself (`RateLimiter.charge`). Evidence:
-`benchmarks/experiments/RESULTS.md`, R12.
+directly applies them itself (`RateLimiter.charge`).
 
 What they do not do: the quota bounds the number of records, not their bytes; a
 rate token is not refunded when a write is later rejected; limits are per
@@ -264,7 +261,6 @@ where it only needs to recall, `--read-only`.
 
 `--embedder hash` lets an agent that sends only text write and search. It is
 deterministic feature hashing: a lexical-overlap stand-in, not a semantic model.
-Evidence: `benchmarks/experiments/RESULTS.md`, R11.
 
 ## Limits enforced on every request
 
@@ -298,8 +294,7 @@ review of the parser then found three defects the generator could not reach:
 * Invalid and duplicate group names were accepted.
 
 Fixed: repeat counts are ASCII digits only, and every pattern is compiled by
-`re` first, so whatever `re` rejects is refused with a 400. Evidence:
-`benchmarks/experiments/RESULTS.md`, R15.
+`re` first, so whatever `re` rejects is refused with a 400.
 
 ## Dependency hygiene
 
@@ -316,7 +311,7 @@ Rust kernel's dependencies are audited on the same schedule.
 
 ## Replication safety (2026-12-09)
 
-- A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41); the schedule explorer in `benchmarks/experiments/hunt/raft_explore.py` is the standing check.
+- A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41).
 - A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error. All replicas still share one cluster credential (a holder can impersonate any member's name; per-node keys are not built).
 
 ## Lock and security audit (2026-12-16)
@@ -335,11 +330,11 @@ with a test that fails on the code before (`tests/test_lock_hunt.py`, `tests/tes
   file. The temporary file is now always created new, without following links.
 - A scoped erasure receipt, promotion budgets and the regex budget: above.
 
-Open items found by the audit are L31 to L40 in `docs/PHASES.md`; the main one for operators is L36 (new database, collection and data
-directories are created owner-only, mode 0700, since T099, and the files inside 0600 whatever the umask, since T109.
-A database made before that change keeps its old modes: run `chmod 700` on its root (opening one whose root is reachable by group or others logs a warning saying so); a directory you create yourself keeps your mode).
+For operators, the main item from the lock and security audit: new database, collection and data
+directories are created owner-only, mode 0700, and the files inside 0600 whatever the umask.
+A database made before that change keeps its old modes: run `chmod 700` on its root (opening one whose root is reachable by group or others logs a warning saying so); a directory you create yourself keeps your mode.
 
 ## Signing keys (certificates)
 
-A server that signs certificates holds an Ed25519 seed (`ANNEX_SIGNING_KEY_FILE`, 64 hex digits, created with mode 0600). Anyone who reads that file can issue certificates in the server's name; keep it out of backups that others can read, out of the data directory that is shared, and out of version control. A key file readable by group or others is refused at load. A signature made with a key the certificate names itself proves only that the certificate was not altered; to prove who issued it, give verifiers the public key out of band and have them check with `--trust` or `trusted_keys`. The pure-Python signer is not constant time (register L13); rotation and revocation are not built yet (L14).
+A server that signs certificates holds an Ed25519 seed (`ANNEX_SIGNING_KEY_FILE`, 64 hex digits, created with mode 0600). Anyone who reads that file can issue certificates in the server's name; keep it out of backups that others can read, out of the data directory that is shared, and out of version control. A key file readable by group or others is refused at load. A signature made with a key the certificate names itself proves only that the certificate was not altered; to prove who issued it, give verifiers the public key out of band and have them check with `--trust` or `trusted_keys`. The pure-Python signer is not constant time; rotation and revocation are not built yet.
 

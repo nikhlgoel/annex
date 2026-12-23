@@ -719,32 +719,3 @@ def test_mcp_bounds_errors_and_read_only(mcp):
             "structuredContent"
         ]
     )
-
-
-# ------------------------------------------------------------------ 7. evaluation
-def test_activation_improves_held_out_ranking_on_the_synthetic_workload():
-    import importlib.util
-    from pathlib import Path
-
-    path = (
-        Path(__file__).parent.parent
-        / "benchmarks"
-        / "experiments"
-        / "memory"
-        / "activation_eval.py"
-    )
-    spec = importlib.util.spec_from_file_location("activation_eval", path)
-    ev = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ev)
-    original = act._now_us
-    try:  # a reduced run of the published experiment (300 sessions, 2,000 records)
-        single = ev.single(sessions=50, n_topics=50)
-    finally:
-        act._now_us = original
-    assert single["_w0_equals_plain_search"] is True
-    base = single["w=0.0"]["mrr@10"]
-    for w in ("w=0.25", "w=0.5", "w=1.0"):
-        assert single[w]["mrr@10"] > base, (w, single)
-    # the baselines are reported for the same weights, and w = 0 is the search for every kind
-    for name in ("popularity-normalised", "popularity-unnormalised", "activation-logistic (old)"):
-        assert single[f"{name} w=0.0"]["mrr@10"] == base

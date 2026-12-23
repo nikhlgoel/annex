@@ -1,4 +1,4 @@
-"""``Collection.search_many``: row ``i`` is exactly ``search(vectors[i])`` (S2 of docs/SPEED.md, L41)."""
+"""``Collection.search_many``: row ``i`` is exactly ``search(vectors[i])``."""
 
 from __future__ import annotations
 

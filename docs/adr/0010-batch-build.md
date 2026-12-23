@@ -6,7 +6,7 @@
 
 ## Context
 
-A profile of the build ([RESULTS R50](../../benchmarks/experiments/RESULTS.md)) showed where the time goes once the graph lives in Rust
+A profile of the build (measurement R50) showed where the time goes once the graph lives in Rust
 ([ADR 0009](0009-native-hnsw-graph.md)). Of 4.7 s for 20,000 SIFT vectors, 4.6 s are inside the kernel (the Python layer costs
 nothing); 94.5 million canonical distances are evaluated, 71% of the cycles; the neighbour-selection heuristic alone is 43%; and the
 build runs on one thread of a machine that has sixteen. The distance is the canonical float64 one, which is the engine's contract and

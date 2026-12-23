@@ -337,7 +337,7 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
         </tbody>
       </table>
     </div>
-    <p class="caption">One run, 2026-12-04 for the HNSW rows and 2026-12-03 for the rest. The HNSW rows are from the native graph in the Rust kernel (build 6.0 s, against 77.6 s for the same index built by the Python graph, which also answers about 10× slower at identical recall). The product-quantised rows still use the Python graph. Sources: <code>benchmarks/results-n20000-d128-2026-12-03.txt</code> and <code>benchmarks/experiments/perf/native-graph-n20000-d128-avx2-2026-12-04.txt</code>.</p>
+    <p class="caption">One run, 2026-12-04 for the HNSW rows and 2026-12-03 for the rest. The HNSW rows are from the native graph in the Rust kernel (build 6.0 s, against 77.6 s for the same index built by the Python graph, which also answers about 10× slower at identical recall). The product-quantised rows still use the Python graph.</p>
 
     <div class="col">
       <h3>Against hnswlib and FAISS</h3>
@@ -365,7 +365,7 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
         </tbody>
       </table>
     </div>
-    <p class="caption">Medians of three runs (a fourth, taken while the machine was busy, was dropped by a rule stated beforehand), on one machine, clustered 128-d data, cosine, m = 16, ef_construction = 200, k = 10, ef = 32. The machine's speed drifts between runs, so the ratios within a run are the honest figure. Source: <code>benchmarks/experiments/perf/compare-hnsw-libs-final-2026-12-04.txt</code>; reproduce with <code>compare_hnsw_libs.py</code> and <code>compare_aggregate.py</code> (need hnswlib and faiss-cpu).</p>
+    <p class="caption">Medians of three runs (a fourth, taken while the machine was busy, was dropped by a rule stated beforehand), on one machine, clustered 128-d data, cosine, m = 16, ef_construction = 200, k = 10, ef = 32. The machine's speed drifts between runs, so the ratios within a run are the honest figure.</p>
 
     <div class="col">
       <h3>The three results worth reading twice</h3>

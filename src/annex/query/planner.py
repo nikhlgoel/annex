@@ -57,14 +57,11 @@ class PlannedQuery:
 class QueryPlanner:
     """Chooses an execution strategy from collection statistics.
 
-    Costs are in "distance-computation equivalents".  The constants were first fitted
-    to ``benchmarks/filtered-sift-n20000.json`` and the end-to-end measurements in
-    ``docs/plans/0003-filtered-search.md`` for a graph walked from Python; since the
-    graph moved into the kernel (RESULTS R22) the two that depend on it
+    Costs are in "distance-computation equivalents".  The constants were fitted from
+    measurements on one machine; the two that depend on the native graph
     (``small_collection_threshold`` and ``graph_factor``, which scales both graph
     walks and so leaves the choice between them as it was) were refitted on a
-    measured grid (``benchmarks/experiments/perf/planner_fit.py``, RESULTS R30) and
-    checked on a holdout grid.  They are starting points, not laws, and
+    measured grid and checked on a holdout grid.  They are starting points, not laws, and
     every one is a public attribute so a deployment can re-fit it.
     """
 

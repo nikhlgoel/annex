@@ -33,5 +33,36 @@ MANIFEST.json
 .env
 .DS_Store
 
-# Research papers: fetched by docs/research/fetch_papers.py, never committed (copyright)
-docs/research/papers/
+# Research and working material, kept on the author's machine and not part of the project
+CLAUDE.md
+AGENTS.md
+.claude/
+HANDOVER_PROMPT_*.md
+RESEARCH_*.md
+SPIKE1_*/
+docs/HANDOVER.md
+docs/TASKS.md
+docs/DIRECTION.md
+docs/PHASES.md
+docs/LIMITS.md
+docs/PROGRESS.md
+docs/SPEED.md
+docs/annex-project-page.html
+docs/audits/
+docs/plans/
+docs/research/
+docs/framework/tla/tlc-results.txt
+kernel/S5-NOTES.md
+logs/
+workbench/
+benchmarks/experiments/
+benchmarks/*.json
+benchmarks/*.txt
+benchmarks/abi3_ab.py
+benchmarks/profile_search.py
+benchmarks/read_path_ab.py
+benchmarks/read_scaling.py
+benchmarks/rwlock_*
+benchmarks/s2_ab.sh
+benchmarks/search_many_ab.py
+tests/test_longmemeval_harness.py

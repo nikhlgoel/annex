@@ -103,11 +103,8 @@ walk        = (1 + predicate_cost) / (1 + reference_predicate_cost)
 It picks the exact scan when the index is `flat`, when `live` is below the
 small-collection threshold, or when `scan_cost ≤ 1.5 × best graph cost` (an exact
 answer is worth some extra work), and otherwise the cheaper of the two graph walks.
-The constants are public attributes, first fitted to `benchmarks/filtered-sift-n20000.json`
-and `benchmarks/filtered-e2e-n20000.json`, and since the native graph the two that depend on
-it (`small_collection_threshold` 500, `graph_factor` 0.5) refitted on
-`benchmarks/experiments/perf/planner-grid-2026-12-04.jsonl` (RESULTS R30); re-fit them on your
-own hardware with `planner_grid.py` and `planner_fit.py`.
+The constants are public attributes, fitted from measurements on one machine; re-fit them on your
+own hardware.
 
 **Selectivity is measured.** If the payload index covers every clause it is the
 exact candidate count. Otherwise it is the pass rate over a sample (a reservoir

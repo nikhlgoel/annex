@@ -1,9 +1,9 @@
 # Annex against hnswlib and FAISS
 
-Measured on 2026-12-04. Every figure here is in a committed file under `benchmarks/experiments/perf/` (named under each table), and the
+Measured on 2026-12-04, on one machine. The
 caveats come first because they decide how far the numbers go.
 
-**Update, 2026-12-09:** the build times in this page predate the bulk build. ANNEX now builds 20,000 SIFT vectors in 0.57 s on sixteen threads (3.9 s one vector at a time, 4.7 s when this page was written), at the same recall, with a graph that is identical for every thread count; against equally threaded hnswlib and FAISS it is still 2.3x and 1.5x slower to build. Figures, files and caveats: RESULTS R50 and R51, `perf/build-compare-bulk-sift-2026-12-09.txt`.
+**Update, 2026-12-09:** the build times in this page predate the bulk build. ANNEX now builds 20,000 SIFT vectors in 0.57 s on sixteen threads (3.9 s one vector at a time, 4.7 s when this page was written), at the same recall, with a graph that is identical for every thread count; against equally threaded hnswlib and FAISS it is still 2.3x and 1.5x slower to build.
 
 **Read this first**
 
@@ -21,7 +21,7 @@ caveats come first because they decide how far the numbers go.
 
 ## 1. Graph search, no filter
 
-Equal-recall point (recall@10 about 0.97), median of three runs; `perf/compare-hnsw-libs-final-2026-12-04.txt` (a fourth run was
+Equal-recall point (recall@10 about 0.97), median of three runs (a fourth run was
 dropped by a stated rule: the machine was visibly busy in it; its raw output is in the file).
 
 | | recall@10 | queries/s | p50 | build |
@@ -48,8 +48,7 @@ Python graph to query and 10x to build. Sources of the figures that changed the 
 
 ## 2. Filtered search
 
-A field `g` = i mod 100; the filter keeps `g < s`. Recall against the exact filtered answer; p50 in ms; two runs, shown as a range
-(`perf/compare-filtered-2026-12-04.txt`). hnswlib gets the filter as a Python callable, FAISS as an `IDSelectorBatch`.
+A field `g` = i mod 100; the filter keeps `g < s`. Recall against the exact filtered answer; p50 in ms; two runs, shown as a range. hnswlib gets the filter as a Python callable, FAISS as an `IDSelectorBatch`.
 
 | filter | engine | recall@10 | p50 |
 |---|---|---|---|
@@ -72,11 +71,11 @@ estimate for a broad range is now exact, RESULTS R31; and a broad single range i
 call into Python, RESULTS R32). It is now 0.19-0.21 ms: inside the run that took these numbers, 1.6x to 1.7x of hnswlib's time at
 `ef` = 64 (0.118-0.122 ms) and 2.1x to 2.6x of FAISS's (0.079-0.090 ms), at recall 0.984 against their 0.983 and 0.975. The other
 rows of this table are from the earlier runs (hnswlib 0.105-0.113 ms at 50%); the machine was slightly slower on the day of the
-mask runs, which is why ratios inside a run are the figure to read (`perf/compare-filtered-mask-2026-12-04.txt`).
+mask runs, which is why ratios inside a run are the figure to read.
 
 ## 3. Exact search, no filter
 
-Top-10 over all 20,000 vectors, one query at a time, BLAS threads pinned to 1 (`perf/compare-filtered-2026-12-04.txt`):
+Top-10 over all 20,000 vectors, one query at a time, BLAS threads pinned to 1:
 FAISS `IndexFlatIP` 0.21-0.25 ms, NumPy (matrix-vector product and a partial sort) 0.24-0.28 ms, **Annex flat 0.47-0.49 ms**, all with
 recall 1.000. Annex is about twice as slow because its exact search is two-stage by design: a fast float32 pass, a rigorous error
 bound, then canonical float64 re-scoring of the survivors with ties broken by key, so that **every score is the same bits on every
@@ -97,20 +96,11 @@ which those two index libraries set out to do (each item points to where it is s
 - **A database around the index.** Transactions and snapshots (MVCC), a write-ahead log and LSM storage, hybrid dense-and-lexical
   search with reciprocal rank fusion, real erasure, an HTTP and MCP server, and a memory layer for agents with provenance classes
   (`docs/ARCHITECTURE.md`, `docs/framework/MEMORY.md`).
-- **Measured, with the failures kept.** Every number traces to a committed file; the rejected experiments (a prefetch that did
-  nothing, FMA that did not help, an early exit that would save 7%) are recorded beside the successes.
+- **Measured, with the failures kept.** Experiments that did not pay
+  (a prefetch that did
+  nothing, FMA that did not help, an early exit that would save 7%) were rejected.
 
 Where Annex is behind, as measured here: unfiltered graph queries 1.5x to 1.7x slower than hnswlib and about level with FAISS, a build
 2x to 2.6x slower than hnswlib, a broad filter 1.6x to 1.7x slower than hnswlib's and 2.1x to 2.6x slower than FAISS's filtered search (it was 4x to 7x before the mask), and an exact scan twice as slow
 as FAISS's. Not measured here, and so not claimed: scale (millions of vectors), SIFT or GloVe, memory use, multi-threaded throughput,
 recall at the very high end, the product-quantised index against FAISS's.
-
-## Reproduce
-
-```bash
-pip install hnswlib faiss-cpu            # in a Python 3.12 environment with the annex-kernel wheel for that Python
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-python benchmarks/experiments/perf/compare_hnsw_libs.py 20000 128 500     # section 1, run it several times
-python benchmarks/experiments/perf/compare_aggregate.py run1.txt run2.txt run3.txt   # medians, drops a busy run
-python benchmarks/experiments/perf/compare_filtered.py 20000              # sections 2 and 3
-```

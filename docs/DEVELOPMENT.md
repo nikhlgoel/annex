@@ -28,8 +28,7 @@ python -c "from annex import kernel; print(kernel.info())"
 - **Python 3.14.** The suite passes and the native kernel builds with plain `make kernel` (PyO3 0.30;
   with 0.23 it needed `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`).
 - **pytest.** `-q` is already in `addopts`; a second `-q` hides the summary line.
-- **Branches.** `main` is the default and holds product work; `workbench` holds run outputs and
-  scratch tools. Commit messages start with a task id from `docs/TASKS.md`.
+- **Commits.** Commit messages start with a task id (`T000` is housekeeping).
 
 ## Repository map
 
@@ -64,15 +63,15 @@ Ignored, and why:
 | `.annex-data/`, `cluster-data/`, `*.aseg`, `wal.log` | Engine output. Large, binary, and it encodes absolute paths |
 | `/tmp` scratch, ad-hoc benchmark runs | Not reproducible by anyone else |
 | `*.whl`, `dist/`, `build/` | Build artefacts belong on a release, not in history |
+| research notes, raw benchmark outputs, run logs | Working material, not part of the project |
 
 Committed on purpose:
 
 | Path | Why |
 |---|---|
-| `benchmarks/results-*.json` and `.txt` | The README and docs quote these numbers; without the file the claim is unverifiable |
 | `docs/adr/` | The reasoning behind irreversible decisions |
 | `site/` | The site is source, not output |
-| `kernel/Cargo.toml` (but **not** `Cargo.lock`) | This is a library, not an application; downstreams pick their own dependency versions |
+| `kernel/Cargo.toml` | This is a library, not an application; downstreams pick their own dependency versions |
 
 If you are unsure, the rule is: **would a reviewer on a different machine get a
 different file?** If yes, it is generated, and it does not belong in git.
