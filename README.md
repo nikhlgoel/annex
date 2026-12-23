@@ -67,7 +67,7 @@ Two things black boxes hide hardest are first-class API here:
 | **Lexical search** | Incremental BM25 inverted index with deletes and a deterministic analyzer | [`text/bm25.py`](src/annex/text/bm25.py) |
 | **Query layer** | Filter DSL compiled to a closure, reciprocal rank fusion, and a **cost-based planner** that chooses between exact scan, graph traversal and hybrid | [`query/`](src/annex/query) |
 | **Distribution** | Raft — election, log matching, the leader-completeness commit rule, `InstallSnapshot` compaction, one-at-a-time membership changes — as a *pure, tick-driven* state machine, plus in-process and HTTP transports | [`cluster/`](src/annex/cluster) |
-| **Native kernel** | Rust + PyO3: a SIMD fast pass (AVX-512, AVX2, scalar; NEON untested) with a proven error bound, and canonical float64 scores. Optional, and every score is bit-identical with and without it. **Recommended in production**: about 1.7x faster HNSW and 1.8x faster flat search than NumPy alone (`benchmarks/experiments/perf/engine-bench-canonical-*.json`). Since kernel 0.3.0 the HNSW graph itself runs in Rust: the index builds about 8 times faster and queries about 6 times faster than the Python graph, with identical results (RESULTS R22). Since 0.4.0 a bulk load (`upsert_many`, `add_many`, reopening a database) plans its batches on every core, and the graph it builds is the same whatever the number of threads (set `ANNEX_BUILD_THREADS` to fix it): 20,000 SIFT vectors in 0.6 s against 3.9 s one vector at a time, at the same recall (RESULTS R51) | [`kernel/`](kernel) |
+| **Native kernel** | Rust + PyO3: a SIMD fast pass (AVX-512, AVX2, scalar; NEON untested) with a proven error bound, and canonical float64 scores. Optional, and every score is bit-identical with and without it. **Recommended in production**: about 1.7x faster HNSW and 1.8x faster flat search than NumPy alone. Since kernel 0.3.0 the HNSW graph itself runs in Rust: the index builds about 8 times faster and queries about 6 times faster than the Python graph, with identical results (RESULTS R22). Since 0.4.0 a bulk load (`upsert_many`, `add_many`, reopening a database) plans its batches on every core, and the graph it builds is the same whatever the number of threads (set `ANNEX_BUILD_THREADS` to fix it): 20,000 SIFT vectors in 0.6 s against 3.9 s one vector at a time, at the same recall (RESULTS R51) | [`kernel/`](kernel) |
 | **Serving** | FastAPI HTTP API, Typer CLI, Dockerfile, benchmark harness | [`server/`](src/annex/server), [`cli.py`](src/annex/cli.py), [`bench/`](src/annex/bench) |
 
 ## Install
@@ -92,9 +92,6 @@ reports which backend is active.
 
 **Python.** CI runs 3.10, 3.11, 3.12 and 3.13; the full suite also passes on 3.14. The native kernel is one stable-ABI wheel per platform (Python 3.10 and newer). The native kernel's
 PyO3 (0.30) supports Python 3.14, so `make kernel` builds it there too.
-
-**Branches.** `main` is the default branch; `workbench` holds run outputs, scratch tools and the
-pinned TLA+ tools jar for people continuing the research (see [`docs/HANDOVER.md`](docs/HANDOVER.md)).
 
 ## Try it without installing anything
 
@@ -257,8 +254,7 @@ Three results worth reading twice:
    `ef=128`, recall unchanged** ([ADR-0007](docs/adr/0007-rust-kernel-scope.md)).
    This was measured before round 14. Since then every score is one canonical
    float64 value and the kernel's SIMD pass only picks candidates for it, so the
-   split described here no longer applies; see
-   [`RESULTS.md`](benchmarks/experiments/RESULTS.md), R17.
+   split described here no longer applies.
 
 ## The tests are the specification
 
@@ -296,10 +292,8 @@ five-node cluster.
 | [BENCHMARKS.md](docs/BENCHMARKS.md) | Method, results, and how to reproduce them |
 | [TECH_STACK.md](docs/TECH_STACK.md) | Every dependency, and why it is there |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Repo map, what is committed vs. local, how to debug a result |
-| [PROGRESS.md](docs/PROGRESS.md) | Dated log of what was built and what it taught |
 | [ROADMAP.md](docs/ROADMAP.md) | What a production version needs next |
 | [adr/](docs/adr/) | The eight decisions that would be expensive to reverse |
-| [annex-project-page.html](docs/annex-project-page.html) | The build sheet: phases, status, measured results |
 
 Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
 [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and
@@ -327,7 +321,7 @@ Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
   20,000 x 128 builds in 3.9 s one vector at a time and 0.56 s in bulk on 16
   threads, the same graph for any thread count (R50, R51). That is 2.3x
   hnswlib's time and 1.5x FAISS's on equal threads; what remains is the cost of
-  the canonical float64 distance (limit L17 in `docs/PHASES.md`).
+  the canonical float64 distance.
 - Raft has no pre-vote, no leadership transfer and no read-index leases. Raft
   traffic carries the bearer key but is not encrypted: run it over TLS on a
   private network — see [SECURITY.md](SECURITY.md).
@@ -336,7 +330,7 @@ Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
 
 ## Status
 
-Phases 0–5 of the [eight-phase build plan](docs/PROGRESS.md) are complete;
+Phases 0–5 of the eight-phase build plan are complete;
 Phase 6 (performance) is in progress. This is a personal engineering project,
 not a product — see [MAINTAINERS.md](MAINTAINERS.md) for realistic response
 times.

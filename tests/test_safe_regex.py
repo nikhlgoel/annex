@@ -134,7 +134,7 @@ def test_a_cheap_pattern_scans_much_text():
     assert safe.search("hay needle42 hay")
 
 
-# found by benchmarks/experiments/security/regex_campaign.py and a review of its parser
+# found by a differential campaign against `re` and a review of its parser
 @pytest.mark.parametrize(
     ("pattern", "text"),
     [("a{٣}", "aaa"), ("a{٣}", "a{٣}"), ("a{²}", "a{²}"), ("a{1,٣}", "a{1,٣}"), ("a{3}", "aaa")],

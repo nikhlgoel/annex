@@ -1,6 +1,6 @@
 # TLA+ specifications
 
-`EdgeSync.tla` restates the edge-sync model of `benchmarks/experiments/sync_impl_model.py` in TLA+, so an
+`EdgeSync.tla` restates the edge-sync model in TLA+, so an
 independent tool (TLC) can check it over every reachable state for the given bounds, not just up to a depth.
 
 Expected results (from the Python checker):
@@ -20,13 +20,12 @@ docker run --rm --network none -v "$PWD":/spec -w /spec eclipse-temurin:21-jre \
   java -cp tla2tools.jar tlc2.TLC -workers 4 -config EdgeSync_stable.cfg EdgeSync.tla
 ```
 
-Status: **run by TLC (2026-12-02); all four configurations give the expected result**
-([`tlc-results.txt`](tlc-results.txt)). The run used Java directly, with no container: check the jar
+Status: **run by TLC (2026-12-02); all four configurations give the expected result**. The run used Java directly, with no container: check the jar
 against the digest of the release asset first (`sha256sum tla2tools.jar`; GitHub shows it on the
 release page and in the API's `digest` field), then run it without a network, for example
 `unshare -rn java -cp tla2tools.jar tlc2.TLC -workers 4 -config EdgeSync_stable.cfg EdgeSync.tla`.
 
 TLC stops at the first invariant a state breaks, so the configs, which list all three invariants,
 show only `Refinement` for the two that fail. To see each invariant, check it alone (replace the
-`INVARIANTS` line); `tlc-results.txt` is that matrix. `holds` means exhaustive for the bounds in the
+`INVARIANTS` line); `holds` means exhaustive for the bounds in the
 `.cfg` files (two replicas, three events, two messages in flight), not for all sizes.

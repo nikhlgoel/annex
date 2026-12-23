@@ -2,7 +2,7 @@
 
 - **Status**: Proposed, fifth revision (2026-10-27), updated after rounds 6, 7, 9, 10, 11-13 and 14 (phase A4: AVX2 and NEON
   kernels, any k, radius and inner-product queries, native inner-product bounds in the prototype; R20 in
-  the engine). Core prototype in `benchmarks/experiments/proofscan/`. Already in today's engine: R16-R18
+  the engine). Already in today's engine: R16-R18
   and R21 (round 5), erasure (R19) for a single store, its backups and its Raft replicas, filter
   diagnostics, compare-and-set and protected mode (round 6), authority-scoped memory (R20: principals,
   scopes, promotion, per-scope lexical statistics; round 10), the MCP server with fixed descriptors (round 11),
@@ -13,8 +13,7 @@
   index, and canonical scores in the engine (phase B step 1: the same score bits on every backend). The
   rest is not.
 - **Supersedes**: v4 (`1eada25`), v3 (`447280d`), v2 (`ba5d80f`), v1 (`5209be3`).
-- **Evidence**: `benchmarks/experiments/RESULTS.md`, rounds 1-14. Numbers are measured there or cited;
-  extrapolations are labelled.
+- **Evidence**: numbers are measured or cited; extrapolations are labelled.
 - **How this version was made**: v4's six open problems were each built and then attacked under deployment
   conditions (other machines, other clients, many writers, delayed networks, hostile users). Building the
   test suites for them exposed nine defects in today's engine, two of which deleted data; they are fixed,
@@ -198,7 +197,7 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 | AI client | Metric or normalisation mismatch (dot vs cosine; unnormalised query) | reasoning | Metric fixed per collection; cosine normalises at ingest and query; certificate states the metric | D |
 | AI client | Token budget measured with the wrong tokenizer | reasoning | Contract carries tokenizer id; counts are per tokenizer | D |
 | AI client ▲ | Agent requests huge k or floods queries | reasoning; round 12 | Per-principal `requests_per_minute`, `write_records_per_minute`, `max_records`, `max_k` (token buckets, atomic quota; HTTP, MCP and library). Gaps: quotas count records, not bytes; tokens are not refunded for a rejected write; limits are per process. Partial certificates remain designed | T (limits; 37 tests), D (partial certificates) |
-| AI client ▲ | Agent re-ingests its own outputs, or a model's conclusion is later read as something a user said (memory pollution loops; source-monitoring errors) | reasoning; round 14 research (`docs/research/human-memory.md`) | R22 (MEMORY.md): every record is `observed`, `told`, `inferred` or `summarised`; an unlabelled write is `inferred`; `told` and `summarised` are granted by name, administrators included; promotion never upgrades; searches can restrict by class. Seeded misinformation suite: 0 inferred or injected records returned as `told` or `observed` through the library, HTTP and MCP. Duplicate groups and per-source caps in output remain designed | T (source classes; `tests/test_memory_rules.py`, 170 tests), D (duplicate groups, caps) |
+| AI client ▲ | Agent re-ingests its own outputs, or a model's conclusion is later read as something a user said (memory pollution loops; source-monitoring errors) | reasoning; round 14 research | R22 (MEMORY.md): every record is `observed`, `told`, `inferred` or `summarised`; an unlabelled write is `inferred`; `told` and `summarised` are granted by name, administrators included; promotion never upgrades; searches can restrict by class. Seeded misinformation suite: 0 inferred or injected records returned as `told` or `observed` through the library, HTTP and MCP. Duplicate groups and per-source caps in output remain designed | T (source classes; `tests/test_memory_rules.py`, 170 tests), D (duplicate groups, caps) |
 | AI client ▲ | Memory injection through ordinary queries (MINJA) | [MINJA, NeurIPS 2025](https://arxiv.org/abs/2503.03704); round 5 A2; round 10 | R20: scope from write authority; provenance on every hit. Entity filters alone delivered the injection to 100% of victim queries; with scopes it reaches the victim 0 times, through any filter, lexical or hybrid | T (retrieval layer, in the engine: regression test in the library and over HTTP) |
 | AI client ▲ | Many agents writing the same memory (silent overwrites) | [S-Bus, 2026](https://arxiv.org/pdf/2605.17076); round 5 B5-B7 | R17: validated reads in transactions, conflicts on deletes, snapshots of complete writes; `if_version` for stateless agents | T |
 | AI client ▲ | Malformed tool-call arguments (shapes, zero vectors, k ≤ 0, huge or NUL ids, operator typos) | round 5 B8-B9 | R21: refused with a reason, never coerced | T |
@@ -244,8 +243,7 @@ and its status (**T**: tested, **D**: designed, **O**: open). Rows changed in v5
 5. **Model checking**: the explicit-state checkers (`model_check.py`, `sync_model.py`, `sync_impl_model.py`,
    `replication_model.py`) grow with each feature. A model must check an *implementation* against a
    specification; a model that computes its own invariants proves nothing (round 5 caught two such).
-   TLA+/TLC: run in round 18 (T015), all four edge-sync configurations as expected
-   (`docs/framework/tla/tlc-results.txt`).
+   TLA+/TLC: run in round 18 (T015), all four edge-sync configurations as expected.
 6. **Cross-architecture determinism**: `crossarch.py`: every kernel and runtime must return bit-identical
    answers and work counters.
 7. **Red team**: reproduce published attacks in the regime they were published in before claiming a

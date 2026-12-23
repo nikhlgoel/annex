@@ -100,7 +100,7 @@ the lookup and the erasure.
 | `signing_key` | `db.py:1566-1567` | one attribute load; the setter now runs under the registry lock (`:2099`) |
 | `Database._collections.get(name)` | `db.py:2206` | one dict operation; a collection that a concurrent `close` is closing refuses writes (`DatabaseLockedError`) |
 | the vector matrix in a native search | `index/hnsw_native.py:160-177` | read before the graph lock; a key the view lacks is reported by the kernel and the search retries with a fresh view |
-| `compat/hnswlib.py` live ids, `BM25Index.idf` | L23 | not safe: open in the limits register |
+| `compat/hnswlib.py` live ids, `BM25Index.idf` | L23 | not safe: open |
 
 ## Kernel (design remarks, `kernel/src/lib.rs`)
 

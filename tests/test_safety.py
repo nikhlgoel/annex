@@ -1,4 +1,4 @@
-"""Regressions for failures found by the agent and HTTP abuse suites (benchmarks/experiments/agents)."""
+"""Regressions for failures found by the agent and HTTP abuse suites."""
 
 import numpy as np
 import pytest

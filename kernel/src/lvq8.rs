@@ -1,8 +1,8 @@
 //! S5 prototype (limit L43): an 8-bit copy of the rows that lets the layer-0 beam search skip the exact distance of a
 //! neighbour it would reject anyway, **without changing a single bit of what the search returns**.
 //!
-//! Compiled only with the cargo feature `s5` (off by default). The proof is written out in `kernel/S5-NOTES.md`; the
-//! comments here name the step of the proof each line implements.
+//! Compiled only with the cargo feature `s5` (off by default). The comments here name the step of the error-bound
+//! proof that each line implements.
 //!
 //! # The code of a row
 //! A row `x` (f32, `d` values) is stored as `d` bytes `c_i` and four f64 numbers:
@@ -39,7 +39,7 @@ const TAU: f64 = 1.0e-300;
 const L_MAX: f64 = 4_503_599_627_370_496.0; // 2^52
 
 /// Which rounding allowances are applied. Production always uses [`Margins::FULL`]; the others exist so that a test
-/// can show that the adversarial data really needs the allowances (S5-NOTES, "the margin test").
+/// can show that the adversarial data really needs the allowances (the margin test).
 #[derive(Clone, Copy, Debug)]
 pub struct Margins {
     /// Apply `next_up` / `next_down` after the steps whose rounding direction matters.

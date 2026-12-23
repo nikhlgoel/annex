@@ -8,6 +8,10 @@ do.
 
 ## [Unreleased]
 
+### Repository
+- The repository holds the project only: code, tests, user documentation and the legal files. Research notes, raw
+  benchmark outputs and working records are kept outside it; record numbers such as R22 or L17 refer to those.
+
 ### Added
 - **Erasure reaches derived records.** An `inferred` or `summarised` record can name what it was made from (`derived_from`, over the library, HTTP and MCP; tool descriptor version 5), and the version it read of each. It stores the ids of everything behind it, so erasing a source erases it even after the records in between were deleted, rewritten or compacted away, in any scope, and again when an older backup is restored. Copies of promoted copies go too, and the use log forgets erased records after a restart. These ids cannot be used in a filter. The receipt says how many records went (`derived_records_erased`). Only declared links are followed. A record may be made from at most 1,000 others, one batch stores at most 100,000 such links, and a batch may not derive from a record it writes twice.
 - Fixed: a crash while a backup was being restored with `erasures=` could leave the erased records in place on the next open (T127).
@@ -154,7 +158,7 @@ do.
 ## [0.1.0] — 2026-09-08
 
 First working engine. Phases 0 through 5 of the
-[build plan](docs/annex-project-page.html) complete.
+build plan complete.
 
 ### Added
 - **Storage**: write-ahead log with CRC32 framing and torn-tail truncation,

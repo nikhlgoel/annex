@@ -61,9 +61,8 @@ CI runs exactly these on Python 3.10, 3.11 and 3.12, plus `cargo test` and
 
 ## Commits
 
-The project's work is tracked in [`docs/TASKS.md`](docs/TASKS.md): every commit message starts
-with its task id (`T045: ...`; `T000` is housekeeping), and the register is updated when a task changes
-status. Commits carry their author's own identity: no `Co-Authored-By` or other tool trailers.
+Every commit message starts with a task id (`T045: ...`; `T000` is
+housekeeping). Commits carry their author's own identity: no `Co-Authored-By` or other tool trailers.
 
 Older history uses [Conventional Commits](https://www.conventionalcommits.org), because the
 changelog is generated from them:
@@ -86,9 +85,7 @@ is two commits.
 
 ## Branches and pull requests
 
-`main` is the default branch and holds product work only. `workbench` holds run outputs, scratch
-tools and other material that is not product; it is for people continuing the research, and `main` is
-merged into it, not the other way round. Open pull requests against `main`.
+`main` is the default branch. Open pull requests against `main`.
 
 Fill in the template — it is short, and every checkbox is something a reviewer
 would otherwise have to ask for. Small PRs get reviewed faster than large ones;

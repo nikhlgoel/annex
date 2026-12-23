@@ -1,4 +1,0 @@
-dim   64 not unit (normalised)  old  10.17 us  new   7.78 us  old/new median 1.301  min 1.125  max 1.406
-dim   64 already unit           old   8.13 us  new   7.40 us  old/new median 1.066  min 0.689  max 1.242
-dim  384 not unit (normalised)  old  12.26 us  new   9.27 us  old/new median 1.326  min 1.228  max 1.512
-dim  384 already unit           old   8.42 us  new   8.55 us  old/new median 0.985  min 0.694  max 1.852

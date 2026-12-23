@@ -20,7 +20,7 @@ numpy = "0.30"
 # cycle counters inside the graph, for `cargo test --release --features prof -- --ignored profile`
 prof = []
 # S5 prototype (limit L43): an 8-bit copy of the rows that lets the layer-0 search skip exact distances it would reject
-# anyway, with the same results bit for bit (src/lvq8.rs, src/lvq8_search.rs, S5-NOTES.md). Off by default.
+# anyway, with the same results bit for bit (src/lvq8.rs, src/lvq8_search.rs). Off by default.
 s5 = []
 
 [profile.release]

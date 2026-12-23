@@ -42,7 +42,7 @@ annex erase docs d7 -d scratch-db                             # prints the recei
 ## What it lacks (please do not be surprised)
 
 - **Speed.** Python plus a small Rust kernel. Building a 20,000 x 128 index takes 3.9 s one vector at a time and 0.56 s in
-  bulk on 16 threads, which is about 2.3x hnswlib's time on equal threads (`benchmarks/experiments/RESULTS.md`, R51).
+  bulk on 16 threads, which is about 2.3x hnswlib's time on equal threads.
   Query throughput is below the C++ libraries. We measure it; we do not hide it.
 - **One writer per collection, and searches take turns.** The native graph has one lock: more reader threads do not add
   throughput (about 6,000 searches/s on one thread, 3,900 to 4,200 on eight, 20,000 x 128; `perf/read-scaling-2026-12-16.txt`), and
@@ -52,14 +52,12 @@ annex erase docs d7 -d scratch-db                             # prints the recei
 - **Certified search covers the exact dense, text and hybrid paths.** A certified graph (approximate) search does not exist yet.
 - **Product-quantised collections** build slowly and are not certified.
 - **Native Windows runs the pure-Python engine only, and is newer than the other platforms.** The test suite passes there (1,930 tests on
-  Python 3.12, without the Rust kernel; `benchmarks/experiments/RESULTS.md`, R53), but it has had far less use than Linux and macOS,
+  Python 3.12, without the Rust kernel), but it has had far less use than Linux and macOS,
   which are the platforms we test most. On Windows the kernel wheel is built by the release workflow and untested; WSL2 or the Docker
   image remain the safest choice.
 - **The Rust kernel's ARM (NEON) code has never run on an ARM machine.** Results are still exact and canonical there, but the
   fast pass is untested on that hardware. If you have an ARM machine, a run of the test suite would help us a lot.
 - **Clusters** (Raft) have no pre-vote, no leadership transfer, and unencrypted transport. Try them on a private network only.
-
-The complete list, each with the plan to remove it, is the *limits register* in [`PHASES.md`](PHASES.md).
 
 ## Install
 

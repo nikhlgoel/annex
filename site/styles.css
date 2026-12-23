@@ -1,6 +1,5 @@
 /* Annex — project site
-   Palette and type deliberately match docs/annex-project-page.html so the
-   site, the build sheet and the README read as one artifact. */
+   Palette and type of the project site. */
 
 :root {
   --ground: #eef2f1;
