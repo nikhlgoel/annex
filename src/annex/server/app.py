@@ -29,8 +29,10 @@ from typing import Any
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import __version__
@@ -399,6 +401,15 @@ def create_app(
             for e in exc.errors()
         ]
         return JSONResponse(status_code=422, content={"error": "ValidationError", "detail": errors})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        # FastAPI answers a body its JSON parser gives up on with a bare "error parsing the body"; how deep that
+        # is differs between Python versions, so give it the same shape as every other refusal
+        if isinstance(exc.__cause__, RecursionError):
+            content = {"error": "ValidationError", "detail": "request body is nested too deeply"}
+            return JSONResponse(status_code=400, content=content)
+        return await http_exception_handler(request, exc)
 
     @app.exception_handler(AnnexError)
     async def engine_error(_request: Request, exc: AnnexError):

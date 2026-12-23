@@ -65,6 +65,16 @@ def nested(op: str, depth: int) -> dict:
     return spec
 
 
+def post_deep_filter(client, op: str, depth: int):
+    """Send ``nested(op, depth)`` as text: the client's own JSON encoder cannot go this deep before Python 3.12."""
+    head, tail = ('{"$not":', "}") if op == "$not" else ('{"' + op + '":[', "]}")
+    spec = head * depth + '{"a":1}' + tail * depth
+    body = '{"vector":[1,0,0,0],"filter":' + spec + "}"
+    return client.post(
+        "/v1/collections/c/search", content=body, headers={"content-type": "application/json"}
+    )
+
+
 @pytest.mark.parametrize("op", ["$and", "$or", "$not"])
 def test_filter_nesting_is_bounded(op):
     assert compile_filter(nested(op, MAX_DEPTH))({"a": 1}) is not None  # real depth is fine
@@ -93,11 +103,19 @@ def test_http_search_with_a_malformed_filter_is_a_400(client, spec):
 @pytest.mark.parametrize("op", ["$and", "$or", "$not"])
 @pytest.mark.parametrize("depth", [MAX_DEPTH + 1, 600, 1000])
 def test_http_search_with_a_deep_filter_is_a_400(client, op, depth):
-    r = client.post(
-        "/v1/collections/c/search", json={"vector": [1, 0, 0, 0], "filter": nested(op, depth)}
-    )
+    r = post_deep_filter(client, op, depth)
     assert r.status_code == 400, r.text[:200]
-    assert r.json()["error"] == "QueryError"
+    # Python 3.10 and 3.11 cannot parse the deepest of these, so the body is refused before the filter is read
+    assert r.json()["error"] in ("QueryError", "ValidationError")
+    if depth == MAX_DEPTH + 1:
+        assert r.json()["error"] == "QueryError"
+
+
+@pytest.mark.parametrize("op", ["$and", "$not"])
+def test_http_body_too_deep_to_parse_is_refused_like_any_other_bad_request(client, op):
+    r = post_deep_filter(client, op, 100_000)  # beyond every supported interpreter's JSON parser
+    assert r.status_code == 400, r.text[:200]
+    assert r.json() == {"error": "ValidationError", "detail": "request body is nested too deeply"}
 
 
 # ------------------------------------------------------------------------ create: conflicts

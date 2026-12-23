@@ -8,6 +8,10 @@ do.
 
 ## [Unreleased]
 
+### Fixed
+- HTTP: a request body nested too deeply to parse is refused with `{"error": "ValidationError"}` like other
+  bad requests (Python 3.10 and 3.11 reach that limit after a few hundred levels of filter).
+
 ### Repository
 - The repository holds the project only: code, tests, user documentation and the legal files. Research notes, raw
   benchmark outputs and working records are kept outside it; record numbers such as R22 or L17 refer to those.
