@@ -167,7 +167,11 @@ Residual side channels, not closed:
 * **Version numbers** (closed in T041). A scoped write now carries its scope's own
   serial as its version (`_sv`: 1, 2, 3 ... counting only that scope's writes), and a scoped
   caller is no longer shown the collection-wide commit sequence, so the gaps that
-  showed other tenants' write volume are gone. A crash can skip up to 64 serials of the
+  showed other tenants' write volume are gone. Two places still show it and are open:
+  a certificate's `snapshot` and a bundle's `born` values (limit L9 in
+  `docs/PHASES.md`). An erasure receipt showed it too (`seq`) until 2026-12-16; a
+  scoped caller's receipt now leaves out `seq`, `redacted_snapshots`,
+  `files_rewritten` and `files_shredded`, which describe the whole collection. A crash can skip up to 64 serials of the
   scope that crashed (numbers are reserved from disk in blocks), which shows nothing about
   anyone else. The serial file names scopes by keyed digest, never in clear, so it holds no tenant identifier an
   erasure should have removed. Records written before this change keep their old version until rewritten.
@@ -187,13 +191,19 @@ A principal may carry optional `limits` (flags of `annex principal new`):
 `--max-k`. The first two are token buckets that start full and refill
 continuously; over the limit the HTTP server answers 429 with `Retry-After` (MCP
 returns an error result with `retry_after_s`). A batch larger than the whole
-per-minute write allowance can never succeed and is refused with 413.
+per-minute write allowance can never succeed and is refused with 413. A
+promotion is a write and is charged one record (HTTP and MCP; it was free until
+2026-12-16). Deletes, erasures and `memory_mark_used` are charged only as requests
+(limit L38).
 `--max-records` is a quota on live records, counted per owner (the author, or the
 promoter for a promoted copy); the check and the write happen under the
 collection lock, so concurrent writers cannot exceed it. A cluster principal
 cannot be given `requests_per_minute`, because replication shares the request
-path (a configuration error). Limits apply to HTTP, MCP and library callers that
-use `ScopedCollection`. Evidence: `benchmarks/experiments/RESULTS.md`, R12.
+path (a configuration error). The record quota applies to every caller of
+`ScopedCollection`, HTTP, MCP and library alike; the two rates and `--max-k` are
+applied by the HTTP and MCP servers, so a library caller that uses `ScopedCollection`
+directly applies them itself (`RateLimiter.charge`). Evidence:
+`benchmarks/experiments/RESULTS.md`, R12.
 
 What they do not do: the quota bounds the number of records, not their bytes; a
 rate token is not refunded when a write is later rejected; limits are per
@@ -209,8 +219,8 @@ use `ScopedCollection`.
 
 `annex mcp` serves one principal's view of a database to an agent over stdio
 (newline-delimited JSON-RPC 2.0, hand-written, no extra dependency). It exposes
-five tools: `memory_search`, `memory_get`, `memory_write`, `memory_delete` and
-`memory_promote`.
+eight tools: `memory_search`, `memory_get`, `memory_write`, `memory_delete`,
+`memory_promote`, `memory_supersede`, `memory_history` and `memory_mark_used`.
 
 ```
 annex principal new agent1 --write user:alice --read user:alice --file principals.json
@@ -227,8 +237,8 @@ Trust model:
   where other users' `ps` would show it. Every call goes through the same scope
   checks as the HTTP server.
 * **The tool list cannot change under the client.** Descriptors are constants in
-  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` (now 2, since the tools gained
-  source-class and time arguments) and a pinned SHA-256 digest. The
+  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` (now 4) and a pinned SHA-256
+  digest. The
   list is byte-identical for every principal, in read-only mode and whatever the
   database holds, and a golden test fails if a descriptor changes without a
   version bump. A stored record therefore cannot poison a tool description, and a
@@ -262,14 +272,19 @@ Bodies over `ANNEX_MAX_BODY_BYTES` (32 MiB by default) are refused with 413,
 whether declared or streamed. Records are refused before any write when metadata
 is nested deeper than 32 levels, exceeds 1 MiB as JSON, or holds NaN/Infinity
 (strict JSON only), when text exceeds 1 Mi characters, or when an id exceeds 4,096
-characters or contains `.`/`..` path segments. Validation errors never echo the
-offending input. `/health` reveals only status and version.
+characters or contains `.`/`..` path segments. Schema validation errors (422)
+never echo the offending input; an engine refusal (400) may quote part of it back
+to the caller that sent it (an id, a scope, a pattern). `/health` reveals only status
+and version.
 
 ### The `$regex` filter
 
 `$regex` does not run Python's backtracking `re`. A linear-time matcher with a
 per-query work budget runs it, so a hostile pattern cannot hold a request for
-hours. Its accepted language must never be larger than `re`'s and it must agree
+hours. Until 2026-12-16 the budget was per pattern, so a filter of many patterns
+had many budgets, and steps already cached were charged on every document, so a
+long scan by a principal with a prefix read scope (a `$regex` the engine adds)
+could be refused; both are fixed (`tests/test_security_hunt.py`). Its accepted language must never be larger than `re`'s and it must agree
 with `re` wherever it accepts. A differential campaign (40,000 random patterns,
 284,856 pattern-text comparisons, 0 mismatches) found no disagreement, but a
 review of the parser then found three defects the generator could not reach:
@@ -303,6 +318,26 @@ Rust kernel's dependencies are audited on the same schedule.
 
 - A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41); the schedule explorer in `benchmarks/experiments/hunt/raft_explore.py` is the standing check.
 - A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error. All replicas still share one cluster credential (a holder can impersonate any member's name; per-node keys are not built).
+
+## Lock and security audit (2026-12-16)
+
+Every lock, the order the code takes them in and the rules for contributors are in `docs/CONCURRENCY.md`. Fixed, each
+with a test that fails on the code before (`tests/test_lock_hunt.py`, `tests/test_security_hunt.py`):
+
+- A promotion read its source outside the collection lock, and an erasure looked for promoted copies outside it: a
+  promotion racing an erasure could leave a copy of the erased record (R19). Both now run in one hold of the lock.
+- On a case-insensitive filesystem (Windows, macOS) a collection name differing only in case (`M` for `m`) opened a
+  second `Collection` on the same files, so acknowledged writes were lost on reopen, and passed a principal's
+  `--collections` check made for the other spelling. A name is now used only in its exact on-disk spelling.
+- A collection handle kept after its `Database` closed could still write the manifest and the log of a directory that
+  another `Database` held by then, losing that holder's data. A closed store writes nothing.
+- `annex principal new` followed a symlink planted at `principals.json.tmp` and renamed it into place as the principals
+  file. The temporary file is now always created new, without following links.
+- A scoped erasure receipt, promotion budgets and the regex budget: above.
+
+Open items found by the audit are L31 to L40 in `docs/PHASES.md`; the main one for operators is L36 (new database, collection and data
+directories are created owner-only, mode 0700, since T099, and the files inside 0600 whatever the umask, since T109.
+A database made before that change keeps its old modes: run `chmod 700` on its root (opening one whose root is reachable by group or others logs a warning saying so); a directory you create yourself keeps your mode).
 
 ## Signing keys (certificates)
 

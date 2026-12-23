@@ -1,0 +1,22 @@
+# uptime at start:  09:14:11 up 35 min,  1 user,  load average: 1.94, 2.36, 1.99
+## round 1 kernel old; gate: quiet (busy 0.16 cores) after 3 s
+{"label": "old", "kernel": "/home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 6.505, "add_digest": "17850699d9174e19", "bulk_1thread_s": 3.965, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.621, "bulk_all_digest": "dc780244e5831cb3"}
+## round 1 kernel new; gate: quiet (busy 0.00 cores) after 3 s
+{"label": "new", "kernel": "/home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 5.812, "add_digest": "17850699d9174e19", "bulk_1thread_s": 4.044, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.616, "bulk_all_digest": "dc780244e5831cb3"}
+## round 2 kernel old; gate: quiet (busy 0.01 cores) after 3 s
+{"label": "old", "kernel": "/home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 5.897, "add_digest": "17850699d9174e19", "bulk_1thread_s": 3.886, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.629, "bulk_all_digest": "dc780244e5831cb3"}
+## round 2 kernel new; gate: quiet (busy 0.00 cores) after 3 s
+{"label": "new", "kernel": "/home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 5.797, "add_digest": "17850699d9174e19", "bulk_1thread_s": 3.758, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.596, "bulk_all_digest": "dc780244e5831cb3"}
+## round 3 kernel old; gate: quiet (busy 0.02 cores) after 3 s
+{"label": "old", "kernel": "/home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 6.266, "add_digest": "17850699d9174e19", "bulk_1thread_s": 4.131, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.661, "bulk_all_digest": "dc780244e5831cb3"}
+## round 3 kernel new; gate: quiet (busy 0.00 cores) after 3 s
+{"label": "new", "kernel": "/home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 6.517, "add_digest": "17850699d9174e19", "bulk_1thread_s": 4.127, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.666, "bulk_all_digest": "dc780244e5831cb3"}
+## round 4 kernel old; gate: quiet (busy 0.08 cores) after 3 s
+{"label": "old", "kernel": "/home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 6.305, "add_digest": "17850699d9174e19", "bulk_1thread_s": 4.211, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.682, "bulk_all_digest": "dc780244e5831cb3"}
+## round 4 kernel new; gate: quiet (busy 0.00 cores) after 3 s
+{"label": "new", "kernel": "/home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 6.227, "add_digest": "17850699d9174e19", "bulk_1thread_s": 4.279, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.748, "bulk_all_digest": "dc780244e5831cb3"}
+## round 5 kernel old; gate: quiet (busy 0.01 cores) after 3 s
+{"label": "old", "kernel": "/home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 5.872, "add_digest": "17850699d9174e19", "bulk_1thread_s": 3.878, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.623, "bulk_all_digest": "dc780244e5831cb3"}
+## round 5 kernel new; gate: quiet (busy 0.01 cores) after 3 s
+{"label": "new", "kernel": "/home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py", "add_s": 5.69, "add_digest": "17850699d9174e19", "bulk_1thread_s": 3.762, "bulk_1thread_digest": "dc780244e5831cb3", "bulk_all_s": 0.605, "bulk_all_digest": "dc780244e5831cb3"}
+# uptime at end:  09:19:09 up 40 min,  1 user,  load average: 1.72, 2.19, 2.02

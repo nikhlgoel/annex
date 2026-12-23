@@ -20,6 +20,8 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::{self, AtomicU64, AtomicUsize};
+use std::sync::{Mutex, PoisonError};
 
 use crate::core::{canon_distance, canon_gather, Metric};
 
@@ -140,6 +142,8 @@ pub enum GraphError {
     RowOutOfBounds { key: u32, rows: usize },
     /// A vector or matrix has the wrong length.
     Shape(String),
+    /// A worker thread of a batch search panicked (the message it panicked with).
+    Worker(String),
 }
 
 impl core::fmt::Display for GraphError {
@@ -150,6 +154,7 @@ impl core::fmt::Display for GraphError {
                 write!(f, "key {key} is outside the matrix of {rows} rows")
             }
             GraphError::Shape(s) => write!(f, "{s}"),
+            GraphError::Worker(s) => write!(f, "a batch search thread panicked: {s}"),
         }
     }
 }
@@ -162,7 +167,7 @@ struct Dist(f64);
 
 impl PartialEq for Dist {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        self.cmp(other) == Ordering::Equal
     }
 }
 impl Eq for Dist {}
@@ -173,7 +178,9 @@ impl PartialOrd for Dist {
 }
 impl Ord for Dist {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.0.partial_cmp(&other.0).unwrap_or(Ordering::Equal)
+        // NaN ranks after every number, and level with itself: calling it equal to everything is not a total order,
+        // and Rust's sort panics on that. Numbers compare as before (-0.0 == 0.0), so no finite answer changes.
+        self.0.partial_cmp(&other.0).unwrap_or_else(|| self.0.is_nan().cmp(&other.0.is_nan()))
     }
 }
 
@@ -219,8 +226,21 @@ pub struct Graph {
     max_level: i32,
     /// One more than the largest key ever added: the matrix must have at least that many rows.
     high: usize,
-    distance_calls: u64,
+    /// Distances evaluated since creation. Atomic because searches share the graph and each adds its count when it ends;
+    /// a write holds the graph alone and counts through `get_mut`, a plain integer.
+    distance_calls: AtomicU64,
+    /// Visited marks of the writes, which hold the graph alone.
     visits: Visits,
+    /// Visited marks lent to searches, which share the graph and so cannot use `visits`: one set per search running at
+    /// once, kept between searches because a new set is a zeroed vector as long as the graph.
+    search_visits: Mutex<Vec<Visits>>,
+    /// The 8-bit copy the layer-0 walk may skip exact distances with (S5), when enabled. Every write of a row goes
+    /// through `add`, `add_batch` or `purge`, which re-encode it here.
+    #[cfg(feature = "s5")]
+    codes: Option<crate::lvq8::Lvq8>,
+    /// Exact distances skipped by searches since creation.
+    #[cfg(feature = "s5")]
+    skipped: AtomicU64,
 }
 
 /// Rows per batch when a candidate is measured against the chosen neighbours: one quad of the AVX2 kernel.
@@ -639,6 +659,65 @@ where
     (slots.into_iter().map(|t| t.expect("every index was worked")).collect(), total)
 }
 
+/// Threads a batch search uses at most, whatever it is asked for.
+pub const MAX_SEARCH_THREADS: usize = 64;
+
+/// `work(i)` for `i` in `0..n` on `workers` threads, the results in index order. The indices are handed out in chunks
+/// through one counter, so a thread that drew cheap queries takes more. A thread that panics does not take the caller
+/// down: every thread is joined, and the first panic comes back as the error, with its message.
+fn try_parallel<T, F>(n: usize, workers: usize, work: F) -> Result<Vec<T>, String>
+where
+    T: Send,
+    F: Fn(usize) -> T + Sync,
+{
+    let workers = workers.clamp(1, n.max(1));
+    if workers == 1 {
+        return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (0..n).map(&work).collect()
+        }))
+        .map_err(|p| panic_message(p.as_ref()));
+    }
+    // about sixteen chunks per thread: few trips to the counter, and the last chunks small enough to even out the end
+    let chunk = (n / (workers * 16)).clamp(1, 64);
+    let next = AtomicUsize::new(0);
+    let parts: Vec<std::thread::Result<Vec<(usize, T)>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let (next, work) = (&next, &work);
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    loop {
+                        let start = next.fetch_add(chunk, atomic::Ordering::Relaxed);
+                        if start >= n {
+                            break;
+                        }
+                        for i in start..(start + chunk).min(n) {
+                            out.push((i, work(i)));
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        // joined here, every one of them, so the scope itself never panics on a worker's behalf
+        handles.into_iter().map(|h| h.join()).collect()
+    });
+    let mut slots: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    for part in parts {
+        for (i, t) in part.map_err(|p| panic_message(p.as_ref()))? {
+            slots[i] = Some(t);
+        }
+    }
+    Ok(slots.into_iter().map(|t| t.expect("every index was worked")).collect())
+}
+
+fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
 impl Graph {
     /// An empty graph over `dim`-dimensional rows.
     pub fn new(
@@ -664,8 +743,78 @@ impl Graph {
             entry: None,
             max_level: -1,
             high: 0,
-            distance_calls: 0,
+            distance_calls: AtomicU64::new(0),
             visits: Visits::new(),
+            search_visits: Mutex::new(Vec::new()),
+            #[cfg(feature = "s5")]
+            codes: None,
+            #[cfg(feature = "s5")]
+            skipped: AtomicU64::new(0),
+        }
+    }
+
+    // ------------------------------------------------------------------ the 8-bit copy (S5)
+    /// Encode `data` and use the copy in searches from now on; `false` if this kernel was built without the feature.
+    pub fn enable_codes(&mut self, data: &[f32]) -> Result<bool, GraphError> {
+        self.check(data, None)?;
+        #[cfg(feature = "s5")]
+        {
+            self.codes = Some(crate::lvq8::Lvq8::build(data, self.dim, self.metric));
+        }
+        Ok(cfg!(feature = "s5"))
+    }
+
+    /// Drop the copy; searches compute every distance again.
+    pub fn disable_codes(&mut self) {
+        #[cfg(feature = "s5")]
+        {
+            self.codes = None;
+        }
+    }
+
+    /// Whether an 8-bit copy of the vectors is held.
+    pub fn has_codes(&self) -> bool {
+        #[cfg(feature = "s5")]
+        return self.codes.is_some();
+        #[cfg(not(feature = "s5"))]
+        false
+    }
+
+    /// Exact distances searches have skipped because of the copy.
+    pub fn codes_skipped(&self) -> u64 {
+        #[cfg(feature = "s5")]
+        return self.skipped.load(atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "s5"))]
+        0
+    }
+
+    /// Re-encode row `key` from `data` (the caller has checked that the matrix holds it).
+    #[cfg_attr(not(feature = "s5"), allow(unused_variables))]
+    fn refresh_code(&mut self, data: &[f32], key: u32) {
+        #[cfg(feature = "s5")]
+        if let Some(codes) = &mut self.codes {
+            let at = key as usize * self.dim;
+            codes.set_row(key, &data[at..at + self.dim]);
+        }
+    }
+
+    /// Stop trusting the code of `key` until the row is encoded again: call before the row's vector changes.
+    #[cfg_attr(not(feature = "s5"), allow(unused_variables))]
+    pub fn forget_code(&mut self, key: u32) {
+        #[cfg(feature = "s5")]
+        if let Some(codes) = &mut self.codes {
+            codes.forget_row(key);
+        }
+    }
+
+    /// Overwrite the code of `key` with that of a wiped row: the code is a copy of the vector, so erasure covers it.
+    #[cfg_attr(not(feature = "s5"), allow(unused_variables))]
+    fn wipe_code(&mut self, key: u32) {
+        #[cfg(feature = "s5")]
+        if let Some(codes) = &mut self.codes {
+            if (key as usize) < codes.rows() {
+                codes.set_row(key, &vec![0.0; self.dim]);
+            }
         }
     }
 
@@ -696,7 +845,7 @@ impl Graph {
     }
     /// Distances evaluated since creation (the same accounting as the Python index).
     pub fn distance_calls(&self) -> u64 {
-        self.distance_calls
+        self.distance_calls.load(atomic::Ordering::Relaxed)
     }
     /// Whether `key` has a node.
     pub fn contains(&self, key: u32) -> bool {
@@ -784,6 +933,7 @@ impl Graph {
     pub fn add(&mut self, data: &[f32], key: u32, level: usize) -> Result<(), GraphError> {
         self.check(data, Some(key))?;
         prof!(ADD, 1);
+        self.refresh_code(data, key);
         if self.contains(key) {
             self.detach(data, key);
         }
@@ -905,6 +1055,9 @@ impl Graph {
         if let Some(&most) = keys.iter().max() {
             self.check(data, Some(most))?;
         }
+        for &k in keys {
+            self.refresh_code(data, k);
+        }
         let threads = resolve_threads(threads);
         let mut scratch: Vec<Visits> = (0..threads).map(|_| Visits::new()).collect();
         let mut i = 0;
@@ -965,7 +1118,7 @@ impl Graph {
             };
             run_parallel(nb, scratch, |i, visits, calls| plan_point(&view, visits, calls, i))
         };
-        self.distance_calls += calls;
+        *self.distance_calls.get_mut() += calls;
         // 2. the points' own links
         for (i, plan) in plans.iter().enumerate() {
             for (lv, list) in plan.iter().enumerate() {
@@ -1006,7 +1159,7 @@ impl Graph {
                 }
                 list
             });
-            self.distance_calls += calls;
+            *self.distance_calls.get_mut() += calls;
             for ((t, _), list) in groups.iter().zip(lists) {
                 self.links[lv][*t as usize] = list;
             }
@@ -1112,6 +1265,8 @@ impl Graph {
     /// heuristic as insertion. The caller wipes the vector afterwards: the distances below need it.
     pub fn purge(&mut self, data: &[f32], key: u32) -> Result<(), GraphError> {
         self.check(data, None)?;
+        // before the lookup: a key with no node still has its row wiped by the caller, so its code must go too
+        self.wipe_code(key);
         self.level_of(key)?;
         self.detach(data, key);
         let k = key as usize;
@@ -1130,7 +1285,7 @@ impl Graph {
     /// `(distance(a, key), key)` for each of `keys`, in order.
     fn dists_from(&mut self, data: &[f32], a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
         let rows = self.rows(data);
-        dists_from_core(rows, &mut self.distance_calls, a, keys)
+        dists_from_core(rows, self.distance_calls.get_mut(), a, keys)
     }
 
     /// Single-entry greedy walk used on the upper layers.
@@ -1143,7 +1298,7 @@ impl Graph {
         level: usize,
     ) -> (u32, f64) {
         let rows = self.rows(data);
-        greedy_descend_core(rows, &self.links[level], &mut self.distance_calls, q, ep, ep_dist)
+        greedy_descend_core(rows, &self.links[level], self.distance_calls.get_mut(), q, ep, ep_dist)
     }
 
     /// Beam search on one layer (a port of `_search_layer`). Nodes that are deleted (when asked) or
@@ -1165,7 +1320,7 @@ impl Graph {
             &self.links[level],
             &self.deleted,
             &mut self.visits,
-            &mut self.distance_calls,
+            self.distance_calls.get_mut(),
             q,
             entries,
             ef,
@@ -1176,18 +1331,19 @@ impl Graph {
 
     /// Layer-0 beam search that only evaluates nodes passing the filter (ACORN-1), a port of
     /// `_search_layer_filtered`. May return fewer than `ef` results when the allowed set is sparse.
+    #[allow(clippy::too_many_arguments)]
     fn search_layer_filtered(
-        &mut self,
+        &self,
         data: &[f32],
         q: &[f32],
         entries: &[(f64, u32)],
         ef: usize,
         allow: &mut Allow<'_>,
+        calls: &mut u64,
     ) -> Vec<(f64, u32)> {
         let (dim, metric, want, budget) = (self.dim, self.metric, self.m, self.m_max0);
         let layer = &self.links[0];
         let deleted = &self.deleted;
-        let calls = &mut self.distance_calls;
         let mut verdict: HashMap<u32, bool> = HashMap::new();
         let mut ok = |n: u32, allow: &mut Allow<'_>| -> bool {
             *verdict.entry(n).or_insert_with(|| !deleted[n as usize] && allow.ok(n))
@@ -1272,14 +1428,29 @@ impl Graph {
         m: usize,
     ) -> Vec<u32> {
         let rows = self.rows(data);
-        select_neighbors_core(rows, &mut self.distance_calls, base, candidates, m)
+        select_neighbors_core(rows, self.distance_calls.get_mut(), base, candidates, m)
     }
 
     // ------------------------------------------------------------------ query
+    /// Lend a set of visited marks to a search.
+    fn lend_visits(&self) -> Visits {
+        let mut pool = self.search_visits.lock().unwrap_or_else(PoisonError::into_inner);
+        pool.pop().unwrap_or_else(Visits::new)
+    }
+
+    /// Take back the marks a search used (one that unwinds drops its set instead: the pool only saves allocations).
+    fn take_back(&self, visits: Visits) {
+        self.search_visits.lock().unwrap_or_else(PoisonError::into_inner).push(visits);
+    }
+
     /// The `k` nearest accepted nodes to `q` as `(key, canonical distance)`, ascending by
     /// `(distance, key)`. `ef` is raised to `k`; `acorn` selects the filtered walk.
+    ///
+    /// Reads the graph through a shared reference, so any number of searches can run at once: the visited marks are
+    /// lent from a pool and the distance count is kept here and added to the graph's when the walk ends. The walk and
+    /// its order are those of a search that held the graph alone, so the results are the same bits.
     pub fn search(
-        &mut self,
+        &self,
         data: &[f32],
         q: &[f32],
         k: usize,
@@ -1296,6 +1467,15 @@ impl Graph {
             )));
         }
         prof!(QUERY, 1);
+        #[cfg(feature = "s5")]
+        if let Some(codes) = &self.codes {
+            if !acorn || matches!(allow, Allow::All) {
+                let mut stats = crate::lvq8::SkipStats::default();
+                let found = self.search_lvq8(data, codes, q, k, ef, allow, &mut stats)?;
+                self.skipped.fetch_add(stats.skipped, atomic::Ordering::Relaxed);
+                return Ok(found);
+            }
+        }
         let Some(first_ep) = self.entry else {
             return Ok(Vec::new());
         };
@@ -1303,23 +1483,91 @@ impl Graph {
             return Ok(Vec::new());
         }
         let ef = ef.max(k);
+        let rows = self.rows(data);
+        let mut calls = 0u64;
         let mut ep = first_ep;
         let mut ep_dist = self.dist(data, q, ep);
         let mut lv = self.max_level;
         while lv > 0 {
-            (ep, ep_dist) = self.greedy_descend(data, q, ep, ep_dist, lv as usize);
+            (ep, ep_dist) =
+                greedy_descend_core(rows, &self.links[lv as usize], &mut calls, q, ep, ep_dist);
             lv -= 1;
         }
         let mut found = if acorn && !matches!(allow, Allow::All) {
-            self.search_layer_filtered(data, q, &[(ep_dist, ep)], ef, allow)
+            self.search_layer_filtered(data, q, &[(ep_dist, ep)], ef, allow, &mut calls)
         } else {
-            self.search_layer(data, q, &[(ep_dist, ep)], ef, 0, allow, true)
+            let mut visits = self.lend_visits();
+            let found = search_layer_core(
+                rows,
+                &self.links[0],
+                &self.deleted,
+                &mut visits,
+                &mut calls,
+                q,
+                &[(ep_dist, ep)],
+                ef,
+                allow,
+                true,
+            );
+            self.take_back(visits);
+            found
         };
+        self.distance_calls.fetch_add(calls, atomic::Ordering::Relaxed);
         found.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
         found.truncate(k);
         Ok(found.into_iter().map(|(d, key)| (key, d)).collect())
     }
+
+    /// `search` for each row of `queries` (row-major, `dim` wide), on `threads` threads (0: the machine's, never more
+    /// than the queries or [`MAX_SEARCH_THREADS`]). Row `i` of the answer is what `search` returns for row `i` with the
+    /// same arguments, bit for bit: each row is one `search` call, and the threads only change which call runs where.
+    /// The shapes and the matrix are checked once, before any thread starts. A callable filter has no place here (it
+    /// would need the GIL on every thread); a mask does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_batch(
+        &self,
+        data: &[f32],
+        queries: &[f32],
+        k: usize,
+        ef: usize,
+        mask: Option<&[bool]>,
+        acorn: bool,
+        threads: usize,
+    ) -> Result<Vec<Vec<(u32, f64)>>, GraphError> {
+        self.check(data, None)?;
+        if !queries.len().is_multiple_of(self.dim) {
+            return Err(GraphError::Shape(format!(
+                "{} query values are not a whole number of {}-d rows",
+                queries.len(),
+                self.dim
+            )));
+        }
+        let n = queries.len() / self.dim;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let workers = if threads == 0 {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        } else {
+            threads
+        }
+        .clamp(1, MAX_SEARCH_THREADS)
+        .min(n);
+        let one = |i: usize| {
+            let q = &queries[i * self.dim..(i + 1) * self.dim];
+            match mask {
+                Some(m) => self.search(data, q, k, ef, &mut Allow::Mask(m), acorn),
+                None => self.search(data, q, k, ef, &mut Allow::All, acorn),
+            }
+        };
+        try_parallel(n, workers, one).map_err(GraphError::Worker)?.into_iter().collect()
+    }
 }
+
+// S5 prototype (limit L43): the layer-0 search with the lossless 8-bit skip. Off unless the  feature is on.
+#[cfg(feature = "s5")]
+#[path = "lvq8_search.rs"]
+mod lvq8_search;
 
 #[cfg(test)]
 mod tests {
@@ -1787,7 +2035,7 @@ mod tests {
 
     #[test]
     fn search_with_a_wide_beam_finds_the_exact_nearest_neighbours() {
-        let (mut g, data) = build(400, 12);
+        let (g, data) = build(400, 12);
         for qi in (0..400).step_by(37) {
             let q = &data[qi * 12..(qi + 1) * 12];
             let got = g.search(&data, q, 5, 200, &mut Allow::All, false).unwrap();
@@ -1840,7 +2088,7 @@ mod tests {
 
     #[test]
     fn a_mask_and_a_callback_agree() {
-        let (mut g, data) = build(300, 8);
+        let (g, data) = build(300, 8);
         let mask: Vec<bool> = (0..300u32).map(|k| k.is_multiple_of(3)).collect();
         let q = data[5 * 8..6 * 8].to_vec();
         let a = g.search(&data, &q, 8, 60, &mut Allow::Mask(&mask), false).unwrap();
@@ -1852,11 +2100,160 @@ mod tests {
 
     #[test]
     fn a_matrix_with_too_few_rows_is_refused_not_read() {
-        let (mut g, data) = build(50, 8);
+        let (g, data) = build(50, 8);
         let short = &data[..40 * 8];
         assert!(matches!(
             g.search(short, &data[..8], 3, 20, &mut Allow::All, false),
             Err(GraphError::RowOutOfBounds { .. })
         ));
+    }
+
+    /// A search's results as bits, so that equal means the same keys in the same order with the same `f64` scores.
+    fn bits(found: &[(u32, f64)]) -> Vec<(u32, u64)> {
+        found.iter().map(|&(k, d)| (k, d.to_bits())).collect()
+    }
+
+    #[test]
+    fn searches_on_many_threads_at_once_give_the_sequential_results_and_counts() {
+        // the graph is searched through a shared reference from several threads at once
+        fn shared<T: Send + Sync>() {}
+        shared::<Graph>();
+        let (dim, n, nq, threads) = (16, 2000, 64, 8);
+        let (mut g, data) = build(n, dim);
+        g.remove(17).unwrap();
+        g.purge(&data, 33).unwrap();
+        let queries = matrix(nq, dim, 99);
+        let mask: Vec<bool> = (0..n as u32).map(|k| !k.is_multiple_of(3)).collect();
+        let run = |g: &Graph, i: usize| -> Vec<Vec<(u32, u64)>> {
+            let q = &queries[i * dim..(i + 1) * dim];
+            let mut odd = |k: u32| k % 2 == 1;
+            let mut fifth = |k: u32| !k.is_multiple_of(5);
+            vec![
+                bits(&g.search(&data, q, 10, 50, &mut Allow::All, false).unwrap()),
+                bits(&g.search(&data, q, 10, 50, &mut Allow::Mask(&mask), false).unwrap()),
+                bits(&g.search(&data, q, 10, 50, &mut Allow::Callback(&mut odd), false).unwrap()),
+                bits(&g.search(&data, q, 10, 50, &mut Allow::Callback(&mut fifth), true).unwrap()),
+            ]
+        };
+        let before = g.distance_calls();
+        let want: Vec<_> = (0..nq).map(|i| run(&g, i)).collect();
+        let per_pass = g.distance_calls() - before;
+        assert!(per_pass > 0);
+        let g = &g;
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|t| {
+                    // each thread starts at a different query, so that different searches overlap
+                    s.spawn(move || {
+                        (0..nq)
+                            .map(|j| (j + 8 * t) % nq)
+                            .map(|i| (i, run(g, i)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for h in handles {
+                for (i, got) in h.join().unwrap() {
+                    assert_eq!(got, want[i], "query {i}");
+                }
+            }
+        });
+        assert_eq!(g.distance_calls() - before, per_pass * (1 + threads as u64));
+        let kept = g.search_visits.lock().unwrap().len();
+        assert!((1..=threads).contains(&kept), "{kept} sets of marks kept");
+    }
+
+    #[test]
+    fn marks_lent_to_a_search_on_a_smaller_graph_serve_a_search_on_the_grown_one() {
+        let dim = 8;
+        let data = matrix(1000, dim, 7);
+        let (full, _) = build(1000, dim);
+        let mut grown = Graph::new(dim, Metric::L2, 8, 16, 40);
+        for key in 0..100u32 {
+            grown.add(&data, key, level_for(key)).unwrap();
+        }
+        let q = &data[3 * dim..4 * dim];
+        assert_eq!(grown.search(&data, q, 5, 40, &mut Allow::All, false).unwrap().len(), 5);
+        for key in 100..1000u32 {
+            grown.add(&data, key, level_for(key)).unwrap();
+        }
+        for i in 0..50 {
+            let q = &data[i * dim..(i + 1) * dim];
+            assert_eq!(
+                bits(&grown.search(&data, q, 10, 60, &mut Allow::All, false).unwrap()),
+                bits(&full.search(&data, q, 10, 60, &mut Allow::All, false).unwrap()),
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_search_is_the_searches_one_by_one_bit_for_bit() {
+        let (dim, n, nq) = (16, 1500, 70);
+        let (mut g, data) = build(n, dim);
+        for key in [3u32, 17, 400, 999] {
+            g.remove(key).unwrap();
+        }
+        g.purge(&data, 33).unwrap();
+        g.purge(&data, 0).unwrap();
+        let queries = matrix(nq, dim, 5);
+        let mask: Vec<bool> = (0..n as u32).map(|k| !k.is_multiple_of(4)).collect();
+        for (mask, acorn) in [(None, false), (Some(&mask[..]), false), (Some(&mask[..]), true)] {
+            let before = g.distance_calls();
+            let want: Vec<_> = (0..nq)
+                .map(|i| {
+                    let q = &queries[i * dim..(i + 1) * dim];
+                    let found = match mask {
+                        Some(m) => g.search(&data, q, 10, 40, &mut Allow::Mask(m), acorn),
+                        None => g.search(&data, q, 10, 40, &mut Allow::All, acorn),
+                    };
+                    bits(&found.unwrap())
+                })
+                .collect();
+            let per_pass = g.distance_calls() - before;
+            for threads in [1, 3, 0, 500] {
+                let before = g.distance_calls();
+                let got = g.search_batch(&data, &queries, 10, 40, mask, acorn, threads).unwrap();
+                let got: Vec<_> = got.iter().map(|r| bits(r)).collect();
+                assert_eq!(got, want, "mask {} acorn {acorn} threads {threads}", mask.is_some());
+                assert_eq!(g.distance_calls() - before, per_pass, "threads {threads}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_search_checks_its_shapes_before_it_starts() {
+        let (g, data) = build(50, 8);
+        assert_eq!(g.search_batch(&data, &[], 3, 20, None, false, 0), Ok(Vec::new()));
+        assert!(matches!(
+            g.search_batch(&data, &data[..12], 3, 20, None, false, 0),
+            Err(GraphError::Shape(_))
+        ));
+        assert!(matches!(
+            g.search_batch(&data[..40 * 8], &data[..16], 3, 20, None, false, 0),
+            Err(GraphError::RowOutOfBounds { .. })
+        ));
+        let empty = Graph::new(8, Metric::L2, 8, 16, 40);
+        assert_eq!(
+            empty.search_batch(&data, &data[..16], 3, 20, None, false, 2),
+            Ok(vec![Vec::new(), Vec::new()])
+        );
+    }
+
+    #[test]
+    fn a_parallel_map_keeps_the_order_and_reports_a_panic_after_joining_every_thread() {
+        for workers in [1, 2, 7, 64] {
+            let got = try_parallel(1000, workers, |i| i * 3).unwrap();
+            assert_eq!(got, (0..1000).map(|i| i * 3).collect::<Vec<_>>(), "{workers} workers");
+            let done = AtomicUsize::new(0);
+            let err = try_parallel(1000, workers, |i| {
+                if i == 637 {
+                    panic!("query {i} went wrong");
+                }
+                done.fetch_add(1, atomic::Ordering::Relaxed);
+            })
+            .unwrap_err();
+            assert_eq!(err, "query 637 went wrong", "{workers} workers");
+        }
+        assert_eq!(try_parallel(0, 8, |i| i), Ok(Vec::new()));
     }
 }

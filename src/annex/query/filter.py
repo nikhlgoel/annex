@@ -24,7 +24,7 @@ from typing import Any
 
 from ..errors import QueryError
 from ..types import Metadata
-from .safe_regex import SafeRegex
+from .safe_regex import SafeRegex, WorkBudget
 
 Predicate = Callable[[Metadata], bool]
 
@@ -366,6 +366,7 @@ def compile_filter(spec: dict | None) -> Filter:
     eq_fields: set[str] = set()
     clauses = [0]
     pure = [True]  # see Filter.pure_index
+    budget = WorkBudget()  # one regex work budget for the whole filter (see safe_regex.WORK_BUDGET)
     equality_seen: set[str] = set()
     equalities: dict[str, tuple[Any, ...]] = {}
     ranges: dict[str, tuple[Any, bool, Any, bool]] = {}
@@ -445,7 +446,9 @@ def compile_filter(spec: dict | None) -> Filter:
                             elif op == "$in" and isinstance(rhs, (list, tuple, set)):
                                 equalities[key] = tuple(rhs)
                     # $regex runs on a linear-time matcher: re backtracks exponentially
-                    ops = [(op, SafeRegex(rhs) if op == "$regex" else rhs) for op, rhs in ops]
+                    ops = [
+                        (op, SafeRegex(rhs, budget) if op == "$regex" else rhs) for op, rhs in ops
+                    ]
                     parts.append(_ops_on(key, ops))
                 else:
                     eq_fields.add(key)

@@ -68,6 +68,9 @@ HnswGraph: Any = getattr(_native, "HnswGraph", None)
 HAS_NATIVE_GRAPH = HnswGraph is not None
 #: The bulk build of that graph (``add_batch``: planned batches on every core): annex-kernel 0.4.0 and later.
 HAS_BULK_BUILD = HnswGraph is not None and hasattr(HnswGraph, "add_batch")
+#: Many searches in one call on the kernel's threads (``search_batch``: one lock, one release of the GIL): the kernel
+#: of L30/S2 and later.
+HAS_BATCH_SEARCH = HnswGraph is not None and hasattr(HnswGraph, "search_batch")
 
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"

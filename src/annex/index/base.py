@@ -63,6 +63,23 @@ class VectorIndex(ABC):
         that pass ``allow``.  Exhaustive indexes ignore it.
         """
 
+    def search_batch(
+        self,
+        queries: np.ndarray,
+        k: int,
+        *,
+        ef: int | None = None,
+        allow: Predicate | None = None,
+        filter_mode: str = "traverse",
+        threads: int = 0,
+    ) -> list[list[tuple[int, float]]]:
+        """:meth:`search` for each row of ``queries``: row ``i`` of the answer is ``search(queries[i], k, ...)``.
+
+        ``threads`` lets an index run the rows at once (0: as it sees fit); the answer does not depend on it. This one
+        runs them one after another.
+        """
+        return [self.search(q, k, ef=ef, allow=allow, filter_mode=filter_mode) for q in queries]
+
     @property
     @abstractmethod
     def size(self) -> int:

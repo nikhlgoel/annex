@@ -1,0 +1,12 @@
+{"data": "bge-small-20k-384-cosine", "ef": 32, "mode": "search", "off_us": 314.1, "on_us": 227.6, "paired_speedup": 1.143, "evaluations_per_query": 619, "skipped_share": 0.626, "ratio_range": [0.631, 2.085]}
+{"data": "bge-small-20k-384-cosine", "ef": 32, "mode": "search_many", "off_us": 600.5, "on_us": 466.3, "paired_speedup": 1.302, "evaluations_per_query": 619, "skipped_share": 0.626, "ratio_range": [0.759, 1.842]}
+{"data": "bge-small-20k-384-cosine", "ef": 64, "mode": "search", "off_us": 1527.8, "on_us": 1179.7, "paired_speedup": 1.196, "evaluations_per_query": 1008, "skipped_share": 0.675, "ratio_range": [0.938, 1.969]}
+{"data": "bge-small-20k-384-cosine", "ef": 64, "mode": "search_many", "off_us": 872.1, "on_us": 695.9, "paired_speedup": 1.287, "evaluations_per_query": 1008, "skipped_share": 0.675, "ratio_range": [0.992, 2.723]}
+{"data": "bge-small-20k-384-cosine", "ef": 128, "mode": "search", "off_us": 1155.9, "on_us": 973.2, "paired_speedup": 1.247, "evaluations_per_query": 1671, "skipped_share": 0.694, "ratio_range": [0.493, 1.686]}
+{"data": "bge-small-20k-384-cosine", "ef": 128, "mode": "search_many", "off_us": 601.5, "on_us": 438.5, "paired_speedup": 1.379, "evaluations_per_query": 1671, "skipped_share": 0.694, "ratio_range": [0.833, 2.025]}
+{"data": "clustered-20k-128-l2", "ef": 32, "mode": "search", "off_us": 148.1, "on_us": 138.8, "paired_speedup": 0.934, "evaluations_per_query": 389, "skipped_share": 0.465, "ratio_range": [0.703, 1.118]}
+{"data": "clustered-20k-128-l2", "ef": 32, "mode": "search_many", "off_us": 74.8, "on_us": 78.7, "paired_speedup": 0.956, "evaluations_per_query": 389, "skipped_share": 0.465, "ratio_range": [0.653, 1.411]}
+{"data": "clustered-20k-128-l2", "ef": 64, "mode": "search", "off_us": 110.7, "on_us": 109.4, "paired_speedup": 1.03, "evaluations_per_query": 430, "skipped_share": 0.392, "ratio_range": [0.704, 1.249]}
+{"data": "clustered-20k-128-l2", "ef": 64, "mode": "search_many", "off_us": 65.4, "on_us": 58.5, "paired_speedup": 1.046, "evaluations_per_query": 430, "skipped_share": 0.392, "ratio_range": [0.705, 1.378]}
+{"data": "clustered-20k-128-l2", "ef": 128, "mode": "search", "off_us": 135.6, "on_us": 132.6, "paired_speedup": 1.032, "evaluations_per_query": 467, "skipped_share": 0.292, "ratio_range": [0.795, 1.598]}
+{"data": "clustered-20k-128-l2", "ef": 128, "mode": "search_many", "off_us": 86.1, "on_us": 90.3, "paired_speedup": 1.021, "evaluations_per_query": 467, "skipped_share": 0.292, "ratio_range": [0.585, 1.251]}

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import CorruptionError
+from ..util.fsmode import private_opener
 from .shred import fsync_dir
 
 PREFIX = b"annex-crc32 "
@@ -25,7 +26,7 @@ PREFIX = b"annex-crc32 "
 def write_sealed(path: Path, payload: dict[str, Any]) -> None:
     body = json.dumps(payload, indent=2).encode("utf-8")
     tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "wb") as fh:
+    with open(tmp, "wb", opener=private_opener) as fh:
         fh.write(PREFIX + b"%08x\n" % (zlib.crc32(body) & 0xFFFFFFFF) + body)
         fh.flush()
         os.fsync(fh.fileno())

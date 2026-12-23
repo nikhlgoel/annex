@@ -98,9 +98,29 @@ class ErasureReceipt:
     residual_files: tuple[
         str, ...
     ] = ()  # files the scan still found erased bytes in (empty when verified)
+    derived_records_erased: int = 0  # erased because they were made from the requested ones (R27)
+    promoted_copies_erased: int = 0  # erased because they were copies of one of these
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    """The answers to many queries at once (:meth:`Collection.search_many`): compact, with no metadata or text.
+
+    ``ids[i]``, ``scores[i]`` and ``versions[i]`` are the hits of query ``i``, best first, exactly what
+    ``search(queries[i], k=k)`` returns (same ids, same scores, same order); fetch a row's metadata with ``get``.
+    """
+
+    ids: list[list[DocId]]
+    scores: list[list[float]]
+    versions: list[list[int | None]]
+    took_ms: float = 0.0
+    plan: dict[str, Any] = field(default_factory=dict)
+
+    def __len__(self) -> int:
+        return len(self.ids)
 
 
 @dataclass(frozen=True, slots=True)

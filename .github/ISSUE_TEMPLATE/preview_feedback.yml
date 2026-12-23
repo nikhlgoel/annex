@@ -1,0 +1,39 @@
+name: Preview feedback
+description: You tried the closed preview. Tell us what worked, what did not, what you wished it did
+labels: ["type:feedback", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying ANNEX. Read `docs/PREVIEW.md` first: it says what the preview is for and what it lacks.
+        Use **test data only**. For a security problem use the private link in the issue chooser, not this form.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of feedback is this?
+      options:
+        - a wrong answer, a crash or lost data
+        - I got stuck (install, an error message, the documentation)
+        - something I wanted to do and could not
+        - where it was useful (and for what)
+        - numbers from my own data (recall, latency, build time, memory)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what did you want to do?
+      description: If something went wrong, the smallest script that shows it helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Where did you run it?
+      description: Operating system, Python version, how you installed it, and the output of `python -c "from annex import kernel; print(kernel.info())"`.
+      render: text
+  - type: textarea
+    id: other
+    attributes:
+      label: What do you use today, and how does ANNEX compare?
+      description: Optional. FAISS, hnswlib, Chroma, Qdrant, pgvector, something else; what mattered to you.

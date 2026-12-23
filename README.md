@@ -10,7 +10,7 @@
   <a href="https://github.com/nikhlgoel/annex/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nikhlgoel/annex/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="tests" src="https://img.shields.io/badge/tests-1372%20python%20%2B%2021%20rust-0a6a67">
   <img alt="coverage" src="https://img.shields.io/badge/coverage-93%25-0a6a67">
-  <img alt="python" src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue">
+  <img alt="python" src="https://img.shields.io/badge/python-3.10%20to%203.14-blue">
   <img alt="rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e">
   <a href="LICENSE"><img alt="licence" src="https://img.shields.io/badge/licence-Apache--2.0-lightgrey"></a>
 </p>
@@ -25,6 +25,9 @@
 </p>
 
 ---
+
+> **Closed preview.** ANNEX is a research project, not yet a product. If you want to try it in a sandbox and tell us what it
+> is good for and what it lacks, start with [`docs/PREVIEW.md`](docs/PREVIEW.md) and run `python examples/quickstart.py`.
 
 ## Why this exists
 
@@ -83,11 +86,11 @@ times slower than before round 14, and flat search about 1.8 times slower than
 with the kernel. `python -c "from annex import kernel; print(kernel.info())"`
 reports which backend is active.
 
-**Platforms.** Linux, macOS and WSL2. Native Windows is not supported (the storage layer fsyncs
-directories, which Windows refuses). On Ubuntu, `make install` needs
+**Platforms.** Linux, macOS and WSL2 are the tested platforms. Native Windows runs the suite without the Rust kernel
+(R53) but has had little use; prefer WSL2 or Docker for anything you care about. On Ubuntu, `make install` needs
 `sudo apt install python3-venv build-essential`.
 
-**Python.** CI runs 3.10, 3.11 and 3.12; the full suite also passes on 3.14. The native kernel's
+**Python.** CI runs 3.10, 3.11, 3.12 and 3.13; the full suite also passes on 3.14. The native kernel is one stable-ABI wheel per platform (Python 3.10 and newer). The native kernel's
 PyO3 (0.30) supports Python 3.14, so `make kernel` builds it there too.
 
 **Branches.** `main` is the default branch; `workbench` holds run outputs, scratch tools and the
@@ -153,6 +156,11 @@ papers.verify(res.certificate, q)["ok"]   # re-derived without the search path: 
 ```
 
 Over HTTP: `POST /v1/collections/papers/search` with `"certify": true` returns the certificate, `POST .../verify` checks it.
+`annex coverage NAME` checks that the graph contains every row and can reach it from its entry point, and names the rows it cannot (limit L49). `annex.coverage.repair_graph(col)` reinserts them in a running process; a reopen rebuilds the graph from the store (L53).
+
+How good is the graph search on your data? `annex recall-report NAME --vectors q.npy --ef 64 --out report.json` compares it with the engine's certified exact answer on one snapshot and writes the recall, an interval, the per-query counts and (with `--signing-key`) a signature; `annex recall-check report.json` recomputes them. The number is the recall of those queries, not a promise about other ones (limit L48).
+
+Many queries at once: `Collection.search_many(vectors, k=...)` answers a batch on one snapshot (row `i` equals `search(vectors[i])`), and `POST /v1/collections/papers/search_many` does the same over HTTP on open servers (up to 1,000 queries; under a principals file each query is scoped like a single search and counts against the request budget). `annex query-many NAME --vectors q.npy` does it from the command line. The MCP server has no batch tool yet (limit L45).
 
 A third party can check it without trusting ANNEX: `papers.export_proof_bundle(res.certificate, q)` writes the scope as JSON, and
 `python3 tools/verify_certificate.py bundle.json` (standard library only, one file) recomputes every distance and the claim.
@@ -204,7 +212,7 @@ server runs as one principal, with the scopes and limits that principal was give
 ```bash
 annex principal new agent1 --write user:alice --read user:alice --file principals.json
 ANNEX_MCP_KEY=<key printed above> annex mcp --path ./db --principals principals.json
-annex mcp --print-descriptors     # the five tools and their pinned digest
+annex mcp --print-descriptors     # the eight tools and their pinned digest
 ```
 
 Add `--read-only` to refuse writes, and `--embedder hash` if the agent sends only
@@ -303,7 +311,8 @@ Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
 
 - An acknowledged write is in the WAL before it returns; a crash recovers to
   exactly that point, and a torn tail is detected by CRC and truncated.
-- Readers never block writers; a snapshot sees a consistent point in time.
+- A reader is never failed by a writer, and a snapshot sees a consistent point in time. (On the native graph a search and a
+  write take turns: see the limits below.)
 - `flat` results are exact; HNSW recall is tunable via `ef` and *measured*
   against exact ground truth rather than assumed.
 - Committed Raft entries survive leader changes — the commit rule is
@@ -322,7 +331,8 @@ Governance lives in [GOVERNANCE.md](GOVERNANCE.md),
 - Raft has no pre-vote, no leadership transfer and no read-index leases. Raft
   traffic carries the bearer key but is not encrypted: run it over TLS on a
   private network — see [SECURITY.md](SECURITY.md).
-- One writer per collection. Concurrent *readers* scale freely.
+- One writer per collection. Searches on the native graph take turns (one lock guards the graph), so more reader threads
+  do not add throughput, and a search beside a continuous writer takes milliseconds, not tenths of one (RESULTS R55, L30).
 
 ## Status
 

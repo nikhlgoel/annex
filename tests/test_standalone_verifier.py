@@ -47,7 +47,7 @@ def test_the_standalone_verifier_accepts_what_the_engine_certified(case, tmp_pat
 
 def test_it_uses_only_the_standard_library():
     imported = set()
-    for node in ast.walk(ast.parse(TOOL.read_text())):
+    for node in ast.walk(ast.parse(TOOL.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             imported |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):

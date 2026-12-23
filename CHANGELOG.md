@@ -8,6 +8,66 @@ do.
 
 ## [Unreleased]
 
+### Added
+- **Erasure reaches derived records.** An `inferred` or `summarised` record can name what it was made from (`derived_from`, over the library, HTTP and MCP; tool descriptor version 5), and the version it read of each. It stores the ids of everything behind it, so erasing a source erases it even after the records in between were deleted, rewritten or compacted away, in any scope, and again when an older backup is restored. Copies of promoted copies go too, and the use log forgets erased records after a restart. These ids cannot be used in a filter. The receipt says how many records went (`derived_records_erased`). Only declared links are followed. A record may be made from at most 1,000 others, one batch stores at most 100,000 such links, and a batch may not derive from a record it writes twice.
+- Fixed: a crash while a backup was being restored with `erasures=` could leave the erased records in place on the next open (T127).
+- Fixed, native index used directly: NaN rows no longer panic the kernel; a search during an overwrite no longer follows the row's old 8-bit code; a vector of the wrong shape is refused instead of being broadcast across the row (T126).
+- **Closed preview.** `docs/PREVIEW.md` says what ANNEX is for, what it lacks and how to try it in a sandbox;
+  `examples/quickstart.py` is a five-minute tour (hybrid search with its plan, a certified answer and a forged one,
+  a snapshot, an erasure receipt); a *Preview feedback* issue template.
+- **One kernel wheel per platform.** `annex-kernel` is built against the stable ABI (`abi3-py310`), so one wheel serves
+  Python 3.10 and every later version. The release workflow builds it for Linux (x86-64 and aarch64, in the manylinux
+  container), macOS (arm64) and Windows, installs the wheels into clean environments on Python 3.10, 3.12 and 3.13, runs the
+  quickstart, and only then publishes, with a `SHA256SUMS` file. The Dockerfile builds the kernel into the image; CI builds
+  and runs the image. CI also tests Python 3.13.
+- `make test-nokernel` runs the suite as CI's Python 3.10 to 3.12 jobs do, with no native kernel; `make check` includes it.
+- **Native Windows** runs the test suite without the kernel (RESULTS R53); CI has an informational Windows job.
+
+- **Searches run side by side.** The kernel's graph lock is now a reader/writer lock that serves a waiting writer first; searches share it, so throughput rises with threads (1.45x at two, RESULTS R58) instead of falling; answers are bit-identical.
+- `annex recall-report` / `annex recall-check` and `annex.recall.recall_report`: the recall of the graph search on your own queries, measured against the engine's certified exact answer on one snapshot, with a bootstrap interval, per-query counts and a signature; the checker recomputes the numbers and can repeat the measurement (L48, T111).
+- `annex coverage NAME` / `annex.coverage.graph_coverage`: checks that the graph contains and can reach every visible row and names the rows it cannot (L49, T114).
+- Fixed: an interrupt during an erasure or rebuild could leave the bookkeeping that protects lock-free readers stuck (T122).
+- Fixed: a fresh codes-only PQ collection (`keep_originals=False`) refused its second write and failed searches until reopened (T121).
+- `annex.coverage.repair_graph`: reinserts visible rows that no graph walk can reach (found after erasures, and in some fresh builds at small `M`). Explicit and in-process only (a reopen rebuilds the graph); rows, vectors and certificates are unchanged (L53, T120).
+- Experimental, off by default: cargo feature `s5` in the kernel, a lossless 8-bit skip of exact distances in the layer-0 walk; identical results, 26 to 31% faster at 384 dimensions and 6 to 9% at 128 (R61, T112). Not used by the Python engine.
+- With that kernel, `ANNEX_S5=1` makes collections use the skip: the graph keeps and erases its own codes. Same answers; about 1.1 to 1.4x query speed at 384 dimensions and no measurable change at 128 (RESULTS R69).
+- `POST /v1/collections/{name}/search_many` (open servers; with a principals file every query is scoped like a single search and charged to the request budget, L45, T110) and `annex query-many`.
+- `search_many(..., threads=)` runs the whole batch on the kernel's threads in one call with the interpreter lock released (1.3 to 1.9x a loop of `search()`; still slower than hnswlib, RESULTS R60). The kernel now refuses a matrix that is not C-contiguous instead of reading its columns as rows.
+- `Collection.search_many(vectors, k=...)`: search a whole batch on one snapshot with one plan; row `i` equals `search(vectors[i])` exactly and costs 21 to 24% less in Python overhead (RESULTS R56).
+
+### Fixed (lock and security audit, RESULTS R57)
+- Deletes, erasures and `mark_used` now count against a principal's `write_records_per_minute` (L38, T105).
+- The signing key file is created atomically (two servers starting at once no longer fail one), is not read through a symlink, and its owner is checked on POSIX (L39, T104).
+- Windows device names (`con`, `nul`, `com1`, ...) are refused as collection names (L40, T103).
+- A search on a snapshot returned no hits when newer copies of the query's vector had crowded the graph (RESULTS R59, T101).
+- New database, collection and data directories are created owner-only (0700) instead of with the process umask (L36, T099).
+- Every file the engine creates is owner-only (0600) whatever the umask, and opening a database directory that group or others can reach logs a warning (L36, T109).
+- Verifying a certificate or exporting a proof bundle no longer holds the collection lock while it evaluates the certificate's filter and reads every vector (L31, T107).
+- One collection can no longer take every worker thread of the HTTP server (503 beyond a share, `ANNEX_MAX_INFLIGHT_PER_COLLECTION`), and `/health` answers when every worker is busy (L32, T108).
+- A collection name differing only in case no longer opens a second collection on the same files (case-insensitive filesystems); a collection kept after its database closed can no longer write into the directory; erasure no longer races promotion; a scoped erasure receipt no longer shows other tenants' activity; the `$regex` budget is per query; promotions count against the write rate; `annex principal new` no longer follows a planted temporary file; abandoned snapshots no longer block vacuum for the process; the signing key set while a collection opens reaches it; promote and supersede no longer return 500 when an erasure lands between the write and the read-back. New: `docs/CONCURRENCY.md` (every lock, the order, the rules).
+
+### Corrected (RESULTS R55)
+- The documentation said readers scale freely and never block writers. On the native graph searches take turns (one lock), more reader threads do not raise throughput, and a search beside a continuous writer takes 1 to 5 ms. Measured, stated in README, ARCHITECTURE and PREVIEW, and registered as L30.
+
+### Fixed (importers, review and Windows, RESULTS R53)
+- Importers: JSONL is streamed; a damaged `.npy`/`.npz` is a clear `ValueError` on every platform; hnswlib and FAISS files are checked before use.
+- `rebuild_index` no longer drops versions a snapshot still pins; `erase` of an id with a lone surrogate is refused cleanly.
+- Cluster: a command no replica can apply is refused at the leader before it is appended (a malformed one used to be appended and stall replication); a wrong-dimension upsert is skipped alike by every replica.
+- A database lock error shows the path as written; the lock is retried briefly on Windows.
+
+### Fixed (hunt of 2026-12-15, RESULTS R52)
+- Reopening a cosine collection changed stored vector bits (and with them scores and certificates made before the restart).
+- A graph overwrite or purge could leave a link to a level the node had left.
+- Malformed or very deeply nested filters, creating a collection that exists with another dimension, a hostile Raft message
+  and many bad command lines gave a 5xx or a Python traceback; they now give a 4xx or one `error:` line. Creating an existing
+  collection with a different configuration is a 409.
+- The library certificate verifier accepted a wrong answer whose distance fell inside its rounding window; numeric fields of a
+  certificate are checked for type; a filter holding NaN, an infinity or a NumPy value no longer crashes signing.
+- One bad write (a lone surrogate in an id, text or metadata) no longer breaks the collection; a write that fails on a full
+  disk is not present after a restart; erasure and writes log before they change memory; a crash while shredding a log can no
+  longer leave a store that will not open; cosine vectors with a tiny or overflowing norm are refused.
+- Searches no longer fail or read torn statistics when a delete, vacuum, erase or write runs beside them.
+
 ### Changed
 - **Versions of scoped records are per scope.** A write that carries a `_scope` (every write through the authority layer) now
   gets that scope's own serial as its version (`_sv`, 1, 2, 3 ... counting only that scope's writes), which is what a read

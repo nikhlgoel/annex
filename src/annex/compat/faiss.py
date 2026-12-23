@@ -26,6 +26,7 @@ import numpy as np
 
 from ..config import HNSWConfig
 from ..db import Database
+from ..errors import AnnexError
 from ..types import Metric
 
 METRIC_INNER_PRODUCT = 0
@@ -114,14 +115,13 @@ class _Index:
         big = np.inf if self._metric is Metric.L2 else -np.inf
         D = np.full((len(x), k), big, dtype=np.float32)
         I = np.full((len(x), k), -1, dtype=np.int64)  # noqa: E741 - FAISS's names
-        for i, q in enumerate(x):
-            if self._n == 0:
-                continue
-            for j, h in enumerate(
-                self.collection.search(q, k=k, ef=self._ef(), explain=False).hits
-            ):
-                I[i, j] = int(h.id)
-                D[i, j] = -h.score if self._metric is Metric.L2 else h.score
+        if self._n == 0 or not len(x):
+            return D, I
+        batch = self.collection.search_many(x, k=k, ef=self._ef())
+        for i, (ids, scores) in enumerate(zip(batch.ids, batch.scores, strict=True)):
+            for j, (doc_id, score) in enumerate(zip(ids, scores, strict=True)):
+                I[i, j] = int(doc_id)
+                D[i, j] = -score if self._metric is Metric.L2 else score
         return D, I
 
 
@@ -158,10 +158,21 @@ def write_index(index: _Index, fname: str) -> None:
                 f"{target} exists and is not an ANNEX-saved index: refusing to replace it"
             )
         shutil.rmtree(target)
-    shutil.copytree(index._dir, target)  # noqa: SLF001
+    shutil.copytree(index._dir, target, ignore=shutil.ignore_patterns("annex.lock"))  # noqa: SLF001
     (target / "FAISS-FACADE").write_text(
         f"{type(index).__name__} {index.d} {index.metric_type} {index._n}\n"
     )  # noqa: SLF001
+
+
+_CLASSES = {"IndexFlatL2": IndexFlatL2, "IndexFlatIP": IndexFlatIP, "IndexHNSWFlat": IndexHNSWFlat}
+
+
+def _read_marker(marker: Path) -> tuple[str, int, int, int]:
+    """The class, dimension, metric and count a saved index says it holds; anything else is a damaged file."""
+    fields = marker.read_text(errors="replace").split()
+    if len(fields) != 4 or fields[0] not in _CLASSES or not all(f.isdigit() for f in fields[1:]):
+        raise RuntimeError(f"{marker} is damaged: expected 'IndexClass dimension metric count'")
+    return fields[0], int(fields[1]), int(fields[2]), int(fields[3])
 
 
 def read_index(fname: str) -> _Index:
@@ -171,16 +182,32 @@ def read_index(fname: str) -> _Index:
         raise RuntimeError(
             "not an ANNEX-saved index (an index file from the real FAISS is read with annex.migrate.import_faiss)"
         )
-    name, d, metric, n = marker.read_text().split()
-    cls = {"IndexFlatL2": IndexFlatL2, "IndexFlatIP": IndexFlatIP, "IndexHNSWFlat": IndexHNSWFlat}[
-        name
-    ]
-    idx = cls(int(d)) if name != "IndexHNSWFlat" else IndexHNSWFlat(int(d), metric=int(metric))
+    name, d, metric, n = _read_marker(marker)
+    workdir = tempfile.mkdtemp(prefix="annex-faiss-")
+    db: Database | None = None
+    try:
+        shutil.copytree(
+            src, workdir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("annex.lock")
+        )
+        db = Database(workdir)
+        coll = db.open_collection("index")
+        want = Metric.L2 if name == "IndexFlatL2" else Metric.DOT
+        if name == "IndexHNSWFlat":
+            want = Metric.DOT if metric == METRIC_INNER_PRODUCT else Metric.L2
+        # the marker is a copy of what the collection says: when they differ, one of the two was changed by hand
+        if (coll.config.dim, coll.metric, len(coll)) != (d, want, n):
+            raise RuntimeError(
+                f"{src} is damaged: its marker says dimension {d}, metric {want.value}, {n} vectors; "
+                f"the collection holds dimension {coll.config.dim}, metric {coll.metric.value}, {len(coll)} vectors"
+            )
+    except BaseException as exc:
+        _drop(workdir, db)
+        if isinstance(exc, (AnnexError, OSError)):
+            raise RuntimeError(f"{src} is not a readable ANNEX-saved index: {exc}") from exc
+        raise
+    cls = _CLASSES[name]
+    idx = cls(d) if name != "IndexHNSWFlat" else IndexHNSWFlat(d, metric=metric)
     idx._finalizer()  # noqa: SLF001 - closes the empty database the constructor made and removes its directory
-    idx._dir = tempfile.mkdtemp(prefix="annex-faiss-")  # noqa: SLF001
-    shutil.copytree(src, idx._dir, dirs_exist_ok=True)  # noqa: SLF001
-    idx._db = Database(idx._dir)  # noqa: SLF001
-    idx.collection = idx._db.open_collection("index")  # noqa: SLF001
-    idx._n = int(n)  # noqa: SLF001
-    idx._finalizer = weakref.finalize(idx, _drop, idx._dir, idx._db)  # noqa: SLF001
+    idx._dir, idx._db, idx.collection, idx._n = workdir, db, coll, n  # noqa: SLF001
+    idx._finalizer = weakref.finalize(idx, _drop, workdir, db)  # noqa: SLF001
     return idx

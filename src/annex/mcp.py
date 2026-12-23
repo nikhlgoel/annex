@@ -46,7 +46,7 @@ from .text.tokenizer import Tokenizer
 log = logging.getLogger("annex.mcp")
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-DESCRIPTOR_VERSION = 4
+DESCRIPTOR_VERSION = 5
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 _ID = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -55,6 +55,16 @@ _VECTOR = {"type": "array", "items": {"type": "number"}, "maxItems": 65536}
 _VERSION = {"type": "integer", "minimum": 0}
 _SOURCE = {"type": "string", "enum": list(SOURCES)}
 _TIME = {"type": "string", "maxLength": 40}
+_DERIVED_FROM = {
+    "type": "array",
+    "maxItems": 100,
+    "items": {
+        "type": "object",
+        "properties": {"id": _ID, "scope": _SCOPE, "version": _VERSION},
+        "required": ["id"],
+        "additionalProperties": False,
+    },
+}
 
 
 def _tool(name, title, description, properties, required, *, read_only, destructive, idempotent):
@@ -127,7 +137,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "stored with the caller as its author. source is the class the caller asserts (default "
         "inferred), and it must be one the caller is granted. time is the event time, with a UTC "
         "offset or Z. Optional if_version makes the write conditional on the current version of "
-        "the record (0 means it must not exist).",
+        "the record (0 means it must not exist). derived_from names the records an inferred or "
+        "summarised record was made from; erasing any of them also erases this record. Give the version you read with each to link exactly that one.",
         {
             "collection": _NAME,
             "id": _ID,
@@ -138,6 +149,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "if_version": _VERSION,
             "source": _SOURCE,
             "time": _TIME,
+            "derived_from": _DERIVED_FROM,
         },
         ["collection", "id"],
         read_only=False,
@@ -171,8 +183,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "memory_supersede",
         "Supersede a memory record",
         "Correct a record without losing it. Writes a new record (id, text or vector, optional "
-        "metadata, source, time) into the scope of the record named by old_id, which stays "
-        "stored and is marked superseded. Fails if old_id is already superseded or id exists.",
+        "metadata, source, time, derived_from) into the scope of the record named by old_id, which "
+        "stays stored and is marked superseded. Fails if old_id is already superseded or id exists.",
         {
             "collection": _NAME,
             "old_id": _ID,
@@ -183,6 +195,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "scope": _SCOPE,
             "source": _SOURCE,
             "time": _TIME,
+            "derived_from": _DERIVED_FROM,
         },
         ["collection", "old_id", "id"],
         read_only=False,
@@ -675,21 +688,23 @@ class McpServer:
                     "if_version": a.get("if_version"),
                     "source": a.get("source"),
                     "time": a.get("time"),
+                    "derived_from": a.get("derived_from"),
                 }
             ]
         )
         return {"written": 1, "id": a["id"], "scope": scope}
 
     def _delete(self, a: dict[str, Any]) -> dict[str, Any]:
-        done = self._open(a["collection"]).delete(
-            a["id"], scope=a.get("scope"), if_version=a.get("if_version")
-        )
+        view = self._open(a["collection"])
+        self.limiter.charge(self.principal, "writes")  # a delete is a write (L38)
+        done = view.delete(a["id"], scope=a.get("scope"), if_version=a.get("if_version"))
         return {"deleted": done}
 
     def _promote(self, a: dict[str, Any]) -> dict[str, Any]:
-        hit = self._open(a["collection"]).promote(
-            a["id"], from_scope=a["from_scope"], to_scope=a["to_scope"]
-        )
+        view = self._open(a["collection"])
+        # a promotion writes a record, like memory_write
+        self.limiter.charge(self.principal, "writes")
+        hit = view.promote(a["id"], from_scope=a["from_scope"], to_scope=a["to_scope"])
         return {"record": hit.as_dict()}
 
     def _supersede(self, a: dict[str, Any]) -> dict[str, Any]:
@@ -714,6 +729,7 @@ class McpServer:
                 "metadata": a.get("metadata"),
                 "source": a.get("source"),
                 "time": a.get("time"),
+                "derived_from": a.get("derived_from"),
             },
             old_scope=a.get("scope"),
         )
@@ -724,7 +740,10 @@ class McpServer:
         return {"history": [h.as_dict() for h in chain]}
 
     def _mark_used(self, a: dict[str, Any]) -> dict[str, Any]:
-        counted = self._open(a["collection"]).mark_used(
-            a["ids"], session=a["session"], scope=a.get("scope")
-        )
+        view = self._open(a["collection"])
+        ids = a["ids"]
+        self.limiter.charge(
+            self.principal, "writes", len(ids) if isinstance(ids, list) else 1
+        )  # L38
+        counted = view.mark_used(ids, session=a["session"], scope=a.get("scope"))
         return {"counted": counted}

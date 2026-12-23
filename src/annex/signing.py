@@ -15,9 +15,11 @@ trusts a public key can check that a certificate came from that key's holder and
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import secrets
 import stat
 from pathlib import Path
 from typing import Any
@@ -82,18 +84,55 @@ class SigningKey:
         raise TypeError("a SigningKey cannot be pickled")
 
 
-def load_or_create(path: str | Path) -> SigningKey:
-    """Read the key stored at ``path`` (64 hex digits), or create one there, readable by the owner only."""
+def _read_key_file(p: Path) -> SigningKey:
+    """Read a stored key without following a symlink, and refuse one that others can read or that another user owns."""
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise ConfigError(f"cannot read the signing key at {p}: {exc.strerror or exc}") from exc
+    with os.fdopen(fd, "r", encoding="ascii", errors="replace") as fh:
+        if os.name == "posix":
+            st = os.fstat(fh.fileno())
+            if stat.S_IMODE(st.st_mode) & 0o077:
+                raise ConfigError(
+                    f"{p} holds a signing key and is readable by others: chmod 600 it"
+                )
+            if st.st_uid != os.geteuid():
+                raise ConfigError(f"{p} holds a signing key that another user owns")
+        return SigningKey.from_hex(fh.read())
+
+
+def load(path: str | Path) -> SigningKey:
+    """Read the key stored at ``path``; unlike :func:`load_or_create` it never makes one (a missing file is a ``ConfigError``)."""
     p = Path(path)
-    if p.exists():
-        if os.name == "posix" and stat.S_IMODE(p.stat().st_mode) & 0o077:
-            raise ConfigError(f"{p} holds a signing key and is readable by others: chmod 600 it")
-        return SigningKey.from_hex(p.read_text(encoding="ascii"))
+    if not os.path.lexists(p):
+        raise ConfigError(f"no signing key at {p}; this command signs with an existing key only")
+    return _read_key_file(p)
+
+
+def load_or_create(path: str | Path) -> SigningKey:
+    """Read the key stored at ``path`` (64 hex digits), or create one there, readable by the owner only.
+
+    Two processes creating it at once both get the same key: the key is written to a private temporary file and linked
+    into place, which fails for the second one, and that one reads what the first stored.
+    """
+    p = Path(path)
+    if os.path.lexists(p):
+        return _read_key_file(p)
     key = SigningKey.generate()
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="ascii") as fh:
-        fh.write(key._seed.hex() + "\n")
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(key._seed.hex() + chr(10))
+        try:
+            os.link(tmp, p)
+        except FileExistsError:
+            return _read_key_file(p)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
     return key
 
 

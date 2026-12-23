@@ -267,6 +267,15 @@ class PQSpace(VectorSpace):
         else:
             self._pending[key] = np.array(vector, dtype=np.float32, copy=True)
 
+    def _full(self, keys) -> np.ndarray | None:
+        """The full-precision rows for ``keys``: the originals if kept, else the pending copies while the quantiser is
+        untrained (they are then the only copy), else ``None`` (only codes remain)."""
+        if self._raw is not None:
+            return self._raw[keys]
+        if not self.pq.is_trained:
+            return np.stack([self._pending[int(k)] for k in keys])
+        return None
+
     # -- distances -----------------------------------------------------
     def query_context(self, query: np.ndarray):
         if not self.pq.is_trained:
@@ -278,9 +287,14 @@ class PQSpace(VectorSpace):
         if len(keys) == 0:
             return np.empty(0, dtype=np.float32)
         if ctx[0] == "exact":
-            if self._raw is None:
-                raise IndexError_("PQ space is untrained and keeps no originals")
-            return kernel.canon_rows(self._raw[keys], ctx[1], self.metric)
+            rows = self._full(keys)
+            if (
+                rows is None
+            ):  # trained since this query began; the collection runs such a search again
+                raise IndexError_(
+                    "PQ space was trained while this query ran and keeps no originals"
+                )
+            return kernel.canon_rows(rows, ctx[1], self.metric)
         return self.pq.adc(ctx[1], ctx[2], self._codes[keys])
 
     def distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
@@ -290,19 +304,19 @@ class PQSpace(VectorSpace):
         """Canonical distances to the stored (or, without originals, reconstructed) vectors: the
         rerank stage and every score the index returns."""
         query = np.ascontiguousarray(query, dtype=np.float32)
-        rows = self.pq.decode(self._codes[keys]) if self._raw is None else self._raw[keys]
+        rows = self._full(keys)
+        if rows is None:
+            rows = self.pq.decode(self._codes[keys])
         return kernel.canon_rows(rows, query, self.metric)
 
     def get(self, key: int) -> np.ndarray:
-        if self._raw is not None:
-            return self._raw[key]
-        return self.pq.decode(self._codes[key : key + 1])[0]
+        full = self._full([key])
+        return self.pq.decode(self._codes[key : key + 1])[0] if full is None else full[0]
 
     def distance_between(self, a: int, b: int) -> float:
-        if self._raw is not None:
-            return kernel.canon_pair(self._raw[a], self._raw[b], self.metric)
-        if not self.pq.is_trained:
-            raise IndexError_("cannot compare codes before training")
+        full = self._full([a, b])
+        if full is not None:
+            return kernel.canon_pair(full[0], full[1], self.metric)
         return self.pq.sdc(self._codes[a], self._codes[b])
 
     def distances_among(self, a: int, keys: Sequence[int]) -> np.ndarray:

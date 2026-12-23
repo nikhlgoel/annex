@@ -230,14 +230,14 @@ def test_serve_survives_every_kind_of_bad_line(db):
 
 
 # ---------------------------------------------------------------- 3. descriptors
-GOLDEN_VERSION = 4
+GOLDEN_VERSION = 5
 # Changing any descriptor changes this digest. Do it on purpose: bump DESCRIPTOR_VERSION and
 # update both literals, so clients that pinned the old digest notice.
-GOLDEN_DIGEST = "5dbf6ad76861d65b6c80a97d2697375a0571dacfb0e67db4965c1bf0b335ff67"
+GOLDEN_DIGEST = "bae1900dc1ca212953f7f09b34521cae6e4a0bf82cf1c985f5684eb17852c1b6"
 
 
 def test_descriptor_digest_is_pinned():
-    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 4
+    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 5
     assert DESCRIPTOR_DIGEST == GOLDEN_DIGEST
     again = hashlib.sha256(
         json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
@@ -312,6 +312,7 @@ def test_a_principal_reads_only_its_scopes(db):
         "by": "alice",
         "promoted_by": None,
         "promoted_from": None,
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -399,6 +400,7 @@ def test_promotion_needs_authority_and_records_both_names(db):
         "by": "alice",
         "promoted_by": "curator",
         "promoted_from": "user:alice",
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,

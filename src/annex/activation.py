@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING
 
 from .errors import CorruptionError, SchemaError
 from .storage.shred import fsync_dir, shred
+from .util.fsmode import private_opener
 
 if TYPE_CHECKING:
     from .db import Collection
@@ -182,7 +183,7 @@ class ActivationLog:
             if raw and not raw.endswith(b"\n"):  # cut a torn final line so lines never run together
                 with open(self.path, "r+b") as fh:
                     fh.truncate(raw.rfind(b"\n") + 1)
-        with open(self.path, "ab") as fh:
+        with open(self.path, "ab", opener=private_opener) as fh:
             fh.write(b"".join(self._encode(*e) for e in entries))
             fh.flush()
             os.fsync(fh.fileno())
@@ -199,7 +200,7 @@ class ActivationLog:
             return
         tmp = self.path.with_name(LOG_FILE + ".tmp")
         count = 0
-        with open(tmp, "wb") as fh:
+        with open(tmp, "wb", opener=private_opener) as fh:
             for (p, r), items in sorted(self._uses.items()):
                 for t, s in items:
                     fh.write(self._encode(p, r, s, t))
@@ -223,6 +224,12 @@ class ActivationLog:
         self._lines = count
 
     # -- API -------------------------------------------------------------------------------
+    def ids(self) -> set[str]:
+        """The engine ids the log holds a use of."""
+        with self._lock:
+            self._load()
+            return {engine_id for _, engine_id in self._uses}
+
     def mark(
         self, principal: str, engine_ids: list[str], session: str, t_us: int | None = None
     ) -> int:

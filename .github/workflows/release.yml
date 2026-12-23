@@ -1,38 +1,45 @@
 name: Release
 
+# A tag such as v0.2.0-preview.1 builds the wheels, installs them in clean environments on several Python
+# versions and runs the quickstart against them, and only then publishes a GitHub release (a pre-release when the tag
+# has a hyphen or "rc" in it). `workflow_dispatch` builds and tests everything and publishes nothing.
+
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   wheels:
-    name: kernel wheel (${{ matrix.target }})
+    name: kernel wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: linux-x86_64, os: ubuntu-latest, manylinux: auto }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, manylinux: auto }
+          - { name: macos-arm64, os: macos-latest, manylinux: "off" }
+          - { name: windows-x86_64, os: windows-latest, manylinux: "off" }
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: "3.12" }
-      - uses: dtolnay/rust-toolchain@stable
-      - run: pip install maturin
-      - run: maturin build --release -m kernel/Cargo.toml -o dist
+      # One stable-ABI wheel per platform serves Python 3.10 and every later version; the Linux wheels are built in
+      # the manylinux container, so they load on older distributions than the runner's own.
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release -m kernel/Cargo.toml -o dist
+          manylinux: ${{ matrix.manylinux }}
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.target }}
+          name: kernel-${{ matrix.name }}
           path: dist/*.whl
 
   sdist:
-    name: python sdist and wheel
+    name: python wheel and sdist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -45,17 +52,56 @@ jobs:
           name: python-dist
           path: dist/*
 
-  release:
+  smoke:
+    name: smoke test (py${{ matrix.python-version }}, ${{ matrix.os }})
     needs: [wheels, sdist]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "${{ matrix.python-version }}" }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Install the built wheels into a clean environment
+        run: |
+          mkdir wheels && cp artifacts/*/*.whl wheels/
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --quiet numpy
+          # --no-index: the name `annex` belongs to another project on PyPI, and pip must pick the wheel matching
+          # this platform from the ones we built
+          /tmp/smoke/bin/pip install --no-index --find-links wheels annex annex-kernel
+          /tmp/smoke/bin/pip list | grep -i annex
+      - name: The kernel loads and the graph is native
+        run: /tmp/smoke/bin/python -c "from annex import kernel; i = kernel.info(); print(i); assert i['native_available'] and i['native_graph'], i"
+      - name: The quickstart runs against the installed wheels
+        run: cd examples && /tmp/smoke/bin/python quickstart.py
+
+  release:
+    name: publish
+    needs: [smoke]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: { path: artifacts }
-      - name: Collect
-        run: mkdir -p dist && find artifacts -name '*.whl' -o -name '*.tar.gz' | xargs -I{} cp {} dist/
+      - name: Collect and checksum
+        run: |
+          mkdir -p dist
+          find artifacts \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp {} dist/ \;
+          cp examples/quickstart.py dist/
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true
-          body_path: CHANGELOG.md
+          body_path: docs/PREVIEW.md
+          prerelease: ${{ contains(github.ref_name, '-') || contains(github.ref_name, 'rc') }}

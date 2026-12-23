@@ -1,0 +1,61 @@
+# benchmarks/rwlock_bit_identity.py: dump with the old kernel (5fe2fbb kernel/, venv rwlock-old-venv) and with the new one (this tree, rwlock-venv), same python tree (5fe2fbb src/), then compare; 2026-12-16
+# A /home/datan/wt/rwlock-old-venv/lib/python3.14/site-packages/annex_kernel/__init__.py
+# B /home/datan/wt/rwlock-venv/lib/python3.14/site-packages/annex_kernel/__init__.py
+5000x64-l2-add build_digest: same (2da80c8117393ab7f4589b19e58cf9b99dbd6905b1640023b2f9885dd3c6c0e1 / 2da80c8117393ab7f4589b19e58cf9b99dbd6905b1640023b2f9885dd3c6c0e1)
+5000x64-l2-add build_distance_calls: same (27410343 / 27410343)
+5000x64-l2-add after_removal_digest: same (c6577e0f753828f8afa7b097c4532e0888b933f20ac79b0fdfea09ae97aefdd9 / c6577e0f753828f8afa7b097c4532e0888b933f20ac79b0fdfea09ae97aefdd9)
+5000x64-l2-add before_removal all: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add before_removal mask: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add before_removal callable: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add before_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add before_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add before_removal distance_calls after the searches: 32407255 / 32407255 same
+5000x64-l2-add before_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+5000x64-l2-add before_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+5000x64-l2-add after_removal all: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add after_removal mask: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add after_removal callable: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add after_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add after_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+5000x64-l2-add after_removal distance_calls after the searches: 78414669 / 78414669 same
+5000x64-l2-add after_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+5000x64-l2-add after_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-cosine-bulk build_digest: same (43b1dd3e86524b37a3f674f730070169cf06d6d9498ad57f7bf37fed53a203b0 / 43b1dd3e86524b37a3f674f730070169cf06d6d9498ad57f7bf37fed53a203b0)
+20000x128-cosine-bulk build_distance_calls: same (95247361 / 95247361)
+20000x128-cosine-bulk after_removal_digest: same (8fb278f6067750eeb41e5a6dd9388a7a930c5103b8633996faf33ed71ef28fa7 / 8fb278f6067750eeb41e5a6dd9388a7a930c5103b8633996faf33ed71ef28fa7)
+20000x128-cosine-bulk before_removal all: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk before_removal mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk before_removal callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk before_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk before_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk before_removal distance_calls after the searches: 103136916 / 103136916 same
+20000x128-cosine-bulk before_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-cosine-bulk before_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-cosine-bulk after_removal all: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk after_removal mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk after_removal callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk after_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk after_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-cosine-bulk after_removal distance_calls after the searches: 175137472 / 175137472 same
+20000x128-cosine-bulk after_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-cosine-bulk after_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-l2-add build_digest: same (4069a7bcf70fce42f0a960c25ed039a17650a698e7bee78934ee06242b1bf434 / 4069a7bcf70fce42f0a960c25ed039a17650a698e7bee78934ee06242b1bf434)
+20000x128-l2-add build_distance_calls: same (152011314 / 152011314)
+20000x128-l2-add after_removal_digest: same (57981107309d26183f7476ea6e5c0896a09d1d768235f0b8f5c317a2f0076764 / 57981107309d26183f7476ea6e5c0896a09d1d768235f0b8f5c317a2f0076764)
+20000x128-l2-add before_removal all: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add before_removal mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add before_removal callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add before_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add before_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add before_removal distance_calls after the searches: 159393036 / 159393036 same
+20000x128-l2-add before_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-l2-add before_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-l2-add after_removal all: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add after_removal mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add after_removal callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add after_removal acorn_callable: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add after_removal acorn_mask: 500 searches, 5000 results: same keys, order and score bits
+20000x128-l2-add after_removal distance_calls after the searches: 226525509 / 226525509 same
+20000x128-l2-add after_removal A: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+20000x128-l2-add after_removal B: 8 threads at once equal the sequential results in every mode: True; thread distance count = 8 x sequential: True
+ALL SAME

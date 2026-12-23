@@ -1,0 +1,22 @@
+# Demonstration: Margins::FULL temporarily edited to the values of Margins::NONE (no allowance), then restored.
+# 2026-12-18T12:15:33+00:00  edited line (src/lvq8.rs:57): pub const FULL: Margins = Margins { directed: false, gamma: false, kappa: 0.0, tau: 0.0 };
+# (helpers_round_the_right_way also fails: it checks inflate/deflate under FULL.) The graph-level differential tests
+# still pass without the margin: an unsound skip changes a result only when the skipped row would have been accepted,
+# which these graphs never hit; the bound-level test (worst = next_up(canonical)) is the one that catches it.
+test graph::lvq8_search::tests::s5_bench ... ignored
+test lvq8::tests::explore_margins ... ignored
+test lvq8::tests::a_row_with_a_nan_or_an_infinity_never_skips_and_neither_does_such_a_query ... ok
+test lvq8::tests::helpers_round_the_right_way ... FAILED
+test graph::lvq8_search::tests::a_mismatched_code_is_refused ... ok
+test lvq8::tests::the_integer_dot_product_is_exact_in_every_form ... ok
+test lvq8::tests::grid_rows_are_encoded_exactly_and_constant_rows_have_no_error ... ok
+test graph::lvq8_search::tests::ties_at_exactly_worst_are_rejected_by_both ... ok
+test lvq8::tests::without_the_rounding_margin_the_bound_is_unsound_on_this_data ... ok
+test lvq8::tests::the_bound_never_skips_a_row_the_search_would_accept ... FAILED
+test lvq8::tests::shrinking_the_allowances_is_caught ... ok
+test graph::lvq8_search::tests::the_skipping_search_returns_the_same_bits_on_clustered_data ... ok
+test graph::lvq8_search::tests::the_skipping_search_returns_the_same_bits_on_awkward_data ... ok
+thread 'lvq8::tests::helpers_round_the_right_way' (300054) panicked at src/lvq8.rs:738:13:
+thread 'lvq8::tests::the_bound_never_skips_a_row_the_search_would_accept' (300056) panicked at src/lvq8.rs:630:9:
+assertion `left == right` failed: 8075 unsound skips in 126000 pairs
+test result: FAILED. 9 passed; 2 failed; 2 ignored; 0 measured; 53 filtered out; finished in 0.31s

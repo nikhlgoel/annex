@@ -233,6 +233,7 @@ def test_get_returns_provenance_and_no_reserved_metadata(env):
         "by": "alice",
         "promoted_by": None,
         "promoted_from": None,
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -308,6 +309,7 @@ def test_promotion(env):
         "by": "alice",
         "promoted_by": "curator",
         "promoted_from": "user:alice",
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -574,3 +576,21 @@ def test_a_scoped_upsert_does_not_return_the_collection_wide_sequence_and_versio
     assert put(env, "alice", doc("a2")).status_code == 200
     hits = search(env, "alice").json()["hits"]
     assert sorted(h_["version"] for h_ in hits) == [1, 2]
+
+
+def test_erasure_over_http_reaches_the_summary_declared_from_the_record(env):
+    c = env
+    sources = [doc("x", text="the door code is 74200", source="observed")]
+    assert (
+        c.post(f"{COLL}/documents", json={"documents": sources}, headers=h("alice")).status_code
+        == 200
+    )
+    made = [doc("s", text="alice's code", source="inferred", derived_from=["x"])]
+    assert (
+        c.post(f"{COLL}/documents", json={"documents": made}, headers=h("alice")).status_code == 200
+    )
+
+    receipt = c.post(f"{COLL}/erase", json={"ids": ["x"]}, headers=h("alice")).json()
+
+    assert receipt["derived_records_erased"] == 1 and receipt["documents"] == 1
+    assert c.get(f"{COLL}/documents/s", headers=h("alice")).status_code == 404

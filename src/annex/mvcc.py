@@ -111,7 +111,7 @@ class SnapshotRegistry:
 class Snapshot:
     """Context manager pinning a consistent point-in-time view."""
 
-    __slots__ = ("_registry", "_handle", "seq", "collection")
+    __slots__ = ("_registry", "_handle", "seq", "collection", "__weakref__")
 
     def __init__(
         self, registry: SnapshotRegistry, seq: Seq | Callable[[], Seq], collection=None

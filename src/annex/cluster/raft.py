@@ -149,6 +149,7 @@ class RaftNode:
         apply_fn=None,
         snapshot_fn=None,
         restore_fn=None,
+        validate_fn=None,
     ) -> None:
         self.id = node_id
         self.members: list[NodeId] = sorted(set(peers) | {node_id})
@@ -179,6 +180,11 @@ class RaftNode:
         self.snapshot_fn = snapshot_fn
         #: installs an opaque snapshot into the state machine
         self.restore_fn = restore_fn
+        #: raises for a command no replica could apply; called by the leader before an entry is appended, so a bad
+        #: command is refused to its caller instead of being committed and failing on every replica.  The default
+        #: checks the command's shape; a state machine that knows more (the dimension of its collection) passes
+        #: its own, which should start with the same check
+        self.validate_fn = validate_fn
         self.applied_commands: list[Any] = []
 
     # ------------------------------------------------------------------
@@ -263,6 +269,8 @@ class RaftNode:
         node is not the leader."""
         if self.role is not Role.LEADER:
             return None
+        if not is_config(command):
+            self._validate(command)
         entry = LogEntry(self.current_term, self.last_index + 1, command)
         self.log.append(entry)
         if is_config(command):
@@ -271,6 +279,16 @@ class RaftNode:
             self.commit_index = entry.index
             self._apply_committed()
         return entry.index
+
+    def _validate(self, command: Any) -> None:
+        check = self.validate_fn
+        if check is None:
+            from .state_machine import (
+                check_command,
+            )  # not at import: the state machine imports the database
+
+            check = check_command
+        check(command)
 
     # -- membership ----------------------------------------------------
     def _adopt_members(self, members: list[NodeId]) -> None:

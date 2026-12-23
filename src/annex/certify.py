@@ -28,12 +28,14 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 
 from .errors import AnnexError, QueryError
 from .index.space import ExactSpace
+from .mvcc import Snapshot
 from .query.filter import compile_filter
 from .types import Metric
 
@@ -43,6 +45,41 @@ if TYPE_CHECKING:  # pragma: no cover
 FORMAT = "annex-certificate/1"
 CANONICAL = "annex-canonical-f64-v1"
 _U64 = 2.0**-53
+_R = TypeVar("_R")
+
+
+def read_scope(col: Collection, snap: int, build: Callable[[list[tuple[int, Any]]], _R]) -> _R:
+    """Run ``build`` over the versions visible at ``snap`` without holding the collection lock while it runs.
+
+    The certificate names the filter and the verifier reads every vector of the scope, so work done under the lock is
+    work any caller allowed to verify could make as long as it likes (L31). Under the lock only the version table is
+    walked, with integer comparisons, and the snapshot is pinned so that vacuum cannot drop what the certificate covers
+    (it reads the horizon under the same lock). ``build`` then evaluates filters and reads vectors with no lock held.
+
+    An erasure removes versions a pin cannot protect and a rebuild renumbers keys, so, as :meth:`Collection._consistent_read`
+    does, the epoch is read before and after; if it moved, ``build`` runs again under the lock, where nothing can change.
+    """
+    with col._lock:
+        pin = Snapshot(col._snapshots, snap)
+        epoch = col._epoch
+        items = [(key, ver) for key, ver in col._versions.items() if ver.born <= snap < ver.dead]
+    try:
+        if not epoch & 1:
+            try:
+                out = build(items)
+            except Exception:
+                if col._epoch == epoch:
+                    raise
+            else:
+                if col._epoch == epoch:
+                    return out
+        with col._lock:
+            items = [
+                (key, ver) for key, ver in col._versions.items() if ver.born <= snap < ver.dead
+            ]
+            return build(items)
+    finally:
+        pin.close()
 
 
 def _gamma64(n: int) -> float:
@@ -310,17 +347,15 @@ def _verify(
     fence = compile_filter(confine) if confine else None
 
     # the scope, from the version table alone
-    with col._lock:
+    def scope(items: list[tuple[int, Any]]) -> list[tuple[str, int, np.ndarray, int]]:
         # (id, birth, vector, row key): the key is the engine's tie rule; keys only grow, and a rebuild renumbers them
         # in the same order, so their order is the order the certified search saw
-        rows: list[tuple[str, int, np.ndarray, int]] = []
-        for key, ver in col._versions.items():
-            if (
-                ver.born <= snap < ver.dead
-                and (filt.is_trivial or filt.predicate(ver.metadata))
-                and (fence is None or fence.predicate(ver.metadata))
+        found: list[tuple[str, int, np.ndarray, int]] = []
+        for key, ver in items:
+            if (filt.is_trivial or filt.predicate(ver.metadata)) and (
+                fence is None or fence.predicate(ver.metadata)
             ):
-                rows.append(
+                found.append(
                     (
                         ver.doc_id,
                         ver.born,
@@ -328,6 +363,9 @@ def _verify(
                         int(key),
                     )
                 )
+        return found
+
+    rows = read_scope(col, snap, scope)
     check(
         "scope size",
         len(rows) == certified_rows,
@@ -430,18 +468,20 @@ def export_proof_bundle(
     snap = int(cert["snapshot"])
     filt = compile_filter(cert.get("filter"))
     fence = compile_filter(confine) if confine else None
-    rows = []
-    with col._lock:
-        for key, ver in col._versions.items():
-            if (
-                ver.born <= snap < ver.dead
-                and (filt.is_trivial or filt.predicate(ver.metadata))
-                and (fence is None or fence.predicate(ver.metadata))
+
+    def scope(items: list[tuple[int, Any]]) -> list[dict[str, Any]]:
+        found = []
+        for key, ver in items:
+            if (filt.is_trivial or filt.predicate(ver.metadata)) and (
+                fence is None or fence.predicate(ver.metadata)
             ):
                 vec = np.array(col._index.space.get(key), dtype=np.float32)
-                rows.append(
+                found.append(
                     {"id": ver.doc_id, "born": int(ver.born), "vector": [float(v) for v in vec]}
                 )
+        return found
+
+    rows = read_scope(col, snap, scope)
     return {"certificate": cert, "query": [float(v) for v in q], "rows": rows}
 
 

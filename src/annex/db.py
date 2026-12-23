@@ -28,6 +28,7 @@ import errno
 import functools
 import itertools
 import json
+import logging
 import math
 import os
 import random
@@ -35,11 +36,13 @@ import shutil
 import socket
 import sys
 import threading
+import time
+import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import numpy as np
 
@@ -50,7 +53,7 @@ from .certify import (
     require_certifiable,
     verify_certificate,
 )
-from .config import CollectionConfig, StorageConfig, check_name
+from .config import PRIVATE_DIR, PRIVATE_FILE, CollectionConfig, StorageConfig, check_name
 from .errors import (
     ConfigError,
     ConflictError,
@@ -76,6 +79,7 @@ from .storage import LSMStore, StoredRecord
 from .storage.sealed import read_sealed, write_sealed
 from .text import BM25Index, Tokenizer
 from .types import (
+    BatchResult,
     DocId,
     ErasureReceipt,
     Hit,
@@ -86,8 +90,17 @@ from .types import (
     SearchResult,
     Seq,
 )
-from .util.math import check_normalizable, l2_normalize, score_from_distance, validate_vector
+from .util.fsmode import warn_if_shared
+from .util.math import (
+    checked_norm,
+    l2_normalize,
+    normalize_checked,
+    score_from_distance,
+    validate_vector,
+)
 from .util.timing import Stopwatch
+
+_R = TypeVar("_R")  # what a read returns: a SearchResult, or a BatchResult
 
 if sys.platform == "win32":
     import msvcrt
@@ -99,8 +112,13 @@ CONFIG_FILE = "collection.json"
 SCOPE_VERSIONS_FILE = "scope_versions.json"
 #: the directory lock. It lives in the database root, never in a collection directory, and it is
 #: never deleted: removing a lock file that a holder has open lets a second holder lock a new inode.
+_log = logging.getLogger("annex.db")
+
 LOCK_FILE = "annex.lock"
 MAX_ID_CHARS = 4096
+#: how far from 1 a vector's norm may be and still be taken as unit length: float32 normalisation leaves a norm within
+#: about 1.2e-7 of 1 (checked for dimensions 2 to 4,096 in tests/test_reopen_bits.py), and this is twice that
+UNIT_TOLERANCE = 2.4e-7
 #: limits that keep every stored record readable back over JSON: deeper nesting breaks encoders
 #: (a 500-deep document made every read that returned it fail), and one record must not be able to
 #: exhaust memory for the readers that return it
@@ -141,10 +159,47 @@ def _is_utf8(s: str) -> bool:
     return True
 
 
+#: metadata naming the records a record was made from. A client's filter may not use it and filter diagnostics do
+#: not count it: the ids in it can belong to scopes the reader may not read
+LINEAGE_FIELDS = ("_lineage", "_derived_from", "_origin")
+
+
+def ancestors_of(metadata: Metadata) -> set[str]:
+    """Every record this one was made from, directly or not (R27): the set written with it (``_lineage``) and, for a
+    promoted copy, its original. Ids only, because an erasure removes every version of an id."""
+    lineage = metadata.get("_lineage")
+    out = {i for i in lineage if isinstance(i, str)} if isinstance(lineage, list) else set()
+    origin = metadata.get("_origin")
+    if isinstance(origin, str):
+        out.add(origin)
+    return out
+
+
+def _countable(metadata: Metadata) -> Metadata:
+    """``metadata`` as filter diagnostics may see it."""
+    if not any(k in metadata for k in LINEAGE_FIELDS):
+        return metadata
+    return {k: v for k, v in metadata.items() if k not in LINEAGE_FIELDS}
+
+
 def _scope_group(metadata: Metadata) -> str | None:
     """The confinement group of a document for lexical statistics: its string ``_scope``."""
     scope = metadata.get("_scope")
     return scope if isinstance(scope, str) else None
+
+
+def _copy_json(value):
+    """A copy no caller can use to change what is stored.  Metadata is JSON (checked on write), so a scalar is shared
+    (it is immutable) and only dicts and lists are rebuilt: about three times faster than ``copy.deepcopy`` (0.45 against 1.28
+    microseconds for a five-key dict, measured 2026-12-16), and a search makes one copy per hit."""
+    kind = type(value)
+    if kind is str or kind is int or kind is float or kind is bool or value is None:
+        return value
+    if kind is dict:
+        return {k: _copy_json(v) for k, v in value.items()}
+    if kind is list:
+        return [_copy_json(v) for v in value]
+    return copy.deepcopy(value)
 
 
 def _check_record(doc_id: DocId, metadata: Metadata, text: str | None = None) -> Metadata:
@@ -209,6 +264,8 @@ class Transaction:
         with collection._lock:  # noqa: SLF001 - same module
             self.start_seq: Seq = collection.current_seq
             self._handle = collection._snapshots.acquire(self.start_seq)  # noqa: SLF001
+        # a transaction dropped without commit, rollback or a with block would pin vacuum forever
+        weakref.finalize(self, collection._snapshots.release, self._handle)  # noqa: SLF001
         self._ops: list[tuple[str, tuple[Any, ...]]] = []
         self._touched: set[DocId] = set()
         self._reads: dict[DocId, Seq] = {}  # doc -> visible sequence when this transaction read it
@@ -327,7 +384,7 @@ class Collection:
         erasures: dict[str, Seq] | None = None,
     ) -> None:
         self.dir = Path(directory)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
         self.config = config
         self._lock = threading.RLock()
         self._snapshots = SnapshotRegistry()
@@ -353,8 +410,11 @@ class Collection:
         self._current: dict[DocId, int] = {}
         self._deleted_at: dict[DocId, Seq] = {}  # for write-write conflicts on deleted ids
         self._broken: str | None = None  # set when a commit failed half-way (e.g. disk full)
+        self._closed = False  # see `close`
         #: index rows of vacuumed versions, still navigable in the graph; erasure must reach them
         self._retired: dict[DocId, list[int]] = {}
+        #: everything any version of an id seen since the open was made from, vacuumed versions included
+        self._seen_ancestors: dict[DocId, set[str]] = {}
         self._redactions: list[
             Seq
         ] = []  # sequence numbers of erasures, reported to older snapshots
@@ -367,6 +427,7 @@ class Collection:
         self._scope_disk: dict[str, int] = self._load_scope_ceilings()
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
+        self._finish_lineage()
 
     # ------------------------------------------------------------------
     # construction / persistence
@@ -466,6 +527,7 @@ class Collection:
             self._payload.add(key, rec.metadata)
             self._stats_add(rec.metadata)
             self._owner_add(rec.metadata)
+            self._note_ancestors(rec.id, rec.metadata)
             self._note_sample(key)
             self._current[rec.id] = key
 
@@ -481,10 +543,18 @@ class Collection:
         vec = validate_vector(vector, self.config.dim, self.config.dtype)
         if not self.metric.normalizes:
             return vec
-        check_normalizable(
+        norm32 = checked_norm(
             vec
         )  # a zero, too short or too long vector would be stored off unit length
-        return l2_normalize(vec)
+        wide = vec.astype(np.float64)
+        norm = float(np.sqrt(np.dot(wide, wide)))
+        if abs(norm - 1.0) <= UNIT_TOLERANCE:
+            # Already unit length up to float32 rounding, which is what a vector read back from this engine (an export,
+            # a copy, a replica's snapshot) is. float32 normalisation is not idempotent: scaling it again moves the
+            # last bits of about a third of such rows, so an export followed by an import would not give the same
+            # collection. Keeping it makes writing the same vector twice give the same bits.
+            return vec
+        return normalize_checked(vec, norm32)  # l2_normalize(vec) without a second norm
 
     def _restore(self, vector) -> np.ndarray:
         """A vector read back from the store. Writes store the prepared (for cosine, normalised) vector, and float32
@@ -667,6 +737,7 @@ class Collection:
         self._payload.add(key, metadata)
         self._stats_add(metadata)
         self._owner_add(metadata)
+        self._note_ancestors(doc_id, metadata)
         self._note_sample(key)
         self._current[doc_id] = key
 
@@ -688,7 +759,10 @@ class Collection:
         pending = len(space._pending)  # noqa: SLF001 - same package
         if pending + 1 >= min(self.config.pq.train_sample, 256 * 4):
             sample = np.stack([*space._pending.values(), vec])  # noqa: SLF001
-            space.train(sample)
+            with (
+                self._rewriting()
+            ):  # rows move from pending copies to codes: a search over that moment runs again
+                space.train(sample)
 
     def _check_version(self, doc_id: DocId, expected: int | None) -> None:
         if expected is None:
@@ -785,13 +859,16 @@ class Collection:
             if include_vector:
                 rec = self._store.get(doc_id)
                 vec = None if rec is None else rec.vector
-            return Hit(doc_id, 1.0, copy.deepcopy(ver.metadata), ver.text, vec, ver.version)
+            return Hit(doc_id, 1.0, _copy_json(ver.metadata), ver.text, vec, ver.version)
 
     def snapshot(self) -> Snapshot:
         """Pin a consistent read view of the collection."""
         # the sequence is read inside the registry's lock, so a concurrent vacuum cannot slip in between (see
         # `SnapshotRegistry.acquire_current`)
-        return Snapshot(self._snapshots, self._seq_now, self)
+        snap = Snapshot(self._snapshots, self._seq_now, self)
+        # a snapshot dropped without close() would hold the vacuum horizon for the life of the process
+        weakref.finalize(snap, self._snapshots.release, snap._handle)  # noqa: SLF001 - same package
+        return snap
 
     # ------------------------------------------------------------------
     # visibility arrays
@@ -985,7 +1062,9 @@ class Collection:
             len(self._range_masks) >= self.RANGE_MASK_CACHE
         ):  # a caller that varies the bounds must not grow memory
             # (two readers may evict at once: the second finds the key gone, or the cache emptied)
-            self._range_masks.pop(next(iter(self._range_masks), None), None)
+            oldest = next(iter(self._range_masks), None)
+            if oldest is not None:
+                self._range_masks.pop(oldest, None)
         self._range_masks[cache_key] = mask
         return mask
 
@@ -1222,8 +1301,10 @@ class Collection:
             while it is made, so a concurrent write and vacuum cannot remove one. If the collection has a signing key
             the certificate is signed.
 
-        Concurrency: a search never waits for a writer (a text query takes the collection lock for a moment only if it
-        is free) and is never failed by one. Without ``snapshot`` it pins the current sequence for its duration, so a
+        Concurrency: a search is never failed by a writer, and the graph walk and the scoring do not wait for one. It
+        does take the collection lock briefly for some steps (reading payloads that are not yet loaded, a broad range
+        filter's mask, the filter's selectivity estimate, and a text query's statistics when the lock is free), so a
+        long write can delay it; the delay has not been measured (L24). Without ``snapshot`` it pins the current sequence for its duration, so a
         vacuum keeps every version it can see; an erasure or index rebuild that overlaps it makes it run again, then
         holding the collection lock (see :meth:`_consistent_read`).
         """
@@ -1248,9 +1329,141 @@ class Collection:
         )
         return self._consistent_read(run, snapshot, text, scope_visible)
 
+    def search_many(
+        self,
+        vectors,
+        *,
+        k: int = 10,
+        ef: int | None = None,
+        filter: dict | None = None,  # noqa: A002 - mirrors the query DSL name
+        snapshot: Snapshot | None = None,
+        threads: int = 0,
+    ) -> BatchResult:
+        """Search with many query vectors at once; row ``i`` of the answer is what ``search(vectors[i], k=k)`` returns.
+
+        ``vectors`` is an ``(n, dim)`` array (or a list of vectors). The whole batch reads one snapshot (the current
+        sequence, or ``snapshot``), is planned once, and shares one visibility mask, so the per-query cost left is
+        the preparation of the vector and the graph walk; the answer carries ids, scores and versions only (no
+        metadata, text or vectors: ``get`` fetches them). Dense queries only; a filtered or small collection is
+        answered query by query with the same results. On the native graph the graph walks of the whole batch run in
+        one kernel call on ``threads`` threads (0: every core, at most one per query; 1: one after another), with the
+        interpreter lock released; the answer is the same for every ``threads``.
+        """
+        if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
+            raise QueryError(f"k must be a positive integer, got {k!r}")
+        if isinstance(threads, bool) or not isinstance(threads, int | np.integer) or threads < 0:
+            raise QueryError(f"threads must be a non-negative integer, got {threads!r}")
+        try:
+            matrix = np.asarray(vectors, dtype=np.float32)
+        except (TypeError, ValueError) as exc:
+            raise QueryError(
+                f"vectors must be an (n, {self.config.dim}) array of numbers: {exc}"
+            ) from exc
+        if matrix.ndim != 2 or matrix.shape[1] != self.config.dim:
+            raise QueryError(
+                f"vectors must be an (n, {self.config.dim}) array, got shape {matrix.shape}"
+            )
+        run = functools.partial(
+            self._search_batch,
+            matrix,
+            k=k,
+            ef=ef,
+            filter=filter,
+            snapshot=snapshot,
+            threads=int(threads),
+        )
+        return self._consistent_read(run, snapshot, None, None)
+
+    def _search_batch(
+        self,
+        matrix: np.ndarray,
+        *,
+        k: int,
+        ef: int | None,
+        filter: dict | None,  # noqa: A002
+        snapshot: Snapshot | None,
+        view: tuple[Seq, list[str] | None, tuple[int, float, dict[str, int]] | None],
+        threads: int = 0,
+    ) -> BatchResult:
+        """:meth:`search_many` at the sequence ``view[0]``, which the caller keeps pinned."""
+        with Stopwatch() as sw:
+            snap = view[0]
+            filt = compile_filter(filter)
+            plan = None
+            if filt.is_trivial and len(matrix):
+                allow = self._visibility(snap, filt, None)
+                plan = self.planner.plan(
+                    k=k,
+                    live=len(self._current),
+                    filt=filt,
+                    has_vector=True,
+                    has_text=False,
+                    ef=ef,
+                    default_ef=self.config.hnsw.ef_search,
+                    index_kind=self.config.index.value,
+                    oversample=1.0,
+                    selectivity=self._estimate_selectivity(filt, None),
+                    candidates=None,
+                    versions=len(self._versions),
+                )
+            ids: list[list[DocId]] = []
+            scores: list[list[float]] = []
+            versions: list[list[int | None]] = []
+            if plan is not None and plan.strategy is Strategy.ANN_GRAPH:
+                metric = self.metric
+                qs = [self._prepare(row) for row in matrix]
+                prepared = np.empty((len(qs), self.config.dim), dtype=np.float32)
+                for i, q in enumerate(qs):
+                    prepared[i] = q
+                # every graph walk of the batch in one call (the kernel's threads, one lock, the GIL released once)
+                found = self._index.search_batch(
+                    prepared,
+                    plan.fetch_k,
+                    ef=plan.ef,
+                    allow=allow,
+                    filter_mode="traverse",
+                    threads=threads,
+                )
+                live = None  # the visible keys, listed once, if some answer comes back short
+                for q, dense in zip(qs, found, strict=True):
+                    # a short answer is not trusted (T101): as in `_search`
+                    if len(dense) < plan.fetch_k:
+                        if live is None:
+                            live = self._live_keys(snap, allow, None, filt=filt, exact=False)
+                        if live.size > len(dense):
+                            dense = self._exact_search(q, plan.fetch_k, live)
+                    top = dense[:k]
+                    vs = [self._versions[key] for key, _ in top]
+                    ids.append([v.doc_id for v in vs])
+                    scores.append([float(score_from_distance(d, metric)) for _, d in top])
+                    versions.append([v.version for v in vs])
+                info = {
+                    "strategy": plan.strategy.value,
+                    "ef": plan.ef,
+                    "k": k,
+                    "queries": len(matrix),
+                }
+            else:
+                # filtered, small (exact scan) or empty: the single-query path, on this same pinned view
+                for row in matrix:
+                    res = self._search(
+                        row, k=k, filter=filter, ef=ef, snapshot=snapshot, explain=False, view=view
+                    )
+                    ids.append([h.id for h in res.hits])
+                    scores.append([h.score for h in res.hits])
+                    versions.append([h.version for h in res.hits])
+                info = {"strategy": "per_query", "k": k, "queries": len(matrix)}
+        return BatchResult(ids=ids, scores=scores, versions=versions, took_ms=sw.ms, plan=info)
+
     #: bumped (to odd) when an erasure or an index rebuild starts and (to even) when it ends; see `_consistent_read`
     _epoch: int = 0
     _rewrite_depth: int = 0
+
+    def _leave_rewrite(self, depth: int) -> None:
+        """Put the rewrite bookkeeping back to how :meth:`_rewriting` found it at ``depth``. Idempotent."""
+        self._rewrite_depth = depth
+        if depth == 0 and self._epoch & 1:
+            self._epoch += 1
 
     @contextlib.contextmanager
     def _rewriting(self):
@@ -1260,26 +1473,30 @@ class Collection:
         removes visible versions and a rebuild renumbers every key, so a reader cannot be made safe by a pin; it notices
         the epoch moved and runs again. Callers hold the collection lock; nesting (erase calls rebuild) counts once.
         """
-        self._rewrite_depth += 1
-        if self._rewrite_depth == 1:
-            self._epoch += 1
+        # Any line may be interrupted (L54). Leaving restores absolute values, so doing it twice is harmless: the outer
+        # ``finally`` covers the entry, the body and every line of the inner one.
+        depth = self._rewrite_depth
         try:
-            yield
+            try:
+                self._rewrite_depth = depth + 1
+                if depth == 0:
+                    self._epoch += 1
+                yield
+            finally:
+                self._leave_rewrite(depth)
         finally:
-            self._rewrite_depth -= 1
-            if self._rewrite_depth == 0:
-                self._epoch += 1
+            self._leave_rewrite(depth)
 
     def _seq_now(self) -> Seq:
         return self._visible_seq
 
     def _consistent_read(
         self,
-        run: Callable[..., SearchResult],
+        run: Callable[..., _R],
         snapshot: Snapshot | None,
         text: object,
         groups: Callable[[str], bool] | None,
-    ) -> SearchResult:
+    ) -> _R:
         """Run a search against one snapshot, lock-free, and make sure no erasure or rebuild overlapped it.
 
         Optimistic, like a sequence lock: read the epoch, search, read it again. If it moved (or was odd: one was in
@@ -1302,11 +1519,11 @@ class Collection:
 
     def _read_once(
         self,
-        run: Callable[..., SearchResult],
+        run: Callable[..., _R],
         snapshot: Snapshot | None,
         text: object,
         groups: Callable[[str], bool] | None,
-    ) -> SearchResult:
+    ) -> _R:
         """Choose the snapshot (pinned for the duration unless the caller pinned one) and, for a text query, the BM25
         statistics of exactly that snapshot when they can be had cheaply; then run the search."""
         bm25 = self._bm25
@@ -1315,7 +1532,7 @@ class Collection:
             bm25 is not None and isinstance(text, str) and 0 < len(text) <= MAX_QUERY_TEXT_CHARS
         )
         if lexical:
-            assert bm25 is not None
+            assert bm25 is not None and isinstance(text, str)
             terms = bm25.tokenizer.tokenize(text)  # outside the lock: a long query takes a while
         # The running counters of the BM25 index are the statistics of the current sequence only while no write is half
         # applied, that is while nobody else holds the collection lock. Try it without waiting; a busy lock leaves the
@@ -1481,13 +1698,18 @@ class Collection:
                         q, plan.fetch_k, ef=plan.ef, allow=allow, filter_mode=mode
                     )
                     scanned = plan.ef
-                    if mode == "acorn" and len(dense) < plan.fetch_k:
-                        # the two-hop walk can strand on a sparse allowed set; a short
-                        # answer is not trusted, so fall back to the exact result
+                    if len(dense) < plan.fetch_k:
+                        # A short answer is not trusted. The two-hop walk can strand on a sparse allowed set, and a
+                        # walk can enter a clump of rows this view cannot see (newer copies of one vector link only
+                        # to each other) and find nothing visible: scan the visible rows exactly instead (T101).
                         keys = self._live_keys(snap, allow, cands, filt=filt, exact=exact)
-                        scanned = int(keys.size)
-                        dense = self._exact_search(q, plan.fetch_k, keys)
-                        plan.explain["fallback"] = "acorn returned too few hits; ran exact scan"
+                        if keys.size > len(dense):
+                            scanned = int(keys.size)
+                            dense = self._exact_search(q, plan.fetch_k, keys)
+                            plan.explain["fallback"] = (
+                                f"{'acorn' if mode == 'acorn' else 'the graph walk'} returned too few hits; "
+                                "ran exact scan"
+                            )
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
@@ -1596,13 +1818,25 @@ class Collection:
                 if k in current and filt(self._versions[k].metadata)
             )
 
+    def _note_ancestors(self, doc_id: DocId, metadata: Metadata) -> None:
+        found = ancestors_of(metadata)
+        if found:
+            self._seen_ancestors.setdefault(doc_id, set()).update(found)
+
+    def seen_ancestors(self, doc_id: DocId) -> set[str]:
+        """What any version of ``doc_id`` seen since the open was made from."""
+        with self._lock:
+            return set(self._seen_ancestors.get(doc_id, ()))
+
     def _stats_add(self, meta: Metadata) -> None:
+        meta = _countable(meta)
         self._fields.add(meta)
         scope = meta.get("_scope")
         if isinstance(scope, str):
             self._fields_by_scope.setdefault(scope, FieldStats()).add(meta)
 
     def _stats_remove(self, meta: Metadata) -> None:
+        meta = _countable(meta)
         self._fields.remove(meta)
         scope = meta.get("_scope")
         if isinstance(scope, str) and scope in self._fields_by_scope:
@@ -1677,7 +1911,7 @@ class Collection:
     def _to_hit(self, key: int, score: float, include_vector: bool) -> Hit:
         ver = self._versions[key]
         vec = np.array(self._index.space.get(key)) if include_vector else None
-        return Hit(ver.doc_id, score, copy.deepcopy(ver.metadata), ver.text, vec, ver.version)
+        return Hit(ver.doc_id, score, _copy_json(ver.metadata), ver.text, vec, ver.version)
 
     # ------------------------------------------------------------------
     # maintenance
@@ -1720,28 +1954,135 @@ class Collection:
         shreds the files it replaces; refits models trained on the data; and scans every file of
         the store to verify that none of the erased bytes remain. The receipt states what the engine
         cannot reach.
+
+        In a collection written under an authority, the erasure also reaches every record made from an
+        erased one, directly or not (``derived_from``, R27), and every promoted copy, in any scope.
+        Each record carries the ids of everything it was made from, so nothing in between has to
+        survive for this. A link is only what a writer declared: text that restates an erased record
+        without declaring it is not found.
         """
+        return self._erase(doc_ids, refit_models=refit_models, follow_links=self.config.scoped)
+
+    def _linked(
+        self, used: Callable[[Metadata, Seq], bool], requested: set[DocId]
+    ) -> tuple[dict[DocId, bool], set[DocId]]:
+        """What erasing ``requested`` must also reach; ``used(metadata, seq)`` says whether a version was made from
+        erased data. Returns ``(gone, stale)``: ``gone`` maps each further id whose current record used erased data
+        (or that has none) to whether that record is a promoted copy; a ``stale`` id now holds a record that used
+        none, which stays, and only its earlier versions go. Callers hold the lock.
+        """
+        hit = {v.doc_id for v in self._versions.values() if used(v.metadata, v.born)}
+        hit |= {d for d, metadata, seq in self._store.every_metadata() if used(metadata, seq)}
+        # versions vacuumed or compacted away since the open: their index rows may still hold their data
+        hit |= {d for d, found in self._seen_ancestors.items() if not requested.isdisjoint(found)}
+        gone: dict[DocId, bool] = {}
+        stale: set[DocId] = set()
+        for doc_id in hit - requested:
+            key = self._current.get(doc_id)
+            live = None if key is None else self._versions[key]
+            if live is None or used(live.metadata, live.born):
+                gone[doc_id] = live is not None and "_origin" in live.metadata
+            else:
+                stale.add(doc_id)
+        return gone, stale
+
+    def _finish_lineage(self) -> None:
+        """At open: erase what was made from a record the erasure journal names. A restored backup still holds it,
+        and so does a store whose erasure a crash interrupted (R19, R27)."""
+        journal = self._store.journal()
+        if not journal:
+            return
+        cuts: dict[str, Seq | None] = {}
+
+        def used(metadata: Metadata, seq: Seq) -> bool:
+            if not (self.config.scoped or "_scope" in metadata):
+                return False  # not written under an authority: its links are not followed
+            for ancestor in ancestors_of(metadata):
+                if ancestor not in cuts:
+                    cuts[ancestor] = journal.get(self._store.digest(ancestor).hex())
+                cut = cuts[ancestor]
+                if (
+                    cut is not None and seq < cut
+                ):  # made before the erasure, so from the erased record
+                    return True
+            return False
+
+        gone, stale = self._linked(used, set())
+        if gone:
+            self._erase([], refit_models=True, follow_links=True, restored=used)
+        elif stale:
+            self._store.drop_shadowed()
+        try:  # uses of a record that an interrupted or restored erasure removed
+            log = self._activation_log()
+            if log is not None:
+                log.purge([i for i in log.ids() if i not in self._current])
+        except (
+            CorruptionError
+        ) as exc:  # the data is sound: open, and let whoever reads the log report it
+            _log.warning("the use log of %r could not be pruned: %s", self.name, exc)
+
+    def _activation_log(self) -> Any:
+        """The use log kept beside this collection, if it has one; asking for it hooks it to erasure."""
+        from .activation import LOG_FILE, log_for  # activation imports this module
+
+        return log_for(self) if (self.dir / LOG_FILE).exists() else None
+
+    def _erase(
+        self,
+        doc_ids: Iterable[DocId],
+        *,
+        refit_models: bool,
+        follow_links: bool,
+        restored: Callable[[Metadata, Seq], bool] | None = None,
+    ) -> ErasureReceipt:
         ids = list(dict.fromkeys(doc_ids))
         for d in ids:
             if not isinstance(d, str) or not d:
                 raise SchemaError("document id must be a non-empty string")
+            if not _is_utf8(d):  # the log names it by a digest of its UTF-8
+                raise SchemaError(f"document id {d!r} is not valid Unicode (a lone surrogate)")
         with self._lock, self._rewriting():  # removes versions readers may hold: they run again
             self._check_writable()
-            idset = set(ids)
-            keys = [k for k, v in self._versions.items() if v.doc_id in idset]
+            requested = set(ids)
+            traced = {v.doc_id for v in self._versions.values() if v.doc_id in requested}
+            traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
+
+            def used(metadata: Metadata, seq: Seq) -> bool:
+                if restored is not None:
+                    return restored(metadata, seq)
+                return not requested.isdisjoint(ancestors_of(metadata))
+
+            gone, stale = self._linked(used, requested) if follow_links else ({}, set())
+            if gone or stale:
+                # no file may keep a replaced or deleted version that was made from, or names, what goes
+                try:
+                    self._store.drop_shadowed()
+                except BaseException as exc:
+                    self._break(f"a compaction before an erasure failed ({exc!r}); reopen")
+                    raise
+            roots = list(
+                ids
+            )  # what was asked for: all the erasure journal names (see `_finish_lineage`)
+            ids += sorted(gone)
+            # the receipt counts records that were still there; a deleted one only loses its history
+            removed = [is_copy for d, is_copy in gone.items() if d in self._current]
+            cascaded = stale | set(gone)
+            keys = [
+                k
+                for k, v in self._versions.items()
+                if v.doc_id in requested or (v.doc_id in cascaded and used(v.metadata, v.born))
+            ]
             redacted = sum(
                 1
                 for s in self._snapshots.seqs()
                 if any(self._versions[k].visible_at(s) for k in keys)
             )
-            traced = {self._versions[k].doc_id for k in keys}
-            traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
             seq = self._store.seq + 1
             # log first, as for every write: until the synced ERASE frame is in the log nothing in
             # memory changes, so an erasure that failed leaves every document readable here
             # exactly as it is on disk after a reopen
             try:
-                self._store.log_erase(ids, seq)
+                self._store.log_erase(roots, seq)
             except BaseException as exc:
                 if isinstance(exc, OSError) or self._store.failed:
                     self._break(
@@ -1752,7 +2093,7 @@ class Collection:
             # committed: recovery finishes it whatever happens below, so a failure from here on
             # is reported (no receipt) and stops writes until a reopen finishes the erasure
             try:
-                report = self._erase_committed(ids, keys, seq)
+                report = self._erase_committed(ids, keys, seq, stale, roots)
             except BaseException as exc:
                 self._break(
                     f"an erasure was committed but did not finish ({exc!r}); reopen the "
@@ -1783,7 +2124,11 @@ class Collection:
             derived=derived,
             residual=self._erasure_residual(),
             residual_files=tuple(report["residual_files"]),
+            derived_records_erased=len(removed) - sum(removed),
+            promoted_copies_erased=sum(removed),
         )
+        if restored is None:  # at open, `_finish_lineage` prunes the log itself
+            self._activation_log()  # a log written before this open must hear of the erasure too
         failure: BaseException | None = None
         for listener in list(self._erase_listeners):
             try:
@@ -1794,9 +2139,16 @@ class Collection:
             raise failure
         return receipt
 
-    def _erase_committed(self, ids: list[DocId], keys: list[int], seq: Seq) -> dict:
+    def _erase_committed(
+        self,
+        ids: list[DocId],
+        keys: list[int],
+        seq: Seq,
+        stale: Iterable[DocId],
+        roots: list[DocId],
+    ) -> dict:
         """Remove a logged erasure's documents from memory and the indexes, then purge the files."""
-        retired = [k for d in ids for k in self._retired.pop(d, [])]
+        retired = [k for d in [*ids, *stale] for k in self._retired.pop(d, [])]
         for d in ids:  # before the versions go: the live record's owner loses it
             live = self._current.get(d)
             if live is not None:
@@ -1816,8 +2168,12 @@ class Collection:
         for d in ids:
             self._current.pop(d, None)
             self._deleted_at[d] = seq
+        for d in ids:
+            self._seen_ancestors.pop(d, None)
+        for d in stale:
+            self._seen_ancestors.get(d, set()).difference_update(roots)
         self._redactions.append(seq)
-        report = self._store.finish_erase(ids, seq)
+        report = self._store.finish_erase(ids, seq, roots=roots)
         return {**report, "_retired": len(retired)}
 
     def add_erase_listener(self, fn: Callable[[list[DocId]], object]) -> None:
@@ -1862,27 +2218,30 @@ class Collection:
     def rebuild_index(self) -> None:
         """Rebuild the ANN index from scratch (compacts graph tombstones)."""
         with self._lock, self._rewriting():  # renumbers every key under any reader: they run again
-            new_index = build_index(self.config, capacity=max(1024, len(self._current) * 2))
+            # Every version an open snapshot (or transaction) can still see is kept, dead ones included, as vacuum
+            # keeps them: keeping only the current versions made a snapshot pinned before the rebuild lose the old
+            # version of every document written since, and read text statistics of the new state.
+            horizon = self._snapshots.horizon(self.current_seq)
+            kept = [(key, ver) for key, ver in self._versions.items() if ver.dead > horizon]
+            new_index = build_index(self.config, capacity=max(1024, len(kept) * 2))
             space = getattr(new_index, "space", None)
-            live = [(key, self._versions[key]) for key in self._current.values()]
-            if isinstance(space, PQSpace) and live:
-                mat = np.stack([self._vector_of(k) for k, _ in live])
+            if isinstance(space, PQSpace) and kept:
+                mat = np.stack([self._vector_of(k) for k, _ in kept])
                 space.train(mat)
-            remap: dict[int, int] = {}
-            for new_key, (old_key, _ver) in enumerate(live):
-                new_index.add(new_key, self._vector_of(old_key))
-                remap[old_key] = new_key
             versions: dict[int, Version] = {}
             bm25 = BM25Index(Tokenizer()) if self.config.enable_text_index else None
-            for old_key, new_key in remap.items():
-                ver = self._versions[old_key]
+            # ascending old keys map to ascending new keys: ``_versions`` stays in key order
+            for new_key, (old_key, ver) in enumerate(kept):
+                new_index.add(new_key, self._vector_of(old_key))
                 versions[new_key] = Version(
-                    new_key, ver.doc_id, ver.born, INF, ver.metadata, ver.text
+                    new_key, ver.doc_id, ver.born, ver.dead, ver.metadata, ver.text
                 )
                 if bm25 is not None and ver.text:
                     bm25.add(new_key, ver.text, group=_scope_group(ver.metadata))
+                    if not ver.is_live:
+                        bm25.uncount(new_key)  # searchable by older snapshots, not counted
             self._index = new_index
-            self._retired = {}  # the new graph holds only current versions
+            self._retired = {}  # the new graph holds only the kept versions
             self._sample, self._sample_seen = [], 0
             self._versions = versions
             # keys were renumbered; rebuilt lazily on next use. A new index, and after the new table: a reader that
@@ -1894,9 +2253,12 @@ class Collection:
             self._fields_by_scope = {}
             self._owner_counts = Counter()
             for v in versions.values():
-                self._stats_add(v.metadata)
-                self._owner_add(v.metadata)
-            self._current = {v.doc_id: k for k, v in versions.items()}
+                self._stats_add(
+                    v.metadata
+                )  # (every version, as a write counts it and vacuum uncounts it)
+                if v.is_live:
+                    self._owner_add(v.metadata)
+            self._current = {v.doc_id: k for k, v in versions.items() if v.is_live}
             self._next_key = len(versions)
             for key in versions:
                 self._note_sample(key)
@@ -1909,7 +2271,12 @@ class Collection:
             self._store.flush()
 
     def close(self) -> None:
+        """Write what a clean restart needs and close the store. A second call does nothing: a handle kept after its
+        Database closed must not write into a directory that another Database may hold by then."""
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             if self._scope_next:  # a clean close writes the exact next serial, so the next run continues without a gap
                 exact = {**self._scope_disk, **{s: n - 1 for s, n in self._scope_next.items()}}
                 with contextlib.suppress(OSError):
@@ -1978,11 +2345,22 @@ def _acquire_directory_lock(path: Path) -> int:
     is made by the OS lock, never by reading this file back.
     """
     lock_path = path / LOCK_FILE
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)  # no O_TRUNC: a holder's file is kept
+    fd = os.open(
+        lock_path, os.O_RDWR | os.O_CREAT, PRIVATE_FILE
+    )  # no O_TRUNC: a holder's file is kept
     try:
-        if not _try_lock(fd):
+        locked = _try_lock(fd)
+        if not locked and sys.platform == "win32":
+            for _ in range(
+                20
+            ):  # a holder that has just died frees its lock about a millisecond later
+                time.sleep(0.005)
+                locked = _try_lock(fd)
+                if locked:
+                    break
+        if not locked:
             raise DatabaseLockedError(
-                f"database {str(path)!r} is already open: another process or Database object "
+                f"database '{path}' is already open: another process or Database object "
                 f"holds its lock ({LOCK_FILE}); close that one first"
             )
         os.ftruncate(fd, 0)
@@ -2012,6 +2390,11 @@ def _release_lock_fd(fd: int) -> None:
         os.close(fd)
 
 
+def _fold(name: str) -> str:
+    """A collection name as a case-insensitive, normalisation-insensitive filesystem compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 class Database:
     """A directory of collections.
 
@@ -2027,8 +2410,12 @@ class Database:
 
     def __init__(self, path: str | Path = ".annex-data") -> None:
         self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
+        self.path.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+        warn_if_shared(self.path, _log)
         self._collections: dict[str, Collection] = {}
+        # creating or opening a collection is check-then-build: without this, two threads that meet a new name
+        # at once (two imports, two first requests) each build a Collection on the same directory and both write it
+        self._registry_lock = threading.RLock()
         self._signing_key: SigningKey | None = None
         self._lock_release: weakref.finalize | None = None
         # The lock is the last step: nothing may follow it without releasing it on failure.
@@ -2040,10 +2427,14 @@ class Database:
 
     @signing_key.setter
     def signing_key(self, key: SigningKey | None) -> None:
-        """Sign every certificate this database's collections produce (open ones now, later ones when opened)."""
-        self._signing_key = key
-        for coll in self._collections.values():
-            coll.signing_key = key
+        """Sign every certificate this database's collections produce (open ones now, later ones when opened).
+
+        Under the registry lock: a collection being created or opened reads the key and is registered in one step, so
+        it cannot be registered just after this walk with the key it read before it."""
+        with self._registry_lock:
+            self._signing_key = key
+            for coll in self._collections.values():
+                coll.signing_key = key
 
     def _hold_lock(self) -> None:
         """Take the directory lock unless this object already holds it (after :meth:`close`)."""
@@ -2059,6 +2450,23 @@ class Database:
     # ------------------------------------------------------------------
     def _dir_for(self, name: str) -> Path:
         return self.path / check_name(name)
+
+    def _spelling_clash(self, name: str) -> str | None:
+        """The name of an existing collection directory that ``name`` equals only up to case or Unicode normalisation.
+
+        A case-insensitive filesystem (NTFS, APFS by default) stores such names in one directory: opening ``"M"`` beside
+        ``"m"`` built a second Collection on the first one's files (two logs, two memories; acknowledged writes were lost
+        on reopen), and passed a principal's collection check made for the other spelling. Only the exact spelling of a
+        directory is ever used, on every filesystem, so a database also stays usable when it is copied to another.
+        """
+        key = _fold(check_name(name))
+        clash = None
+        for entry in self.path.iterdir():
+            if entry.name == name:
+                return None
+            if clash is None and _fold(entry.name) == key and entry.is_dir():
+                clash = entry.name
+        return clash
 
     def list_collections(self) -> list[str]:
         return sorted(
@@ -2076,8 +2484,26 @@ class Database:
         **kwargs: Any,
     ) -> Collection:
         """Create (or open, when ``exist_ok``) a collection."""
+        with self._registry_lock:
+            return self._create_collection(name, dim, metric, index, exist_ok, kwargs)
+
+    def _create_collection(
+        self,
+        name: str,
+        dim: int,
+        metric: Metric | str,
+        index: IndexKind | str,
+        exist_ok: bool,
+        kwargs: dict[str, Any],
+    ) -> Collection:
         self._hold_lock()
         directory = self._dir_for(name)
+        clash = self._spelling_clash(name)
+        if clash is not None:
+            raise ConfigError(
+                f"collection name {name!r} differs from the existing {clash!r} only in case or normalisation; "
+                "a case-insensitive filesystem would store both in one directory"
+            )
         cfg_path = directory / CONFIG_FILE
         if cfg_path.exists():
             if not exist_ok:
@@ -2102,7 +2528,7 @@ class Database:
             storage=storage,
             **kwargs,
         )
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
         coll = Collection(directory, config)
         coll.signing_key = self._signing_key
         coll._write_config()  # noqa: SLF001
@@ -2112,13 +2538,20 @@ class Database:
     def open_collection(self, name: str, *, erasures: dict[str, Seq] | None = None) -> Collection:
         """Open a collection; ``erasures`` (another copy's :meth:`Collection.erasure_journal`) are
         performed first, so a restored backup never serves data erased after it was taken."""
+        known = self._collections.get(name)
+        if known is not None and not erasures:
+            return known  # the usual call: no lock, so a collection that is being built does not stall the others
+        with self._registry_lock:
+            return self._open_collection(name, erasures)
+
+    def _open_collection(self, name: str, erasures: dict[str, Seq] | None) -> Collection:
         self._hold_lock()
         if name in self._collections:
             if erasures:
                 raise SchemaError("apply an erasure journal when opening a collection, not after")
             return self._collections[name]
         cfg_path = self._dir_for(name) / CONFIG_FILE
-        if not cfg_path.exists():
+        if not cfg_path.exists() or self._spelling_clash(name) is not None:
             raise NotFoundError(f"no such collection: {name!r}")
         raw, sealed = read_sealed(cfg_path)
         try:
@@ -2133,14 +2566,15 @@ class Database:
         return coll
 
     def drop_collection(self, name: str) -> None:
-        self._hold_lock()
-        coll = self._collections.pop(name, None)
-        if coll is not None:
-            coll.close()
-        directory = self._dir_for(name)
-        if not directory.exists():
-            raise NotFoundError(f"no such collection: {name!r}")
-        shutil.rmtree(directory)
+        with self._registry_lock:
+            self._hold_lock()
+            coll = self._collections.pop(name, None)
+            if coll is not None:
+                coll.close()
+            directory = self._dir_for(name)
+            if not directory.exists() or self._spelling_clash(name) is not None:
+                raise NotFoundError(f"no such collection: {name!r}")
+            shutil.rmtree(directory)
 
     def __getitem__(self, name: str) -> Collection:
         return self.open_collection(name)
@@ -2151,9 +2585,10 @@ class Database:
     def close(self) -> None:
         """Close every collection and release the directory lock. Safe to call twice."""
         try:
-            for coll in self._collections.values():
-                coll.close()
-            self._collections.clear()
+            with self._registry_lock:
+                for coll in self._collections.values():
+                    coll.close()
+                self._collections.clear()
         finally:
             self._release_lock()
 

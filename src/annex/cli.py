@@ -17,14 +17,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 from dataclasses import asdict
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
-import click
+import numpy as np
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from typer.core import TyperGroup
 
@@ -43,7 +46,7 @@ class _CleanErrors(TyperGroup):
     ``ValueError`` or ``OSError``; a bug of ours is none of those and still shows its traceback.
     """
 
-    def invoke(self, ctx: click.Context) -> Any:
+    def invoke(self, ctx: Any) -> Any:
         try:
             return super().invoke(ctx)
         except (AnnexError, ValueError, OSError) as exc:
@@ -65,7 +68,7 @@ def _db(path: str, *, create: bool = False) -> Database:
     return Database(path)
 
 
-def _choice(option: str, value: str, enum: type) -> None:
+def _choice(option: str, value: str, enum: type[Enum]) -> None:
     """Refuse a value that is not one of the enum's, naming the ones that are."""
     allowed = [member.value for member in enum]
     if value not in allowed:
@@ -143,7 +146,8 @@ def ingest(
     coll = _db(data).open_collection(name)
     buffer: list[dict[str, Any]] = []
     total = 0
-    with path.open() as fh:
+    # UTF-8 whatever the locale is, and a byte order mark is not part of the first line
+    with path.open(encoding="utf-8-sig") as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -167,8 +171,10 @@ def import_cmd(
     ),
     data: str = DATA_OPT,
     fmt: str = typer.Option("auto", "--format", help="auto, jsonl, npy, faiss or hnswlib"),
-    metric: str = typer.Option(
-        "cosine", help="l2, cosine or dot: a property of the source, never guessed"
+    metric: str | None = typer.Option(
+        None,
+        help="l2, cosine or dot: a property of the source, never guessed "
+        "(cosine unless the source says otherwise: a FAISS file names its own)",
     ),
     index: str = typer.Option("hnsw", help="hnsw or flat"),
     dim: int = typer.Option(0, help="vector size (hnswlib files only)"),
@@ -176,35 +182,57 @@ def import_cmd(
     """Import vectors from another system (see docs/MIGRATION.md)."""
     from . import migrate
 
-    _choice("--metric", metric, Metric)
+    if metric is not None:
+        _choice("--metric", metric, Metric)
     _choice("--index", index, IndexKind)
     kind = fmt
     if kind == "auto":
         kind = {".jsonl": "jsonl", ".npy": "npy", ".npz": "npy", ".bin": "hnswlib"}.get(
             source.suffix, "faiss"
         )
+    # every refusal that needs no database comes before one is opened: opening makes the directory
+    if kind not in ("jsonl", "npy", "faiss", "hnswlib"):
+        raise _fail(f"unknown format {kind!r}")
+    if kind == "hnswlib" and dim < 1:
+        raise _fail("an hnswlib file needs --dim")
+    if not source.exists():
+        raise _fail(f"no such file: {source}")
+    if source.is_dir():
+        raise _fail(f"{source} is a directory, not a file")
+    # a database this command makes is removed again if nothing came of it
+    made = not Path(data).exists()
     db = _db(data, create=True)
     try:
         if kind == "jsonl":
-            rep = migrate.import_jsonl(db, name, source, metric=metric, index=index)
+            rep = migrate.import_jsonl(db, name, source, metric=metric or "cosine", index=index)
         elif kind == "npy":
-            rep = migrate.import_npy(db, name, source, metric=metric, index=index)
+            rep = migrate.import_npy(db, name, source, metric=metric or "cosine", index=index)
         elif kind == "faiss":
-            rep = migrate.import_faiss(
-                db, name, source, metric=None if metric == "cosine" else metric, index=index
-            )
-        elif kind == "hnswlib":
-            if dim < 1:
-                raise _fail("an hnswlib file needs --dim")
-            space = {"l2": "l2", "dot": "ip", "cosine": "cosine"}[metric]
-            rep = migrate.import_hnswlib(db, name, source, dim=dim, space=space, index=index)
+            rep = migrate.import_faiss(db, name, source, metric=metric, index=index)
         else:
-            raise _fail(f"unknown format {kind!r}")
+            space = {"l2": "l2", "dot": "ip", "cosine": "cosine"}[metric or "cosine"]
+            rep = migrate.import_hnswlib(db, name, source, dim=dim, space=space, index=index)
+    except ImportError as exc:
+        # faiss or hnswlib is not installed: say so, as for any other refusal
+        raise ConfigError(str(exc)) from exc
     finally:
         db.close()
-    console.print(f"[green]{rep}[/green]")
+        if made:
+            _remove_if_empty(Path(data))
+    # the report quotes ids and field names from the file, which may look like markup
+    console.print(f"[green]{escape(str(rep))}[/green]")
     for line in rep.skipped[:10] + rep.notes[:10]:
-        console.print(f"  {line}")
+        console.print(f"  {escape(line)}")
+
+
+def _remove_if_empty(path: Path) -> None:
+    """Remove a database directory that holds no collection (only the lock file ``Database`` leaves)."""
+    try:
+        if path.is_dir() and not any(p.name != "annex.lock" for p in path.iterdir()):
+            shutil.rmtree(path)
+    except OSError:
+        # leaving an empty directory behind is harmless; failing the import for it is not
+        pass
 
 
 @app.command()
@@ -232,6 +260,192 @@ def query(
     console.print(table)
     console.print(f"[dim]plan:[/dim] {json.dumps(res.plan)}")
     coll.close()
+
+
+_MAX_BATCH = 1000  # queries in one batch, as over HTTP
+
+
+def _read_queries(path: str) -> np.ndarray:
+    """The query vectors in ``path``: a ``.npy`` matrix, or JSON lines / a JSON array holding one vector per row."""
+    source = Path(path)
+    if source.suffix == ".npy":
+        raw: Any = np.load(source, allow_pickle=False)
+    else:
+        text = source.read_text(encoding="utf-8")
+        raw = (
+            json.loads(text)
+            if text.lstrip().startswith("[[")
+            else [json.loads(line) for line in text.splitlines() if line.strip()]
+        )
+    return np.asarray(raw, dtype=np.float32)
+
+
+@app.command("query-many")
+def query_many(
+    name: str,
+    vectors: str = typer.Option(
+        ..., "--vectors", help="a .npy matrix, or a .jsonl/.json file of vectors"
+    ),
+    k: int = typer.Option(10, "-k"),
+    filter_: str = typer.Option(None, "--filter", help="JSON metadata filter"),
+    ef: int | None = typer.Option(None, "--ef"),
+    out: str = typer.Option(
+        None, "--out", help="write the answers (ids, scores, versions) here as JSON"
+    ),
+    data: str = DATA_OPT,
+) -> None:
+    """Search with many query vectors on one snapshot; row i is what `query --vector` returns for vector i."""
+    if out is not None and Path(out).exists():
+        raise ConfigError(f"{out} already exists; name a file that does not")
+    queries = _read_queries(vectors)
+    if queries.ndim == 2 and len(queries) > _MAX_BATCH:
+        raise ConfigError(f"at most {_MAX_BATCH} queries in one batch, got {len(queries)}")
+    coll = _db(data).open_collection(name)
+    try:
+        res = coll.search_many(queries, k=k, filter=_json_arg("--filter", filter_), ef=ef)
+    finally:
+        coll.close()
+    if out is not None:
+        payload = {
+            "ids": res.ids,
+            "scores": res.scores,
+            "versions": res.versions,
+            "took_ms": res.took_ms,
+            "plan": res.plan,
+        }
+        Path(out).write_text(json.dumps(payload), encoding="utf-8")
+    n = len(res)
+    console.print(
+        f"{n} queries, k={k}: {res.took_ms:.2f} ms ({res.took_ms / max(n, 1):.3f} ms each)"
+        + (f"; answers in {out}" if out is not None else "")
+    )
+
+
+@app.command("recall-report")
+def recall_report_cmd(
+    name: str,
+    vectors: str = typer.Option(
+        ...,
+        "--vectors",
+        help="query vectors drawn like the queries you care about (.npy, .json, .jsonl)",
+    ),
+    k: int = typer.Option(10, "-k"),
+    ef: int | None = typer.Option(None, "--ef"),
+    filter_: str = typer.Option(None, "--filter", help="JSON metadata filter"),
+    level: float = typer.Option(0.95, "--level", help="confidence level of the interval"),
+    resamples: int = typer.Option(2000, "--resamples"),
+    seed: int = typer.Option(0, "--seed"),
+    signing_key: str = typer.Option(
+        None,
+        "--signing-key",
+        help="an existing signing key file (64 hex digits, mode 0600) to sign the report with",
+    ),
+    out: str = typer.Option(..., "--out", help="write the report here as JSON (must not exist)"),
+    data: str = DATA_OPT,
+) -> None:
+    """Measure the recall of the graph search on these queries against the certified exact answer, on one snapshot."""
+    from .recall import MAX_QUERIES, recall_report
+    from .signing import load as load_signing_key
+
+    if Path(out).exists():
+        raise ConfigError(f"{out} already exists; name a file that does not")
+    key = None
+    if signing_key is not None:
+        key = load_signing_key(signing_key)
+    queries = _read_queries(vectors)
+    if queries.ndim == 2 and len(queries) > MAX_QUERIES:
+        raise ConfigError(f"at most {MAX_QUERIES} queries, got {len(queries)}")
+    coll = _db(data).open_collection(name)
+    try:
+        if key is not None:
+            coll.signing_key = key
+        report = recall_report(
+            coll, queries, k=k, ef=ef, filter=_json_arg("--filter", filter_), level=level,
+            resamples=resamples, seed=seed,
+        )  # fmt: skip
+    finally:
+        coll.close()
+    Path(out).write_text(json.dumps(report, indent=1), encoding="utf-8")
+    r = report["recall"]
+    iv = r["interval"]
+    console.print(
+        f"recall {r['mean']:.4f}, {iv['level']:.0%} interval [{iv['lo']:.4f}, {iv['hi']:.4f}] over "
+        f"{report['queries']['count']} queries (k={k}, ef={report['ef']}, {report['scope']['rows']} rows, "
+        f"snapshot {report['snapshot']}){'; signed by ' + report['signature']['key_id'] if 'signature' in report else ''}; "
+        f"report in {out}"
+    )
+
+
+@app.command()
+def coverage(
+    name: str,
+    out: str = typer.Option(
+        None, "--out", help="write the full result here as JSON (must not exist)"
+    ),
+    data: str = DATA_OPT,
+) -> None:
+    """Check that the graph reaches every visible row; name the rows it does not. Exit 1 if it does not."""
+    from .coverage import graph_coverage
+
+    if out is not None and Path(out).exists():
+        raise ConfigError(f"{out} already exists; name a file that does not")
+    coll = _db(data).open_collection(name)
+    try:
+        cov = graph_coverage(coll)
+    finally:
+        coll.close()
+    if out is not None:
+        Path(out).write_text(json.dumps(cov, indent=1), encoding="utf-8")
+    console.print(
+        f"{cov['rows']} rows visible at snapshot {cov['snapshot']}: {cov['in_graph']} in the graph, "
+        f"{cov['reachable']} reachable from its entry point ({cov['graph']})"
+    )
+    if not cov["ok"]:
+        for label in ("missing", "unreachable"):
+            if cov[label]:
+                console.print(f"{label}: {', '.join(cov[label])}")
+        raise typer.Exit(1)
+    console.print("covered")
+
+
+@app.command("recall-check")
+def recall_check_cmd(
+    report: str = typer.Argument(..., help="a report written by recall-report"),
+    vectors: str = typer.Option(None, "--vectors", help="the queries, to check their digest"),
+    name: str = typer.Option(
+        None,
+        "--collection",
+        help="repeat the measurement on this collection if it is still at the report's snapshot",
+    ),
+    trust: list[str] = typer.Option(
+        None, "--trust", help="a public key (hex) the signature must come from; repeatable"
+    ),
+    data: str = DATA_OPT,
+) -> None:
+    """Check a recall report: its numbers from its own per-query counts, its signature, and optionally the measurement."""
+    from .recall import verify_recall_report
+
+    try:
+        doc = json.loads(Path(report).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read a report from {report}: {exc}") from exc
+    queries = _read_queries(vectors) if vectors is not None else None
+    coll = None
+    if name is not None:
+        if queries is None:
+            raise ConfigError("--collection needs --vectors")
+        coll = _db(data).open_collection(name)
+    try:
+        res = verify_recall_report(
+            doc, col=coll, vectors=queries, trusted_keys=list(trust) if trust else None
+        )
+    finally:
+        if coll is not None:
+            coll.close()
+    for check, ok, detail in res["checks"]:
+        console.print(f"{'ok  ' if ok else 'FAIL'} {check}: {detail}")
+    if not res["ok"]:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -459,11 +673,18 @@ def principal_new(
     doc["principals"].append(entry)
     tmp = file.with_name(file.name + ".tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # A new file, never one that is there already: a leftover or planted name (a symlink) would otherwise be
+        # followed, written through, chmod-ed, and then renamed into place as the principals file itself.
+        tmp.unlink(missing_ok=True)
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # the umask can only remove bits; this states the mode exactly
+            if hasattr(os, "fchmod"):
+                os.fchmod(fh.fileno(), 0o600)
             json.dump(doc, fh, indent=2)
             fh.write("\n")
-        os.chmod(tmp, 0o600)
         Authority.load(tmp)  # validate the whole file before it replaces the real one
         os.replace(tmp, file)
     except ConfigError as exc:

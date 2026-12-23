@@ -1,0 +1,10 @@
+# search throughput against reader threads (benchmarks/read_scaling.py); 16 cores;  08:43:35 up 4 min,  1 user,  load average: 1.02, 0.47, 0.18
+# backend=rust native_graph=True
+rep0 threads 1:     6142 searches/s
+rep0 threads 2:     5392 searches/s
+rep0 threads 4:     4533 searches/s
+rep0 threads 8:     3853 searches/s
+rep1 threads 1:     5924 searches/s
+rep1 threads 2:     4856 searches/s
+rep1 threads 4:     4414 searches/s
+rep1 threads 8:     4217 searches/s

@@ -109,3 +109,63 @@ def test_pq_rerank_improves_recall(tmp_path):
         return recall_at_k(found, truth, 10)
 
     assert recall(8) >= recall(1)
+
+
+@pytest.mark.parametrize("metric", ["l2", "cosine", "dot"])
+def test_a_fresh_codes_only_collection_takes_writes_and_answers_before_and_after_training(
+    tmp_path, metric
+):
+    """Before the quantiser has trained, the only copy of a row is the pending one; reads used to ignore it (T121)."""
+    from annex import Database
+    from annex.config import PQConfig
+
+    rows = np.random.default_rng(0).normal(size=(1100, 8)).astype(np.float32)
+    with Database(tmp_path / "db") as db:
+        c = db.create_collection(
+            "c", 8, index="hnsw_pq", metric=metric, pq=PQConfig(subvectors=4, keep_originals=False)
+        )
+        for i in range(40):
+            c.upsert(f"d{i}", rows[i])
+        assert not c._index.space.is_trained and len(c) == 40
+        assert (
+            c.search(rows[7], k=1).ids() == ["d7"]
+            if metric != "dot"
+            else len(c.search(rows[7], k=3).ids()) == 3
+        )
+        c.erase("d7")
+        assert "d7" not in c.search(rows[7], k=5).ids()
+        c.upsert_many({"id": f"d{i}", "vector": rows[i]} for i in range(40, len(rows)))
+        assert c._index.space.is_trained and not c._index.space._pending
+        assert len(c.search(rows[900], k=5).ids()) == 5
+
+
+def test_a_search_that_training_lands_in_the_middle_of_runs_again(tmp_path, monkeypatch):
+    """Training moves rows from the pending copies to codes; a lock-free search over that moment must not keep what it
+    read (T121). The write is made from inside the search, so the overlap is certain."""
+    from annex import Database
+    from annex.config import PQConfig
+
+    rows = np.random.default_rng(1).normal(size=(300, 8)).astype(np.float32)
+    with Database(tmp_path / "db") as db:
+        c = db.create_collection(
+            "c",
+            8,
+            index="hnsw_pq",
+            metric="l2",
+            pq=PQConfig(subvectors=4, train_sample=300, keep_originals=False),
+        )
+        c.upsert_many({"id": f"d{i}", "vector": rows[i]} for i in range(299))
+        space = c._index.space
+        assert not space.is_trained
+        real, calls = space.exact_distances, []
+
+        def overlapped(query, keys):
+            calls.append(len(keys))
+            if len(calls) == 1:
+                c.upsert("d299", rows[299])  # crosses the training threshold
+            return real(query, keys)
+
+        monkeypatch.setattr(space, "exact_distances", overlapped)
+        found = c.search(rows[7], k=1).ids()
+        assert space.is_trained and c._epoch % 2 == 0
+        assert len(calls) == 2 and len(found) == 1

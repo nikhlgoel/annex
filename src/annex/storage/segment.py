@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from ..errors import CorruptionError
+from ..util.fsmode import private_opener
 
 _MAGIC = b"ASEG"
 _HDR_LEN = struct.Struct("<4sI")
@@ -94,7 +95,7 @@ class SegmentWriter:
         hdr = json.dumps(header, separators=(",", ":")).encode("utf-8")
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         content = b"".join((_HDR_LEN.pack(_MAGIC, len(hdr)), hdr, block.tobytes(), body))
-        with open(tmp, "wb") as fh:
+        with open(tmp, "wb", opener=private_opener) as fh:
             fh.write(content)
             fh.write(_CRC.pack(zlib.crc32(content) & 0xFFFFFFFF))
             fh.flush()

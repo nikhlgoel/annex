@@ -129,7 +129,9 @@ def test_a_key_does_not_show_its_seed():
 def test_key_files(tmp_path):
     p = tmp_path / "sub" / "k"
     key = load_or_create(p)
-    assert oct(p.stat().st_mode & 0o777) == "0o600"
+    assert (
+        sys.platform == "win32" or oct(p.stat().st_mode & 0o777) == "0o600"
+    )  # Windows has no POSIX modes
     assert load_or_create(p).public == key.public
     for bad in ("", "zz", "ab" * 31, "ab" * 33):
         q = tmp_path / "bad"
@@ -137,6 +139,8 @@ def test_key_files(tmp_path):
         os.chmod(q, 0o600)
         with pytest.raises(ConfigError):
             load_or_create(q)
+    if sys.platform == "win32":
+        return  # Windows has no POSIX modes, so a key file's permissions cannot be too open
     open_perm = tmp_path / "open"
     open_perm.write_text("ab" * 32)
     os.chmod(open_perm, 0o644)
