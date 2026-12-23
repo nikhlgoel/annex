@@ -107,12 +107,15 @@ def test_javascript_disagrees_when_a_table_entry_is_wrong(tmp_path):
     """The check can fail: a JavaScript copy whose table lacks the lower-case mapping of U+0130 must be caught."""
     mutated = copy.deepcopy(TABLES)
     del mutated["lower"][str(0x130)]
-    (tmp_path / "tokenizer-v2.json").write_text(json.dumps(mutated))
-    (tmp_path / "tokenizer_v2.js").write_text((SPEC / "tokenizer_v2.js").read_text())
+    (tmp_path / "tokenizer-v2.json").write_text(json.dumps(mutated), encoding="utf-8")
+    (tmp_path / "tokenizer_v2.js").write_text(
+        (SPEC / "tokenizer_v2.js").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     out = subprocess.run(
         ["node", str(tmp_path / "tokenizer_v2.js"), str(SPEC / "tokenizer-v2-vectors.json")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert out.returncode == 1 and "MISMATCH" in out.stdout

@@ -46,6 +46,9 @@ class DocumentIn(BaseModel):
     source: str | None = Field(None, max_length=16)
     #: R24 event time, RFC 3339 with an explicit offset or Z (authority mode)
     time: str | None = Field(None, max_length=40)
+    #: R27 (authority mode): the records an inferred or summarised one was made from, as ids in its scope or
+    #: ``{"id", "scope"}`` objects; erasing any of them erases this record
+    derived_from: list[str | dict[str, str | int]] | None = Field(None, max_length=100)
 
 
 class UpsertRequest(BaseModel):
@@ -139,6 +142,35 @@ class HitOut(BaseModel):
     #: caller's activation prior of the record (null if never used); ``score`` is then combined
     similarity: float | None = None
     prior: float | None = None
+
+
+#: most queries in one batch request; the body limit (32 MiB by default) and the engine's dimension limit bound the rest
+MAX_BATCH_QUERIES = 1000
+
+
+class SearchManyRequest(BaseModel):
+    """A batch of vector queries answered on one snapshot (``Collection.search_many``)."""
+
+    vectors: list[list[FiniteFloat]] = Field(min_length=1, max_length=MAX_BATCH_QUERIES)
+    k: int = Field(10, ge=1, le=1000)
+    filter: dict[str, Any] | None = None
+    ef: int | None = Field(None, ge=1, le=4096)
+    #: authority mode, as for ``SearchRequest``: some of the scopes the caller may read, source classes, an event-time
+    #: range, a view of the memory as it stood at an instant, superseded versions too
+    scopes: list[str] | None = Field(None, min_length=1, max_length=1000)
+    sources: list[str] | None = Field(None, min_length=1, max_length=4)
+    time_from: str | None = Field(None, max_length=40)
+    time_to: str | None = Field(None, max_length=40)
+    as_of: str | None = Field(None, max_length=40)
+    include_superseded: bool = False
+
+
+class SearchManyResponse(BaseModel):
+    ids: list[list[str]]
+    scores: list[list[float]]
+    versions: list[list[int | None]]
+    took_ms: float
+    plan: dict[str, Any] = Field(default_factory=dict)
 
 
 class SearchResponse(BaseModel):

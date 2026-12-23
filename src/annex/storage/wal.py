@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..errors import CorruptionError
+from ..util.fsmode import private_opener
 from .codec import MAGIC, Frame, decode_frame, encode_frame
 from .shred import fsync_dir
 from .shred import shred as shred_file
@@ -159,12 +160,12 @@ class WriteAheadLog:
 
 def _open_log(path: Path):
     """The log's append handle: unbuffered, so a failed write leaves no bytes behind to retry."""
-    return open(path, "ab+", buffering=0)  # noqa: SIM115 - lifetime owned by the log
+    return open(path, "ab+", buffering=0, opener=private_opener)  # noqa: SIM115 - lifetime owned by the log
 
 
 def _create_empty(path: Path, *, new_entry: bool = False) -> None:
     """Make ``path`` an empty file, durably; ``new_entry``: its directory entry is new, sync that too."""
-    with open(path, "wb") as fh:
+    with open(path, "wb", opener=private_opener) as fh:
         fh.flush()
         os.fsync(fh.fileno())
     if new_entry and os.name != "nt":  # Windows cannot open a directory to sync it

@@ -191,6 +191,9 @@ def test_erasure_scan_and_verification_ignore_the_lock_file(tmp_path: Path) -> N
         assert (path / LOCK_FILE).is_file()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a locked file cannot be read by another handle on Windows"
+)
 def test_backup_copy_including_the_lock_file_opens_independently(tmp_path: Path) -> None:
     src = tmp_path / "live"
     with Database(src) as db:

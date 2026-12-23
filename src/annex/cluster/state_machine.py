@@ -110,6 +110,9 @@ class CollectionStateMachine:
         #: digests of every id erased through the log, shipped with snapshots so a replica that
         #: catches up by snapshot also erases what it held from before (ids are never shipped)
         self.erased: set[str] = set()
+        #: committed upserts that could not be applied (the wrong dimension) and were skipped: every replica skips
+        #: the same ones, because the check depends only on the command and the collection's fixed dimension
+        self.rejected = 0
 
     def _digest(self, doc_id: str) -> str:
         return hashlib.sha256(
@@ -118,6 +121,19 @@ class CollectionStateMachine:
 
     def __call__(self, command: dict) -> None:
         self.apply(command)
+
+    def validate(self, command: Any) -> None:
+        """Refuse a command this replica's collection could not apply (pass as ``RaftNode(validate_fn=...)``).
+
+        The shape is :func:`check_command`'s; the vector's length is the collection's dimension, which only the
+        state machine knows.
+        """
+        check_command(command)
+        if command.get("op") == "upsert" and len(command["vector"]) != self.collection.config.dim:
+            raise CommandError(
+                f"upsert.vector has {len(command['vector'])} numbers, the collection holds "
+                f"{self.collection.config.dim}-dimensional vectors"
+            )
 
     # -- snapshot / restore -------------------------------------------
     def snapshot(self) -> dict:
@@ -154,6 +170,9 @@ class CollectionStateMachine:
         if gone:
             coll.erase_many(gone)
         for doc in snapshot.get("documents", []):
+            if len(doc["vector"]) != coll.config.dim:
+                self.rejected += 1  # the same rule as a committed upsert: skipped, never raised
+                continue
             self.collection.upsert(
                 doc["id"],
                 np.asarray(doc["vector"], dtype=np.float32),
@@ -166,7 +185,11 @@ class CollectionStateMachine:
     def apply(self, command: dict) -> None:
         check_command(command)
         op = command.get("op")
-        if op == "upsert":
+        if op == "upsert" and len(command["vector"]) != self.collection.config.dim:
+            self.rejected += (
+                1  # committed, so every replica must treat it alike: as a command that does nothing
+            )
+        elif op == "upsert":
             self.collection.upsert(
                 command["id"],
                 np.asarray(command["vector"], dtype=np.float32),

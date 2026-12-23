@@ -51,7 +51,7 @@ def traces(root, vec=None) -> list[str]:
     return sorted(
         str(f.relative_to(root))
         for f in root.rglob("*")
-        if f.is_file() and any(n in f.read_bytes() for n in needles)
+        if f.is_file() and f.name != "annex.lock" and any(n in f.read_bytes() for n in needles)
     )
 
 
@@ -203,7 +203,9 @@ def test_a_backup_restored_later_replays_the_erasures(coll, tmp_path):
     fill(c, 20)
     c.upsert(VICTIM, v, text=TEXT)
     c.flush()
-    shutil.copytree(tmp_path / "db", tmp_path / "backup")  # naive file-level backup
+    shutil.copytree(
+        tmp_path / "db", tmp_path / "backup", ignore=shutil.ignore_patterns("annex.lock")
+    )  # naive file-level backup
     c.erase(VICTIM)
     journal = c.erasure_journal()
     assert journal and all(VICTIM not in k for k in journal)  # digests, never ids
@@ -221,7 +223,9 @@ def test_a_backup_taken_after_a_re_add_keeps_the_re_added_version(coll, tmp_path
     c.erase(VICTIM)
     c.upsert(VICTIM, v + 3, {"v": 2})
     c.flush()
-    shutil.copytree(tmp_path / "db", tmp_path / "backup")
+    shutil.copytree(
+        tmp_path / "db", tmp_path / "backup", ignore=shutil.ignore_patterns("annex.lock")
+    )
     restored = Database(tmp_path / "backup").open_collection("mem", erasures=c.erasure_journal())
     assert restored.get(VICTIM).metadata == {"v": 2}
 

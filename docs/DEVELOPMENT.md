@@ -19,8 +19,10 @@ python -c "from annex import kernel; print(kernel.info())"
 
 ## Platform and toolchain notes
 
-- **Platforms.** Linux, macOS, WSL2. Native Windows is not supported: `fsync_dir` opens a directory,
-  which Windows refuses, and its lock releases about a millisecond after a holder dies.
+- **Platforms.** Linux, macOS, WSL2. Native Windows passes the suite without the kernel (R53). Differences that matter: a directory
+  cannot be fsynced (skipped), the lock is a byte-range lock on the open file so a locked file cannot be read by anything else (copy
+  a live database with `ignore_patterns("annex.lock")`), the lock of a dead holder frees about a millisecond later (the open retries
+  for 100 ms), and there are no POSIX file modes (those tests skip).
 - **WSL2.** Work on WSL's own disk, not under `/mnt/c` or `/mnt/d`. On Ubuntu:
   `sudo apt install python3-venv build-essential nodejs default-jre`.
 - **Python 3.14.** The suite passes and the native kernel builds with plain `make kernel` (PyO3 0.30;

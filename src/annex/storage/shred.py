@@ -9,6 +9,7 @@ translation layers or backups; only encryption with destroyed keys reaches those
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 _CHUNK = b"\0" * (1 << 20)
@@ -27,6 +28,14 @@ def zero_fill(fh, size: int) -> None:
 
 
 def fsync_dir(directory: Path) -> None:
+    """Make a rename, creation or unlink in ``directory`` durable.
+
+    Windows does not let a program open a directory for ``fsync`` (it raises ``PermissionError``). NTFS journals its
+    metadata, so a completed rename survives a crash without it; the cost is that the ordering guarantee is the
+    filesystem's, not ours, which ``docs/STORAGE.md`` states.
+    """
+    if sys.platform == "win32":
+        return
     fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(fd)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import stat
+import sys
 
 import pytest
 
@@ -31,7 +32,9 @@ def test_new_creates_a_private_file_whose_key_authenticates(tmp_path):
     path = tmp_path / "p.json"
     r = _new(path, "alice", "--write", "user:alice", "--read", "user:alice", "--read", "shared")
     assert r.exit_code == 0, r.output
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert (
+        sys.platform == "win32" or stat.S_IMODE(path.stat().st_mode) == 0o600
+    )  # Windows has no POSIX modes
     key = _key(r.output)
     assert "not stored" in r.output
     principal = Authority.load(path).authenticate(key)
@@ -63,7 +66,9 @@ def test_a_second_principal_is_appended(tmp_path):
     assert [p.id for p in auth.principals()] == ["alice", "bob"]
     assert auth.authenticate(k1).id == "alice"
     assert auth.authenticate(k2).id == "bob"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert (
+        sys.platform == "win32" or stat.S_IMODE(path.stat().st_mode) == 0o600
+    )  # Windows has no POSIX modes
 
 
 def test_duplicate_id_is_refused_and_file_unchanged(tmp_path):

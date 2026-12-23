@@ -17,6 +17,7 @@ Only exact (``float32``) spaces are supported; product-quantised spaces keep the
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import random
@@ -62,6 +63,7 @@ class NativeHNSWIndex(VectorIndex):
             self.cfg.m_max0,
             self.cfg.ef_construction,
         )
+        self._codes = self._enable_codes()
 
     # ------------------------------------------------------------------ properties
     @property
@@ -86,9 +88,47 @@ class NativeHNSWIndex(VectorIndex):
     def _random_level(self) -> int:
         return int(-math.log(max(self._rng.random(), 1e-12)) * self._mL)
 
+    def _enable_codes(self) -> bool:
+        """S5, opt-in with ``ANNEX_S5=1`` and a kernel built with the ``s5`` feature: keep an 8-bit copy of the vectors so
+        the walk can skip exact distances that cannot change the answer. Results are identical with it on or off."""
+        if os.environ.get("ANNEX_S5") != "1" or not hasattr(self._graph, "forget_code"):
+            return False
+        return bool(self._graph.enable_codes(self.space.data))
+
+    @contextlib.contextmanager
+    def _writing_rows(self):
+        """A write that did not finish may leave a row whose code no longer matches it, and a stale code drops true
+        neighbours without any error: stop using the codes."""
+        try:
+            yield
+        except BaseException:
+            self._drop_codes()
+            raise
+
+    def _drop_codes(self) -> None:
+        if self._codes:
+            self._codes = False
+            self._graph.disable_codes()  # works on a broken graph too, so the original error is what is raised
+
     def add(self, key: int, vector: np.ndarray) -> None:
-        vector = np.ascontiguousarray(vector, dtype=np.float32)
-        self.space.set(key, vector)
+        vector = np.asarray(vector, dtype=np.float32)
+        if vector.shape != (
+            self.space.dim,
+        ):  # numpy would copy a single value across the whole row
+            raise ValueError(f"a vector must have shape ({self.space.dim},), not {vector.shape}")
+        vector = np.ascontiguousarray(vector)
+        with self._writing_rows():
+            if (
+                self._codes
+            ):  # the old code must not describe the new row, even before the graph is told
+                self._graph.forget_code(key)
+            self.space.set(key, vector)
+            self._graph.add(self.space.data, key, self._random_level())
+
+    def relink(self, key: int) -> None:
+        """Insert ``key``'s node again from the vector already stored (the kernel detaches a node it already holds).
+
+        The vector store is never written."""
         self._graph.add(self.space.data, key, self._random_level())
 
     #: ``add_many`` plans its batches on every core (a kernel older than 0.4.0 has no bulk build: ``add_many`` then adds one by one)
@@ -116,13 +156,22 @@ class NativeHNSWIndex(VectorIndex):
             super().add_many(keys, vectors)
             return
         keys = np.ascontiguousarray(keys, dtype=np.uint32)
-        matrix = np.ascontiguousarray(vectors, dtype=np.float32).reshape(n, -1)
+        matrix = np.ascontiguousarray(vectors, dtype=np.float32)
+        if matrix.size != n * self.space.dim:
+            raise ValueError(
+                f"{n} vectors must have shape ({n}, {self.space.dim}), not {matrix.shape}"
+            )
+        matrix = matrix.reshape(n, self.space.dim)
         if threads == 0:
             threads = int(os.environ.get("ANNEX_BUILD_THREADS", "0") or 0)
         levels = np.fromiter((self._random_level() for _ in range(n)), dtype=np.uint64, count=n)
-        self.space.set_many(keys.astype(np.int64), matrix)
         try:
-            self._graph.add_batch(self.space.data, keys, levels, threads, share, max_batch)
+            with self._writing_rows():
+                if self._codes:
+                    for key in keys:
+                        self._graph.forget_code(int(key))
+                self.space.set_many(keys.astype(np.int64), matrix)
+                self._graph.add_batch(self.space.data, keys, levels, threads, share, max_batch)
         except ValueError as exc:
             raise IndexError_(str(exc)) from None
 
@@ -136,8 +185,11 @@ class NativeHNSWIndex(VectorIndex):
         """Remove ``key`` from the graph, reconnect what pointed at it, and wipe its vector."""
         try:
             self._graph.purge(self.space.data, key)
-        except KeyError:
+        except KeyError:  # no node; the kernel has wiped the key's code all the same
             raise IndexError_(f"unknown key {key}") from None
+        except BaseException:  # the caller still wipes the row, so no code of it may stay
+            self._drop_codes()
+            raise
         self.space.wipe(key)
 
     # ------------------------------------------------------------------ search
@@ -176,6 +228,42 @@ class NativeHNSWIndex(VectorIndex):
                     raise
         return [(int(key), float(d)) for key, d in found]
 
+    def search_batch(
+        self,
+        queries: np.ndarray,
+        k: int,
+        *,
+        ef: int | None = None,
+        allow: Predicate | None = None,
+        filter_mode: str = "traverse",
+        threads: int = 0,
+    ) -> list[list[tuple[int, float]]]:
+        """:meth:`search` for each row of ``queries``, in one kernel call on ``threads`` threads (0: every core, at most
+        one per query): one lock and one release of the GIL for the whole batch. Row ``i`` is ``search(queries[i], ...)``
+        bit for bit. A callable ``allow`` without a mask needs the GIL for every candidate, so it is searched row by row.
+        """
+        if filter_mode not in FILTER_MODES:
+            raise ValueError(f"filter_mode must be one of {FILTER_MODES}, got {filter_mode!r}")
+        queries = np.ascontiguousarray(queries, dtype=np.float32).reshape(-1, self.space.dim)
+        mask = getattr(allow, "mask", None) if allow is not None else None
+        if not kernel.HAS_BATCH_SEARCH or (allow is not None and mask is None):
+            return super().search_batch(queries, k, ef=ef, allow=allow, filter_mode=filter_mode)
+        if k <= 0 or self._graph.entry_point is None:
+            return [[] for _ in range(len(queries))]
+        ef = max(ef or self.cfg.ef_search, k)
+        acorn = filter_mode == "acorn" and allow is not None
+        # a writer can add a row this view of the matrix lacks: see ``search``
+        for attempt in range(16):
+            try:
+                found = self._graph.search_batch(
+                    self.space.data, queries, k, ef, mask, acorn, threads
+                )
+                break
+            except IndexError as exc:
+                if "outside the matrix" not in str(exc) or attempt == 15:
+                    raise
+        return [[(int(key), float(d)) for key, d in row] for row in found]
+
     # ------------------------------------------------------------------
     def stats(self) -> dict:
         total, nodes = self._graph.degree_sum_l0()
@@ -191,4 +279,6 @@ class NativeHNSWIndex(VectorIndex):
             "ef_search": self.cfg.ef_search,
             "m": self.cfg.m,
             "native_graph": True,
+            "traversal_codes": self._codes,
+            "codes_skipped": int(self._graph.codes_skipped) if self._codes else 0,
         }

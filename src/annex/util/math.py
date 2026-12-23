@@ -29,24 +29,40 @@ def l2_normalize(x: np.ndarray, axis: int = -1) -> np.ndarray:
     return x / np.maximum(norm, NORM_FLOOR)
 
 
-def check_normalizable(vec: np.ndarray) -> None:
-    """Refuse a vector :func:`l2_normalize` cannot bring to unit length.
+def checked_norm(vec: np.ndarray) -> np.ndarray:
+    """Refuse a vector :func:`l2_normalize` cannot bring to unit length; otherwise return its norm.
 
     A norm below :data:`NORM_FLOOR` (zero included) is divided by the floor and stays short; a
     norm that overflows (huge components: their squares pass float32's range) divides it to zeros.
-    The norm is computed exactly as the normaliser computes it, so the two cannot disagree.
+    The norm is computed exactly as the normaliser computes it, so the two cannot disagree, and it is
+    returned as the normaliser's own array (the vector's dtype, one element kept along the axis) so
+    that a caller can divide by it without a second pass over the vector and without changing the
+    result's dtype: a Python or float64 scalar here would promote a float32 vector to float64.
     """
     if not vec.any():
         raise SchemaError("a zero vector has no direction: cosine similarity is undefined for it")
     with np.errstate(over="ignore", under="ignore"):
-        norm = float(np.linalg.norm(vec, axis=-1))
-    if not norm >= NORM_FLOOR:
+        norm = np.linalg.norm(vec, axis=-1, keepdims=True)
+    value = float(norm[0])
+    if not value >= NORM_FLOOR:
         raise SchemaError(
-            f"a vector this short (norm {norm:.3g}, below {NORM_FLOOR:g}) cannot be scaled to unit "
+            f"a vector this short (norm {value:.3g}, below {NORM_FLOOR:g}) cannot be scaled to unit "
             "length: its direction is lost to rounding"
         )
-    if not np.isfinite(norm):
+    if not np.isfinite(value):
         raise SchemaError("a vector this long cannot be scaled to unit length: its norm overflows")
+    return norm
+
+
+def check_normalizable(vec: np.ndarray) -> None:
+    """Refuse a vector :func:`l2_normalize` cannot bring to unit length (see :func:`checked_norm`)."""
+    checked_norm(vec)
+
+
+def normalize_checked(vec: np.ndarray, norm: np.ndarray) -> np.ndarray:
+    """:func:`l2_normalize` of a vector whose :func:`checked_norm` the caller already has: the same division,
+    bit for bit, without computing the norm again."""
+    return vec / np.maximum(norm, NORM_FLOOR)
 
 
 def validate_vector(vec, dim: int, dtype: str = "float32") -> np.ndarray:

@@ -9,7 +9,10 @@ in *protected mode* and serves only requests that provably come from this machin
 a loopback peer address, a loopback ``Host`` (no DNS rebinding), a loopback
 ``Origin`` if any (no cross-site browser requests) and no proxy headers (a local
 reverse proxy would otherwise relay the whole network). Request bodies are capped
-(``ANNEX_MAX_BODY_BYTES``, 32 MiB by default) in every mode.
+(``ANNEX_MAX_BODY_BYTES``, 32 MiB by default) in every mode. One collection may have only a share of the worker
+threads busy at once (``ANNEX_MAX_INFLIGHT_PER_COLLECTION``, three quarters of the pool by default): the
+handlers are synchronous, so requests parked on a held collection lock (a long erasure, rebuild or verify)
+would otherwise take every worker and stall the other collections and ``/health`` (limit L32).
 """
 
 from __future__ import annotations
@@ -19,10 +22,12 @@ import ipaddress
 import logging
 import math
 import os
+import re
 import time
 import uuid
 from typing import Any
 
+import anyio.to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -50,6 +55,8 @@ from .schemas import (
     EraseRequest,
     HitOut,
     PromoteRequest,
+    SearchManyRequest,
+    SearchManyResponse,
     SearchRequest,
     SearchResponse,
     SupersedeRequest,
@@ -153,6 +160,86 @@ class BodyLimit:
         await self.app(scope, limited, send)
 
 
+_COLLECTION_PATH = re.compile(r"^/v1/collections/([^/]+)")
+_POOL_SHARE = (3, 4)  # a collection may keep this fraction of the worker pool busy
+
+
+class AdmissionGate:
+    """How many requests for each collection are in flight, and how many one collection may have.
+
+    The count is touched only on the event loop, between two awaits, so it needs no lock.
+    """
+
+    def __init__(self, cap: int | None = None) -> None:
+        if cap is None and (raw := os.getenv("ANNEX_MAX_INFLIGHT_PER_COLLECTION")):
+            try:
+                cap = int(raw)
+            except ValueError:
+                cap = 0
+            if cap < 1:
+                raise ConfigError(
+                    f"ANNEX_MAX_INFLIGHT_PER_COLLECTION must be a whole number of at least 1, got {raw!r}"
+                )
+        elif cap is not None and cap < 1:
+            raise ConfigError(f"max_inflight_per_collection must be at least 1, got {cap}")
+        self._explicit = cap
+        self._in_flight: dict[str, int] = {}
+
+    def cap(self) -> int:
+        """The most requests one collection may have in flight. Without a setting, three quarters of the worker pool
+        (read from the running event loop), and never fewer than one."""
+        if self._explicit is not None:
+            return self._explicit
+        workers = int(anyio.to_thread.current_default_thread_limiter().total_tokens)
+        return max(1, workers * _POOL_SHARE[0] // _POOL_SHARE[1])
+
+    def in_flight(self, name: str) -> int:
+        return self._in_flight.get(name, 0)
+
+    def enter(self, name: str) -> bool:
+        n = self._in_flight.get(name, 0)
+        if n >= self.cap():
+            return False
+        self._in_flight[name] = n + 1
+        return True
+
+    def leave(self, name: str) -> None:
+        left = self._in_flight.get(name, 1) - 1
+        if left > 0:
+            self._in_flight[name] = left
+        else:
+            self._in_flight.pop(name, None)
+
+
+class Admission:
+    """Refuse (503, Retry-After) a request for a collection that already has its share of the workers busy."""
+
+    def __init__(self, app: ASGIApp, gate: AdmissionGate) -> None:
+        self.app, self.gate = app, gate
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        match = _COLLECTION_PATH.match(scope["path"]) if scope["type"] == "http" else None
+        if match is None:
+            await self.app(scope, receive, send)
+            return
+        name = match.group(1)
+        if not self.gate.enter(name):
+            response = JSONResponse(
+                status_code=503,
+                headers={"Retry-After": "1"},
+                content={
+                    "error": "Busy",
+                    "detail": f"collection {name!r} already has {self.gate.cap()} requests in progress; retry shortly",
+                },
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.gate.leave(name)
+
+
 def create_app(
     db: Database,
     *,
@@ -162,6 +249,7 @@ def create_app(
     max_body_bytes: int | None = None,
     authority: Authority | None = None,
     limiter: RateLimiter | None = None,
+    max_inflight_per_collection: int | None = None,
 ) -> FastAPI:
     """Build an ASGI app serving ``db``.
 
@@ -196,6 +284,9 @@ def create_app(
     limiter = limiter or RateLimiter()
     limit = max_body_bytes or int(os.getenv("ANNEX_MAX_BODY_BYTES", str(MAX_BODY_BYTES)))
     app.add_middleware(BodyLimit, limit=limit)
+    gate = AdmissionGate(max_inflight_per_collection)
+    app.state.admission = gate
+    app.add_middleware(Admission, gate=gate)
     app.state.api_key = api_key or os.getenv("ANNEX_API_KEY")
     protected = not app.state.api_key and not allow_unauthenticated
     if authority is not None:
@@ -219,6 +310,15 @@ def create_app(
                 detail=str(exc),
                 headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))},
             ) from exc
+
+    def charge_batch(principal: Principal, queries: int) -> None:
+        """A batch of ``queries`` costs the request budget ``queries``: the one charged on arrival and the rest here.
+        A batch bigger than the allowance can never fit (a quota, no Retry-After), whatever the bucket holds."""
+        rate = principal.limits.requests_per_minute
+        if rate is not None and queries > rate:
+            raise QuotaExceeded(f"{queries} exceeds the allowance of {rate} per minute (requests)")
+        if queries > 1:
+            throttle(principal, "requests", queries - 1)
 
     def require_auth(
         request: Request, authorization: str | None = Header(default=None)
@@ -329,8 +429,9 @@ def create_app(
 
     # -- routes --------------------------------------------------------
     @app.get("/health", tags=["ops"])
-    def health() -> dict[str, Any]:
-        # public: says nothing about the data (collection names are behind auth)
+    async def health() -> dict[str, Any]:
+        # public: says nothing about the data (collection names are behind auth). A coroutine, so that it runs on the
+        # event loop and answers even when every worker thread is parked on a collection lock (L32)
         return {"status": "ok", "version": __version__}
 
     @app.get("/v1/stats", tags=["ops"], dependencies=auth)
@@ -432,6 +533,7 @@ def create_app(
                     "scope": d.scope,
                     "source": d.source,
                     "time": d.time,
+                    "derived_from": d.derived_from,
                 }
                 for d in body.documents
             )
@@ -440,6 +542,7 @@ def create_app(
             refuse_scope(d.scope)
             refuse_authority_field("source", d.source)
             refuse_authority_field("time", d.time)
+            refuse_authority_field("derived_from", d.derived_from)
         coll = collection(name)
         count = coll.upsert_many(
             {
@@ -512,7 +615,9 @@ def create_app(
         principal: Principal | None = Depends(require_auth),
     ) -> None:
         if principal is not None:
-            done = scoped(name, principal).delete(doc_id, scope=scope, if_version=if_version)
+            view = scoped(name, principal)
+            throttle(principal, "writes", 1)  # a delete is a write: it costs an fsync (L38)
+            done = view.delete(doc_id, scope=scope, if_version=if_version)
         else:
             refuse_scope(scope)
             done = collection(name).delete(doc_id, if_version=if_version)
@@ -528,9 +633,11 @@ def create_app(
         Ids travel in the body, never in the path, so no client library can rewrite them.
         """
         if principal is not None:
-            return scoped(name, principal).erase(
-                body.ids, scope=body.scope, refit_models=body.refit_models
-            )
+            view = scoped(name, principal)
+            throttle(
+                principal, "writes", len(body.ids)
+            )  # one record erased, one write charged (L38)
+            return view.erase(body.ids, scope=body.scope, refit_models=body.refit_models)
         refuse_scope(body.scope)
         receipt = collection(name).erase_many(body.ids, refit_models=body.refit_models)
         return receipt.as_dict()
@@ -542,11 +649,9 @@ def create_app(
         """Copy a document into a scope the caller may promote into (authority mode only)."""
         if principal is None:
             raise HTTPException(status_code=400, detail="promotion needs a principals file")
-        return (
-            scoped(name, principal)
-            .promote(body.id, from_scope=body.from_scope, to_scope=body.to_scope)
-            .as_dict()
-        )
+        view = scoped(name, principal)
+        throttle(principal, "writes", 1)  # a promotion writes a record, like an upsert
+        return view.promote(body.id, from_scope=body.from_scope, to_scope=body.to_scope).as_dict()
 
     @app.post("/v1/collections/{name}/used", tags=["documents"], dependencies=auth)
     def used(
@@ -557,6 +662,9 @@ def create_app(
         if principal is None:
             raise HTTPException(status_code=400, detail="marking uses needs a principals file")
         view = scoped(name, principal)
+        throttle(
+            principal, "writes", len(body.ids)
+        )  # each id is a record written to the activity log (L38)
         return {"counted": view.mark_used(body.ids, session=body.session, scope=body.scope)}
 
     @app.post("/v1/collections/{name}/supersede", tags=["documents"], dependencies=auth)
@@ -578,6 +686,7 @@ def create_app(
             "scope": d.scope,
             "source": d.source,
             "time": d.time,
+            "derived_from": d.derived_from,
         }
         return view.supersede(body.old_id, doc, old_scope=body.old_scope).as_dict()
 
@@ -675,6 +784,60 @@ def create_app(
             plan=result.plan,
             certificate=getattr(result, "certificate", None),
             bundle=getattr(result, "bundle", None),
+        )
+
+    @app.post(
+        "/v1/collections/{name}/search_many",
+        response_model=SearchManyResponse,
+        tags=["search"],
+        dependencies=auth,
+    )
+    def search_many(
+        name: str, body: SearchManyRequest, principal: Principal | None = Depends(require_auth)
+    ) -> SearchManyResponse:
+        """Up to 1,000 vector queries on one snapshot: row ``i`` of the answer is exactly ``search`` of vector ``i``.
+
+        With a principals file every query is scoped as a single search is (scopes, sources, event time, the current
+        view; ``max_k``), and the request budget is charged one per query, not one per request.
+        """
+        if principal is not None:
+            max_k = principal.limits.max_k
+            if max_k is not None and body.k > max_k:
+                raise HTTPException(
+                    status_code=400, detail=f"k exceeds this principal's max_k of {max_k}"
+                )
+            view = scoped(
+                name, principal
+            )  # a collection this principal may not use fails before anything is charged
+            charge_batch(principal, len(body.vectors))
+            result = view.search_many(
+                body.vectors,
+                k=body.k,
+                ef=body.ef,
+                filter=body.filter,
+                scopes=body.scopes,
+                sources=body.sources,
+                time_from=body.time_from,
+                time_to=body.time_to,
+                as_of=body.as_of,
+                include_superseded=body.include_superseded,
+            )
+        else:
+            refuse_scope(body.scopes)
+            refuse_authority_field("sources", body.sources)
+            refuse_authority_field("time_from", body.time_from)
+            refuse_authority_field("time_to", body.time_to)
+            refuse_authority_field("as_of", body.as_of)
+            refuse_authority_field("include_superseded", True if body.include_superseded else None)
+            result = collection(name).search_many(
+                body.vectors, k=body.k, filter=body.filter, ef=body.ef
+            )
+        return SearchManyResponse(
+            ids=result.ids,
+            scores=result.scores,
+            versions=result.versions,
+            took_ms=result.took_ms,
+            plan=result.plan,
         )
 
     @app.post("/v1/collections/{name}/verify", tags=["search"], dependencies=auth)

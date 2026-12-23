@@ -106,6 +106,16 @@ class HNSWIndex(VectorIndex):
         self._deleted.discard(key)
         self._insert(key, vector, self._random_level())
 
+    def relink(self, key: int) -> None:
+        """Insert ``key``'s node again from the vector already stored, detaching it first if the graph holds it.
+
+        The vector store is never written: a quantised space need not re-encode a decoded vector to the same code, and
+        a purge would wipe the row the exact scan reads."""
+        if key in self._levels:
+            self._detach(key)
+        vector = np.array(self.space.get(key), dtype=np.float32)
+        self._insert(key, vector, self._random_level())
+
     def _insert(self, key: int, vector: np.ndarray, level: int) -> None:
         self._levels[key] = level
         self._ensure_levels(level)

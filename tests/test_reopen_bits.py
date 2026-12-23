@@ -81,3 +81,37 @@ def test_a_legacy_row_stored_without_normalisation_is_still_normalised_on_reopen
         assert hit.id == "raw" and abs(hit.score - 1.0) < 1e-6
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("dim", [2, 3, 8, 24, 128, 384, 768, 1000, 4096])
+def test_a_vector_read_back_from_a_cosine_collection_is_written_again_bit_for_bit(tmp_path, dim):
+    """An export followed by an import must give the same collection: ``_prepare`` is idempotent. On the old code about a
+    third of the rows changed in their last bits (938 of 3,000 in the importer hunt, 2026-12-15)."""
+    from annex.db import UNIT_TOLERANCE
+
+    n = 600
+    data = _rows(n, dim, 11)
+    db = Database(tmp_path / "db")
+    try:
+        c = db.create_collection("c", dim, metric="cosine", index="flat")
+        c.upsert_many([{"id": f"a{i}", "vector": data[i]} for i in range(n)])
+        first = {i: c.get(f"a{i}", include_vector=True).vector for i in range(n)}
+        c.upsert_many([{"id": f"b{i}", "vector": first[i]} for i in range(n)])
+        for i in range(n):
+            again = c.get(f"b{i}", include_vector=True).vector
+            assert np.array_equal(first[i], again), (dim, i)
+            v = first[i].astype(np.float64)
+            assert abs(float(np.sqrt(v @ v)) - 1.0) <= UNIT_TOLERANCE, (dim, i)
+    finally:
+        db.close()
+
+
+def test_a_vector_far_from_unit_length_is_still_normalised(tmp_path):
+    db = Database(tmp_path / "db")
+    try:
+        c = db.create_collection("c", 4, metric="cosine", index="flat")
+        c.upsert("a", np.array([3, 0, 0, 4], dtype=np.float32))
+        v = c.get("a", include_vector=True).vector
+        assert np.allclose(v, [0.6, 0, 0, 0.8], atol=1e-7)
+    finally:
+        db.close()

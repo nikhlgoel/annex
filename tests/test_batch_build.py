@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import threading
 
-import annex_kernel
 import numpy as np
 import pytest
 
@@ -24,6 +23,11 @@ from annex.index.hnsw import HNSWIndex
 from annex.index.hnsw_native import NativeHNSWIndex
 from annex.index.space import ExactSpace
 from annex.types import Metric
+
+try:  # CI's pure-Python jobs have no native kernel; the whole module is skipped there
+    import annex_kernel
+except ImportError:  # pragma: no cover - exercised only without the kernel
+    annex_kernel = None
 
 pytestmark = pytest.mark.skipif(
     not kernel.HAS_NATIVE_GRAPH, reason="the installed annex-kernel has no native graph"

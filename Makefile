@@ -1,7 +1,7 @@
 PY  ?= .venv/bin/python
 PIP ?= .venv/bin/pip
 
-.PHONY: help venv install test cov lint fmt type check bench bench-baseline bench-backend \
+.PHONY: help venv install test test-nokernel cov lint fmt type check bench bench-baseline bench-backend \
         kernel kernel-test serve demo cluster site clean
 
 help:  ## Show this help
@@ -29,7 +29,10 @@ fmt:  ## ruff format
 type:  ## mypy, zero errors required
 	$(PY) -m mypy
 
-check: lint type test  ## Everything CI runs, locally
+test-nokernel:  ## The suite as CI's Python 3.10 to 3.12 jobs run it: no native kernel
+	$(PY) -c "import sys; sys.modules['annex_kernel'] = None; import pytest; sys.exit(pytest.main(['-q']))"
+
+check: lint type test test-nokernel  ## Everything CI runs, locally
 
 bench:  ## Recall / latency benchmark
 	$(PY) -m annex.bench --n 20000 --dim 128 --queries 200
@@ -50,6 +53,8 @@ kernel-test:  ## cargo fmt + clippy + test
 	cargo fmt --manifest-path kernel/Cargo.toml --check
 	cargo clippy --manifest-path kernel/Cargo.toml --all-targets -- -D warnings
 	cargo test --manifest-path kernel/Cargo.toml
+	cargo clippy --manifest-path kernel/Cargo.toml --all-targets --features s5 -- -D warnings
+	cargo test --release --manifest-path kernel/Cargo.toml --features s5
 
 serve:  ## Run the HTTP API on :8080
 	$(PY) -m uvicorn annex.server.app:create_default_app --factory --host 0.0.0.0 --port 8080

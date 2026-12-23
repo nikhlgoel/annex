@@ -37,7 +37,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,7 +45,7 @@ from typing import Any
 import numpy as np
 
 from . import activation
-from .db import Collection, Database, record_owner
+from .db import LINEAGE_FIELDS, Collection, Database, ancestors_of, record_owner
 from .errors import (
     AuthorizationError,
     ConfigError,
@@ -55,7 +55,7 @@ from .errors import (
     RateLimited,
     SchemaError,
 )
-from .types import Hit
+from .types import BatchResult, Hit
 
 US = "\x1f"  # separates the scope from the id inside the engine's id
 RESERVED = "_"  # metadata keys starting with this are the engine's, never the client's
@@ -76,7 +76,17 @@ _PRINCIPAL_KEYS = {
     "limits",
     "sources",
 }
-_DOC_KEYS = {"id", "vector", "metadata", "text", "if_version", "scope", "source", "time"}
+_DOC_KEYS = {
+    "id",
+    "vector",
+    "metadata",
+    "text",
+    "if_version",
+    "scope",
+    "source",
+    "time",
+    "derived_from",
+}
 # R22: what a record is, as the writer asserts it. "observed": the agent perceived it directly
 # (tool output). "told": a user stated it. "inferred": a model concluded it. "summarised": derived by
 # consolidation. The class is stored with the record and never upgraded by promotion.
@@ -84,6 +94,14 @@ SOURCES = ("observed", "told", "inferred", "summarised")
 # An unlabelled write is "inferred", never "told": a claim nobody marked as user-stated must not
 # come back looking like one.
 DEFAULT_SOURCE = "inferred"
+#: R22/R27: the classes that are made from other records, and so may name them
+DERIVED_SOURCES = ("inferred", "summarised")
+#: a wide fan-in makes one erasure reach far, so one record names at most this many
+MAX_DERIVED_FROM = 100
+#: how many records one record may be made from, directly or not, and how many such links one write may store.
+#: Each link is an id kept with the record, so these bound what a small request can make the engine hold
+MAX_LINEAGE = 1_000
+MAX_BATCH_LINEAGE = 100_000
 # What a principal may write when its file says nothing. "told" and "summarised" are granted only
 # by name, admins included: whoever can write a user's statement as the user's is a trust decision.
 DEFAULT_SOURCES = ("observed", "inferred")
@@ -508,6 +526,8 @@ class ScopedResult:
 
 
 _PLAN_PUBLIC = ("k", "diagnostics")
+#: erasure receipt fields that describe the whole collection, shown to administrators only
+_RECEIPT_OPERATOR_ONLY = ("seq", "redacted_snapshots", "files_rewritten", "files_shredded")
 
 
 def _now_us() -> int:
@@ -554,6 +574,35 @@ def _recorder(collection: Collection) -> _Recorder:
         if rec is None:
             rec = _RECORDERS[collection] = _Recorder()
         return rec
+
+
+def _refuse_lineage(spec: Any) -> None:
+    """A client's filter may not test what a record was made from: the answer would reveal ids of records in
+    scopes the caller cannot read."""
+    todo = [spec]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if isinstance(key, str) and key.split(".", 1)[0] in LINEAGE_FIELDS:
+                    raise SchemaError(f"{key!r} is the engine's and cannot be filtered on")
+                todo.append(value)
+        elif isinstance(item, (list, tuple)):
+            todo.extend(item)
+
+
+def _check_lineage(engine_id: str, lineage: set[str]) -> None:
+    # no count in the message: part of it may name records the caller cannot read
+    if len(lineage) > MAX_LINEAGE:
+        raise SchemaError(
+            f"{split_id(engine_id)[1]!r} would be made from too many records (more than {MAX_LINEAGE}): "
+            "name the versions read, or derive from fewer sources"
+        )
+
+
+def _check_batch_lineage(total: int) -> None:
+    if total > MAX_BATCH_LINEAGE:
+        raise SchemaError("this batch would store too much ancestry: write it in smaller batches")
 
 
 _CURRENT = {"$not": {"_superseded": True}}  # also keeps records that predate R23
@@ -650,6 +699,120 @@ class ScopedCollection:
         return clause, p.can_read
 
     # -- writes ----------------------------------------------------------------------------
+    def _sources_of(
+        self, value: Any, scope: str, source: str, engine_id: str
+    ) -> dict[str, int | None]:
+        """Check the shape of ``derived_from`` and the caller's right to read what it names; returns
+        engine id -> the version the writer read, if it said. Whether they exist is checked under the
+        write lock (:meth:`_require_sources`)."""
+        if value is None or value == []:
+            return {}
+        if source not in DERIVED_SOURCES:
+            raise SchemaError(
+                f"only {' and '.join(DERIVED_SOURCES)} records are derived_from others"
+            )
+        if not isinstance(value, list) or len(value) > MAX_DERIVED_FROM:
+            raise SchemaError(f"derived_from must be a list of at most {MAX_DERIVED_FROM} records")
+        out: dict[str, int | None] = {}
+        for item in value:
+            if isinstance(item, str):
+                item = {"id": item, "scope": scope}
+            if not isinstance(item, dict) or not (
+                {"id"} <= set(item) <= {"id", "scope", "version"}
+            ):
+                raise SchemaError(
+                    "a derived_from entry is an id, or an object with an 'id', a 'scope' and a 'version'"
+                )
+            where = _check_scope(item.get("scope", scope))
+            if not self.principal.can_read(where):  # before any lookup: a refusal reveals nothing
+                raise AuthorizationError(f"{self.principal.id!r} may not read scope {where!r}")
+            version = item.get("version")
+            if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
+                raise SchemaError("a derived_from version is the integer a hit reported")
+            parent = compose_id(where, _check_client_id(item["id"]))
+            if out.setdefault(parent, version) != version:
+                raise SchemaError(f"derived_from names {item['id']!r} at two versions")
+        return out
+
+    def _require_sources(self, staged: Sequence[dict]) -> None:
+        """Every record named by ``derived_from`` must exist, stored or in the same batch. Writes each
+        record's ``_lineage``: its sources and everything they were made from, so an erasure needs no
+        record in between to have survived (R27). Call with the write lock held, so nothing named here
+        can be erased before the write.
+
+        A source named with a ``version`` must still be at that version, and only that version's
+        ancestry is taken. Without one, the ancestry of every version of the source seen since the
+        collection was opened is taken: the writer may have read any of them.
+        """
+        written: dict[str, list[int]] = {}
+        for n, d in enumerate(staged):
+            written.setdefault(d["id"], []).append(n)
+        lineage: dict[int, set[str]] = {}
+        after: dict[int, set[int]] = {}  # records of this batch that each is made from
+        total = 0
+        for n, d in enumerate(staged):
+            pins = d.pop("sources", {})
+            if not pins:
+                continue
+            me = d["id"]
+            own: set[str] = set()
+            for parent, pin in pins.items():
+                where, client = split_id(parent)
+                if len(written.get(parent, ())) > 1:
+                    raise SchemaError(
+                        f"{client!r} is written twice in this batch: derive from it in a later call"
+                    )
+                found = self.collection.get(parent)
+                here = pin is None and parent != me and parent in written
+                if found is None and not here:
+                    raise NotFoundError(f"no such source: {client!r} in scope {where!r}")
+                if found is not None and pin is not None and found.version != pin:
+                    raise ConflictError(
+                        f"source {client!r} in scope {where!r} is at version {found.version}, not "
+                        f"{pin}: read it again"
+                    )
+                own.add(parent)
+                if found is not None:
+                    own |= ancestors_of(found.metadata)
+                if pin is None:
+                    own |= self.collection.seen_ancestors(parent)
+                if here:
+                    after.setdefault(n, set()).add(written[parent][0])
+                own.discard(me)  # a rolling summary is made from its own earlier version
+                _check_lineage(me, own)
+            lineage[n] = own
+            total += len(own)
+            _check_batch_lineage(total)
+
+        # sources written in this batch pass on their own ancestry: each record after what it is made from
+        waiting = {n: {m for m in after.get(n, ()) if m in lineage} for n in lineage}
+        unblocks: dict[int, list[int]] = {}
+        for n, parents in waiting.items():
+            for m in parents:
+                unblocks.setdefault(m, []).append(n)
+        ready = [n for n, parents in waiting.items() if not parents]
+        total = done = 0
+        while ready:
+            n = ready.pop()
+            done += 1
+            me = staged[n]["id"]
+            for m in after.get(n, ()):
+                lineage[n] |= lineage.get(m, set())
+                lineage[n].discard(me)
+                _check_lineage(me, lineage[n])
+            total += len(lineage[n])
+            _check_batch_lineage(total)
+            for k in unblocks.get(n, ()):
+                waiting[k].discard(n)
+                if not waiting[k]:
+                    ready.append(k)
+        if done != len(lineage):
+            raise SchemaError("records of one batch cannot be made from each other in a circle")
+        for n, own in lineage.items():
+            meta, me = staged[n]["metadata"], staged[n]["id"]
+            meta["_lineage"] = sorted(own)
+            meta["_derived_from"] = [p for p in meta["_derived_from"] if p != me]
+
     def _stage(self, doc: Any, scope: str | None = None) -> dict:
         """Check one document against the caller's authority and shape it for the engine (without
         the R23 stamps, which are taken under the write lock)."""
@@ -671,12 +834,17 @@ class ScopedCollection:
         reserved: dict[str, Any] = {"_scope": scope, "_by": self.principal.id, "_source": source}
         if doc.get("time") is not None:
             reserved["_time"] = parse_time(doc["time"])
+        engine_id = compose_id(scope, _check_client_id(doc.get("id")))
+        sources = self._sources_of(doc.get("derived_from"), scope, source, engine_id)
+        if sources:
+            reserved["_derived_from"] = list(sources)
         return {
-            "id": compose_id(scope, _check_client_id(doc.get("id"))),
+            "id": engine_id,
             "vector": doc.get("vector"),
             "metadata": {**meta, **reserved},
             "text": doc.get("text"),
             "if_version": doc.get("if_version"),
+            "sources": sources,  # taken off by `_require_sources`
         }
 
     def _stamp(self) -> int:
@@ -710,6 +878,9 @@ class ScopedCollection:
             for d in staged:
                 d["metadata"]["_recorded"] = self._stamp()
                 d["metadata"]["_superseded"] = False
+            self._require_sources(
+                staged
+            )  # nothing is written yet: a missing source refuses the batch
             return self.collection.upsert_many(staged)
 
     def _owns(self, engine_id: str) -> bool:
@@ -741,13 +912,16 @@ class ScopedCollection:
         how many of the requested ids had a trace; it names no id."""
         scope = self._remove_scope(scope)
         ids = [compose_id(scope, _check_client_id(i)) for i in doc_ids]
-        # promoted copies are copies the engine holds: erasure outranks the promoter's authority
-        copies = sorted(
-            {c for i in ids for c in self.collection.ids_where("_origin", i)} - set(ids)
-        )
-        receipt = self.collection.erase_many(ids + copies, refit_models=refit_models).as_dict()
-        receipt["promoted_copies_erased"] = len(copies)
-        receipt["documents"] -= len(copies)  # as requested: the caller's own ids with a trace
+        # promoted copies and derived records are data the engine holds about these: erasure outranks the authority of
+        # whoever wrote them, so it reaches them in scopes this caller could not otherwise remove from (R19, R27)
+        receipt = self.collection._erase(  # noqa: SLF001 - same package
+            ids, refit_models=refit_models, follow_links=True
+        ).as_dict()
+        if not self.principal.admin:
+            # the log position is the collection-wide commit sequence (its gaps are other tenants' writes), and the
+            # snapshot and file counts describe every scope's readers and data: an operator's numbers, not a tenant's
+            for key in _RECEIPT_OPERATOR_ONLY:
+                receipt.pop(key, None)
         return receipt
 
     def supersede(self, old_id: str, doc: dict, *, old_scope: str | None = None) -> ScopedHit:
@@ -794,6 +968,7 @@ class ScopedCollection:
             recorded = self._stamp()
             new_meta = {**staged["metadata"], "_recorded": recorded, "_superseded": False}
             new_meta["_supersedes"] = old_client
+            self._require_sources([{**staged, "metadata": new_meta}])
             old_meta = copy.deepcopy(old.metadata)
             old_meta.update(_superseded=True, _superseded_at=recorded, _superseded_by=new_client)
             txn = self.collection.transaction()
@@ -807,7 +982,8 @@ class ScopedCollection:
                 if not txn._done:  # noqa: SLF001 - release the snapshot on a failed staging
                     txn.rollback()
                 raise
-        hit = self.collection.get(staged["id"])
+            # read back before the lock goes: an erasure right after it would leave nothing to read
+            hit = self.collection.get(staged["id"])
         assert hit is not None
         return self._hit(hit)
 
@@ -816,8 +992,8 @@ class ScopedCollection:
         through ``_supersedes``, backwards) and those that supersede it (``_superseded_by``,
         forwards). Only the one scope the caller reads is looked in, since a correction always
         stays in its scope. A record that no longer exists (deleted, erased) is skipped and ends the
-        walk in that direction; erasure does not cascade along these links, and the surviving
-        record keeps the link it was written with. NotFoundError if ``doc_id`` itself is gone."""
+        walk in that direction; erasure does not cascade along correction links (it does along
+        ``derived_from``), and the surviving record keeps the link it was written with. NotFoundError if ``doc_id`` itself is gone."""
         scope = self._read_scope(scope)
         start = self.collection.get(compose_id(scope, _check_client_id(doc_id)))
         if start is None:
@@ -890,38 +1066,40 @@ class ScopedCollection:
             raise AuthorizationError(
                 f"{self.principal.id!r} may not promote into scope {to_scope!r}"
             )
-        source = self.collection.get(
-            compose_id(from_scope, _check_client_id(doc_id)), include_vector=True
-        )
-        if source is None:
-            raise NotFoundError(f"no such document: {doc_id!r} in scope {from_scope!r}")
-        if source.metadata.get("_superseded") is True:
-            raise ConflictError(
-                f"{doc_id!r} in scope {from_scope!r} is superseded; promote its correction"
-            )
-        meta = copy.deepcopy(source.metadata)
-        for key in _LINKS:  # the links name records of the source scope, not of the copy's
-            meta.pop(key, None)
-        meta.update(
-            _scope=to_scope,
-            _promoted_by=self.principal.id,
-            _promoted_from=from_scope,
-            # the record this is ultimately a copy of, kept through chains of promotions, so
-            # that erasing the original reaches every copy (R19)
-            _origin=source.metadata.get("_origin", compose_id(from_scope, doc_id)),
-            _superseded=False,
-        )
+        source_id = compose_id(from_scope, _check_client_id(doc_id))
         new_id = compose_id(to_scope, doc_id)
         limit = self.principal.limits.max_records
-        try:
-            with self.collection.write_lock:  # check and write as one step, as in upsert_many
-                if limit is not None:
-                    self._check_quota(limit, 1)  # if_version=0 below: it is always a new record
-                meta["_recorded"] = self._stamp()  # the copy is a new record: its own time
+        # The source is read, checked and copied in one hold of the write lock, as an erasure finds and removes copies:
+        # read outside it, an erasure could commit between the read and the write and the copy would outlive it (R19).
+        with self.collection.write_lock:
+            source = self.collection.get(source_id, include_vector=True)
+            if source is None:
+                raise NotFoundError(f"no such document: {doc_id!r} in scope {from_scope!r}")
+            if source.metadata.get("_superseded") is True:
+                raise ConflictError(
+                    f"{doc_id!r} in scope {from_scope!r} is superseded; promote its correction"
+                )
+            meta = copy.deepcopy(source.metadata)
+            for key in _LINKS:  # the links name records of the source scope, not of the copy's
+                meta.pop(key, None)
+            meta.update(
+                _scope=to_scope,
+                _promoted_by=self.principal.id,
+                _promoted_from=from_scope,
+                # the record this is ultimately a copy of, kept through chains of promotions, so
+                # that erasing the original reaches every copy (R19)
+                _origin=source.metadata.get("_origin", source_id),
+                _lineage=sorted(ancestors_of(source.metadata) | {source_id}),
+                _superseded=False,
+            )
+            if limit is not None:
+                self._check_quota(limit, 1)  # if_version=0 below: it is always a new record
+            meta["_recorded"] = self._stamp()  # the copy is a new record: its own time
+            try:
                 self.collection.upsert(new_id, source.vector, meta, source.text, if_version=0)
-        except ConflictError as exc:
-            raise ConflictError(f"{doc_id!r} already exists in scope {to_scope!r}") from exc
-        hit = self.collection.get(new_id)
+            except ConflictError as exc:
+                raise ConflictError(f"{doc_id!r} already exists in scope {to_scope!r}") from exc
+            hit = self.collection.get(new_id)  # before the lock goes, as in supersede
         assert hit is not None
         return self._hit(hit)
 
@@ -979,19 +1157,9 @@ class ScopedCollection:
         w = activation.check_prior_weight(prior_weight)
         if options.get("certify") and w > 0.0:
             raise SchemaError("certify needs the exact similarity ranking: prior_weight must be 0")
-        clause, visible = self._read_clause(scopes)
-        if filter is not None and not isinstance(filter, dict):
-            raise SchemaError("filter must be a JSON object")
-        restrictions = [] if clause is None else [clause]
-        if sources is not None:
-            restrictions.append(_source_clause(sources))
-        if time_from is not None or time_to is not None:
-            restrictions.append(_time_clause(time_from, time_to))
-        view = _view_clause(as_of, include_superseded)
-        if view is not None:
-            restrictions.append(view)
-        parts = ([filter] if filter else []) + restrictions
-        combined = None if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
+        combined, clause, visible = self._restrict(
+            filter, scopes, sources, time_from, time_to, as_of, include_superseded
+        )
         pool = k
         if w > 0.0 and isinstance(k, int) and not isinstance(k, bool) and k >= 1:
             pool = max(k, min(1000, max(4 * k, 50)))
@@ -1016,6 +1184,63 @@ class ScopedCollection:
             plan["prior_weight"], plan["pool"] = w, pool
         return ScopedResult(hits, result.took_ms, scanned, plan, result.certificate, result.bundle)
 
+    def _restrict(
+        self,
+        filter: dict | None,  # noqa: A002 - mirrors the query DSL name
+        scopes: Sequence[str] | None,
+        sources: Sequence[str] | None,
+        time_from: str | None,
+        time_to: str | None,
+        as_of: str | None,
+        include_superseded: bool,
+    ) -> tuple[dict | None, dict | None, Callable[[str], bool] | None]:
+        """Everything that limits what this caller's query may see, ANDed with the caller's own filter outside it:
+        ``(filter to run, the read clause, the visible scopes)``. One place for single and batch searches, so that
+        the two can never be scoped differently."""
+        clause, visible = self._read_clause(scopes)
+        if filter is not None and not isinstance(filter, dict):
+            raise SchemaError("filter must be a JSON object")
+        _refuse_lineage(filter)
+        restrictions = [] if clause is None else [clause]
+        if sources is not None:
+            restrictions.append(_source_clause(sources))
+        if time_from is not None or time_to is not None:
+            restrictions.append(_time_clause(time_from, time_to))
+        view = _view_clause(as_of, include_superseded)
+        if view is not None:
+            restrictions.append(view)
+        parts = ([filter] if filter else []) + restrictions
+        combined = None if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
+        return combined, clause, visible
+
+    def search_many(
+        self,
+        vectors,
+        *,
+        k: int = 10,
+        ef: int | None = None,
+        filter: dict | None = None,  # noqa: A002 - mirrors the query DSL name
+        scopes: Sequence[str] | None = None,
+        sources: Sequence[str] | None = None,
+        time_from: str | None = None,
+        time_to: str | None = None,
+        as_of: str | None = None,
+        include_superseded: bool = False,
+    ) -> BatchResult:
+        """Many vector queries on one snapshot, each scoped exactly as :meth:`search` scopes one (same restrictions,
+        same current-records view by default); row ``i`` is what ``search(vectors[i], k=k)`` returns, with ids as the
+        caller wrote them. A restricted batch is answered query by query, so a tenant's rows are never reached by a
+        shared fast path. No ``prior_weight`` and no certificate: those need the single search. Charging the request
+        budget one per query is the caller's job (the HTTP route and the MCP tool do)."""
+        combined, _clause, _visible = self._restrict(
+            filter, scopes, sources, time_from, time_to, as_of, include_superseded
+        )
+        result = self.collection.search_many(vectors, k=k, ef=ef, filter=combined)
+        plan = {key: result.plan[key] for key in (*_PLAN_PUBLIC, "queries") if key in result.plan}
+        if self.principal.admin:
+            plan = dict(result.plan)
+        return replace(result, ids=[[split_id(i)[1] for i in row] for row in result.ids], plan=plan)
+
     def _fence(self) -> dict | None:
         """The clause that confines verification to what this caller may read."""
         return self._read_clause(None)[0]
@@ -1024,11 +1249,13 @@ class ScopedCollection:
         """Check a certificate from :meth:`search` over the rows this caller may read. Whatever filter the certificate names, rows
         outside the caller's scopes are not looked at, so a certificate cannot be used to probe another tenant's data; one that
         claims such rows simply fails its scope digest."""
+        _refuse_lineage(certificate)
         return self.collection.verify(
             certificate, vector, confine=self._fence(), trusted_keys=trusted_keys
         )
 
     def export_proof_bundle(self, certificate: dict, vector) -> dict:
+        _refuse_lineage(certificate)
         return self.collection.export_proof_bundle(certificate, vector, confine=self._fence())
 
     def _rerank(self, hits: list[ScopedHit], raw: list[Hit], w: float, k: int) -> list[ScopedHit]:
@@ -1065,6 +1292,12 @@ class ScopedCollection:
                 "by": m.get("_by"),
                 "promoted_by": m.get("_promoted_by"),
                 "promoted_from": m.get("_promoted_from"),
+                # R27: what this record was made from, those of its sources the caller may read
+                "derived_from": [
+                    {"id": i, "scope": s}
+                    for s, i in map(split_id, m.get("_derived_from", ()))
+                    if s is not None and self.principal.can_read(s)
+                ],
                 # None for records written before R22 and R24 existed
                 "source": m.get("_source"),
                 "time": None if m.get("_time") is None else format_time(m["_time"]),

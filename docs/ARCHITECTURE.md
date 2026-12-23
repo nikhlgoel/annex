@@ -73,8 +73,8 @@ key 12  doc="a"  born=9  dead=inf      current
 ```
 
 A snapshot is an integer. Visibility is `born <= snap < dead` — cheap enough to
-evaluate inside the graph traversal, which is why readers never block writers and
-why an old snapshot keeps returning the old vector. `vacuum()` reclaims versions
+evaluate inside the graph traversal, which is why an old snapshot keeps returning the old vector (a search and a
+write still take turns on the native graph's lock: R55). `vacuum()` reclaims versions
 below the oldest open snapshot (the PostgreSQL horizon rule).
 
 ### 4. Query (`annex/query`)
@@ -120,7 +120,9 @@ always overlap.
 ## Concurrency model
 
 * One writer per collection (an `RLock` around the write path).
-* Unlimited concurrent readers; reads take no lock, only a sequence number.
+* Any number of reader threads, but on the native graph one lock guards the graph, so searches run one at a time and
+  yield to a waiting writer (RESULTS R55, limit L30). Above the graph a read takes a sequence number and, for a few steps,
+  the collection lock briefly (`search` docstring).
 * The HTTP server is async; engine calls are short and CPU-bound in NumPy.
 
 ## Failure model

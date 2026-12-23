@@ -32,8 +32,19 @@ _CACHE_LIMIT = 4096  # DFA states kept per pattern; the automaton is rebuilt whe
 #: automaton states visited while building DFA states, per query over every document it scans
 #: (cached steps are as cheap as any filter and are not counted). Linear time can still be slow:
 #: "a.{2000}c" over random text builds a new ~1,000-state set at every character. Past this budget
-#: (about 2 s) the query is refused rather than run.
+#: (about 2 s) the query is refused rather than run. One budget is shared by every pattern of a
+#: filter (see :class:`WorkBudget`): with one per pattern, a filter of many patterns ran many budgets.
 WORK_BUDGET = 5_000_000
+
+
+class WorkBudget:
+    """The automaton work one query has spent, shared by every :class:`SafeRegex` compiled for it."""
+
+    __slots__ = ("spent",)
+
+    def __init__(self) -> None:
+        self.spent = 0
+
 
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "f": "\f", "v": "\v", "a": "\a", "0": "\0"}
 _CLASSES = {
@@ -299,7 +310,7 @@ def _compile(node, nfa: _NFA, nxt: int) -> int:
 class SafeRegex:
     """A compiled pattern; ``search(text)`` matches ``re.search(pattern, text) is not None``."""
 
-    def __init__(self, pattern: str) -> None:
+    def __init__(self, pattern: str, budget: WorkBudget | None = None) -> None:
         if len(pattern) > MAX_PATTERN:
             raise QueryError(f"$regex longer than {MAX_PATTERN} characters")
         self.pattern = pattern
@@ -316,15 +327,23 @@ class SafeRegex:
         self._match = match
         self._ids: dict[frozenset[int], int] = {}
         self._sets: list[frozenset[int]] = []
-        self._cache: dict[tuple[int, str], int] = {}
-        self._work = 0
+        #: (state, char) -> state for an inner step; (state, char, True) for a step that ends the text; ("start", eol)
+        #: for the start state. A cached step costs nothing from the budget.
+        self._cache: dict[tuple, int] = {}
+        self._budget = budget if budget is not None else WorkBudget()
+
+    @property
+    def _work(self) -> int:
+        """The work charged so far (to this pattern's budget, which a filter shares between its patterns)."""
+        return self._budget.spent
 
     def _closure(self, seeds, bol: bool, eol: bool) -> frozenset[int]:
         """States reachable without consuming input, keeping char and match states."""
         states, out, stack = self._nfa.states, set(), list(seeds)
         seen = set()
-        self._work += len(stack)
-        if self._work > WORK_BUDGET:
+        budget = self._budget
+        budget.spent += len(stack)
+        if budget.spent > WORK_BUDGET:
             raise QueryError(
                 f"$regex {self.pattern!r} needs too much work on this data "
                 f"(over {WORK_BUDGET:,} automaton steps); simplify the pattern"
@@ -339,7 +358,7 @@ class SafeRegex:
             if kind == "split":
                 stack.append(st[1])
                 stack.append(st[2])
-                self._work += 2
+                budget.spent += 2
             elif kind == "bol":
                 if bol:
                     stack.append(st[1])
@@ -372,7 +391,12 @@ class SafeRegex:
         def at_eol(i: int) -> bool:
             return i == n or (tail_nl and i == n - 1)
 
-        sid = self._intern(self._closure([self._start], True, at_eol(0)))
+        start_key = ("start", at_eol(0))
+        sid = self._cache.get(start_key)
+        if sid is None:
+            sid = self._cache[start_key] = self._intern(
+                self._closure([self._start], True, at_eol(0))
+            )
         match, sets, cache = self._match, self._sets, self._cache
         for i, c in enumerate(text):
             if match in sets[sid]:
@@ -382,8 +406,11 @@ class SafeRegex:
                 self._ids, self._sets, self._cache = {}, [], {}
                 sets, cache = self._sets, self._cache
                 sid = self._intern(current)
-            if at_eol(i + 1):  # assertions differ at the end: do not cache
-                sid = self._step(sid, c, True)
+            if at_eol(i + 1):  # assertions differ at the end: cached apart from inner steps
+                end = cache.get((sid, c, True))
+                if end is None:
+                    end = cache[(sid, c, True)] = self._step(sid, c, True)
+                sid = end
                 continue
             nxt = cache.get((sid, c))
             if nxt is None:

@@ -33,7 +33,7 @@ from .errors import (
     SchemaError,
     TransactionError,
 )
-from .types import Hit, IndexKind, Metric, Record, SearchResult
+from .types import BatchResult, Hit, IndexKind, Metric, Record, SearchResult
 
 __version__ = "0.1.0"
 
@@ -58,6 +58,7 @@ __all__ = [
     "RateLimited",
     "Record",
     "SchemaError",
+    "BatchResult",
     "SearchResult",
     "StorageConfig",
     "Transaction",

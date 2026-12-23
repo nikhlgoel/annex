@@ -13,13 +13,29 @@ from typing import Any
 from .errors import ConfigError
 from .types import IndexKind, Metric
 
+#: The mode of a directory this library creates (the database, a collection, its data directory): the owner only. A
+#: directory that already exists keeps its mode, and Windows has no POSIX modes. The records inside are plaintext, and
+#: authority mode confines callers of the library, not other accounts on the machine (L36).
+PRIVATE_DIR = 0o700
+#: The mode of a file this library creates: the owner only (see :mod:`annex.util.fsmode`).
+PRIVATE_FILE = 0o600
+
+
+#: Names Windows reserves for devices, whatever the extension: a directory called ``con`` cannot be created or opened
+#: there, so a database holding one could not be moved to Windows (L40).
+_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(10)} | {f"lpt{i}" for i in range(10)}
+)
+
 
 def check_name(name: object) -> str:
-    """Collection names become directory names: letters, digits, '_' and '-', at most 64 characters."""
+    """Collection names become directory names: letters, digits, '_' and '-', at most 64 characters, and not a
+    Windows device name."""
     if (
         not isinstance(name, str)
         or not 0 < len(name) <= 64
         or not name.replace("_", "").replace("-", "").isalnum()
+        or name.casefold() in _DEVICE_NAMES
     ):
         raise ConfigError(f"invalid collection name: {name!r}")
     return name

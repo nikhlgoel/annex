@@ -7,20 +7,23 @@
 //! no Python in the loop.
 
 pub mod core;
+pub mod gate;
 pub mod graph;
+#[cfg(feature = "s5")]
+pub mod lvq8;
 pub mod simd;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::RwLockReadGuard;
 
 use numpy::{Element, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::core::{
     canon_gather as canon_gather_rows, fast_gather as fast_gather_rows,
     fast_scan as fast_scan_rows, row_norms as row_norms_of, top_k, KernelError, Metric,
 };
+use crate::gate::{Broken, WriterFirst};
 use crate::graph::{Allow, BatchPlan, Graph, GraphError};
 use crate::simd::{available_isas, selected_isa, Isa};
 
@@ -43,9 +46,14 @@ fn contiguous<'a, T: Element>(array: &'a PyReadonlyArray1<'_, T>, what: &str) ->
 }
 
 fn matrix<'a>(data: &'a PyReadonlyArray2<'_, f32>) -> PyResult<(&'a [f32], usize)> {
-    let slice = data.as_slice().map_err(|_| {
-        PyValueError::new_err("data must be C-contiguous; call numpy.ascontiguousarray")
-    })?;
+    let refuse =
+        || PyValueError::new_err("data must be C-contiguous; call numpy.ascontiguousarray");
+    // `as_slice` also takes a Fortran-ordered matrix and hands out its columns as if they were rows: every distance
+    // would be taken against the wrong numbers, silently
+    if !data.is_c_contiguous() {
+        return Err(refuse());
+    }
+    let slice = data.as_slice().map_err(|_| refuse())?;
     Ok((slice, data.shape()[1]))
 }
 
@@ -160,6 +168,7 @@ fn graph_err(err: GraphError) -> PyErr {
         GraphError::UnknownKey(_) => PyKeyError::new_err(err.to_string()),
         GraphError::RowOutOfBounds { .. } => PyIndexError::new_err(err.to_string()),
         GraphError::Shape(_) => PyValueError::new_err(err.to_string()),
+        GraphError::Worker(_) => PyRuntimeError::new_err(err.to_string()),
     }
 }
 
@@ -175,43 +184,38 @@ fn batch_plan() -> (usize, usize) {
 /// list for neighbour list, with `add`, `search`, `remove` and `purge` each crossing the boundary
 /// once. The vectors stay in the caller's matrix; a key is a row index.
 ///
-/// One lock guards the graph. A thread that finds it taken waits with the GIL released, so a search
-/// that calls back into Python (an `allow` callable) cannot deadlock a writer on another thread.
+/// A reader/writer lock guards the graph: searches and accessors share it, `add`, `add_batch`, `remove` and `purge` take
+/// it alone, and a queued writer goes before new readers ([`WriterFirst`]), so a stream of searches cannot keep a write
+/// out. No thread blocks on the lock while it holds the GIL: a reader inside may be a search that calls back into Python
+/// (an `allow` callable), and it needs the GIL to finish. So a search without a callable takes the lock and runs with the
+/// GIL released, a writer waits and writes with the GIL released, and a caller that keeps the GIL (an accessor, a search
+/// with a callable) takes the lock only when it is free at once and otherwise waits for it with the GIL released
+/// ([`WriterFirst::read_beside`]). A write that panicked leaves the graph refused: every later call raises
+/// `RuntimeError`, and the index is rebuilt from the collection's records (L34).
 #[pyclass(name = "HnswGraph", module = "annex_kernel")]
 struct PyGraph {
-    inner: Mutex<Graph>,
-    /// Writers waiting for the lock. New searches stand aside while it is above zero, so a writer is never starved by readers.
-    writers: AtomicUsize,
+    inner: WriterFirst<Graph>,
+    /// The row width, fixed at creation: a matrix is checked against it before the lock is taken.
+    dim: usize,
+}
+
+fn broken(_: Broken) -> PyErr {
+    PyRuntimeError::new_err(
+        "the native graph is broken: a write panicked while it held the graph; rebuild the index",
+    )
 }
 
 impl PyGraph {
-    /// The lock, for a reader (a search or an accessor). While a writer is waiting, a reader waits too, so a stream of
-    /// searches cannot keep a writer out (a polling lock did: a write waited minutes behind a tight loop of searches).
-    fn lock(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
-        while self.writers.load(Ordering::Acquire) > 0 {
-            py.detach(std::thread::yield_now);
-        }
-        self.acquire(py)
+    /// The graph, shared, for a caller that keeps the GIL.
+    fn read_holding_gil(&self, py: Python<'_>) -> PyResult<RwLockReadGuard<'_, Graph>> {
+        self.inner.read_beside(|wait| py.detach(wait)).map_err(broken)
     }
 
-    /// The lock, for a writer (`add`, `add_batch`, `remove`, `purge`): it says it is waiting, and takes its turn as soon as
-    /// the searches already inside have finished.
-    fn lock_write(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
-        self.writers.fetch_add(1, Ordering::AcqRel);
-        let guard = self.acquire(py);
-        self.writers.fetch_sub(1, Ordering::AcqRel);
-        guard
-    }
-
-    /// Take the lock, waiting with the GIL released (the holder may be a search that calls back into Python and needs it).
-    fn acquire(&self, py: Python<'_>) -> MutexGuard<'_, Graph> {
-        loop {
-            match self.inner.try_lock() {
-                Ok(guard) => return guard,
-                Err(TryLockError::Poisoned(p)) => return p.into_inner(),
-                // sleep until it is free (the guard is dropped inside the closure), then try again
-                Err(TryLockError::WouldBlock) => py.detach(|| drop(self.inner.lock())),
-            }
+    fn check_dim(&self, cols: usize, what: &str) -> PyResult<()> {
+        if cols == self.dim {
+            Ok(())
+        } else {
+            Err(PyValueError::new_err(format!("{what} has the wrong number of columns")))
         }
     }
 }
@@ -234,8 +238,8 @@ impl PyGraph {
             ));
         }
         Ok(PyGraph {
-            inner: Mutex::new(Graph::new(dim, metric, m, m_max0, ef_construction)),
-            writers: AtomicUsize::new(0),
+            inner: WriterFirst::new(Graph::new(dim, metric, m, m_max0, ef_construction)),
+            dim,
         })
     }
 
@@ -248,12 +252,8 @@ impl PyGraph {
         level: usize,
     ) -> PyResult<()> {
         let (rows, cols) = matrix(&data)?;
-        let mut g = self.lock_write(py);
-        if cols != g.dim() {
-            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
-        }
-        let g = &mut *g;
-        py.detach(|| g.add(rows, key, level)).map_err(graph_err)
+        self.check_dim(cols, "the matrix")?;
+        py.detach(|| self.inner.write().map_err(broken)?.add(rows, key, level).map_err(graph_err))
     }
 
     /// Insert `keys` (new and distinct, their rows of `data` already written) at `levels` in batches planned on `threads`
@@ -276,26 +276,60 @@ impl PyGraph {
             .iter()
             .map(|&l| usize::try_from(l).unwrap_or(usize::MAX))
             .collect();
-        let mut g = self.lock_write(py);
-        if cols != g.dim() {
-            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
-        }
-        let g = &mut *g;
+        self.check_dim(cols, "the matrix")?;
         let plan = BatchPlan { share, max: max_batch };
-        py.detach(|| g.add_batch(rows, keys, &levels, threads, plan)).map_err(graph_err)
+        py.detach(|| {
+            let mut g = self.inner.write().map_err(broken)?;
+            g.add_batch(rows, keys, &levels, threads, plan).map_err(graph_err)
+        })
     }
 
     /// Flag `key` deleted: it stays in the graph for navigation and is never returned.
     fn remove(&self, py: Python<'_>, key: u32) -> PyResult<()> {
-        self.lock_write(py).remove(key).map_err(graph_err)
+        // only a flag to set: done at once if the lock is free, without giving up the GIL
+        match self.inner.try_write() {
+            Some(g) => g.map_err(broken)?.remove(key).map_err(graph_err),
+            None => {
+                py.detach(|| self.inner.write().map_err(broken)?.remove(key).map_err(graph_err))
+            }
+        }
     }
 
     /// Remove `key` and reconnect what pointed at it. Call before the vector is wiped.
     fn purge(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>, key: u32) -> PyResult<()> {
         let (rows, _) = matrix(&data)?;
-        let mut g = self.lock_write(py);
-        let g = &mut *g;
-        py.detach(|| g.purge(rows, key)).map_err(graph_err)
+        py.detach(|| self.inner.write().map_err(broken)?.purge(rows, key).map_err(graph_err))
+    }
+
+    /// Keep an 8-bit copy of `data` and use it in `search` to skip exact distances that cannot change the answer (S5);
+    /// `False` if the kernel was built without the `s5` feature.
+    fn enable_codes(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>) -> PyResult<bool> {
+        let (rows, cols) = matrix(&data)?;
+        self.check_dim(cols, "the matrix")?;
+        py.detach(|| self.inner.write().map_err(broken)?.enable_codes(rows).map_err(graph_err))
+    }
+
+    /// Never skip `key` on the strength of its old code; call before its vector is rewritten.
+    fn forget_code(&self, py: Python<'_>, key: u32) {
+        py.detach(|| self.inner.write_even_if_broken().forget_code(key))
+    }
+
+    /// Drop the 8-bit copy. Works on a broken graph too: the codes are copies of vectors, and an erasure must be able
+    /// to get rid of them.
+    fn disable_codes(&self, py: Python<'_>) {
+        py.detach(|| self.inner.write_even_if_broken().disable_codes())
+    }
+
+    /// Whether an 8-bit copy is held (also answered by a broken graph).
+    #[getter]
+    fn has_codes(&self, py: Python<'_>) -> bool {
+        py.detach(|| self.inner.write_even_if_broken().has_codes())
+    }
+
+    /// Exact distances skipped because of the 8-bit copy, since creation.
+    #[getter]
+    fn codes_skipped(&self, py: Python<'_>) -> PyResult<u64> {
+        Ok(self.read_holding_gil(py)?.codes_skipped())
     }
 
     /// The `k` nearest accepted keys as `(key, canonical distance)`. `mask` (a bool array indexed by
@@ -315,13 +349,10 @@ impl PyGraph {
     ) -> PyResult<Vec<(u32, f64)>> {
         let (rows, cols) = matrix(&data)?;
         let q = contiguous(&query, "query")?;
-        let mut g = self.lock(py);
-        if cols != g.dim() {
-            return Err(PyValueError::new_err("the matrix has the wrong number of columns"));
-        }
-        let g = &mut *g;
+        self.check_dim(cols, "the matrix")?;
         if let Some(callback) = allow {
             // arbitrary predicate: run with the GIL, call it for each candidate that could be returned
+            let g = self.read_holding_gil(py)?;
             let mut failure: Option<PyErr> = None;
             let mut call = |key: u32| -> bool {
                 if failure.is_some() {
@@ -341,65 +372,95 @@ impl PyGraph {
             }
             return found.map_err(graph_err);
         }
-        match mask {
-            Some(m) => {
-                let m = contiguous(&m, "mask")?;
-                py.detach(|| g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn))
+        let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
+        py.detach(|| {
+            let g = self.inner.read().map_err(broken)?;
+            match m {
+                Some(m) => g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn),
+                None => g.search(rows, q, k, ef, &mut Allow::All, acorn),
             }
-            None => py.detach(|| g.search(rows, q, k, ef, &mut Allow::All, acorn)),
-        }
-        .map_err(graph_err)
+            .map_err(graph_err)
+        })
+    }
+
+    /// `search` for every row of `queries` (an `(n, dim)` float32 matrix), on `threads` threads (0: the machine's, at
+    /// most one per query and 64): one lock, one release of the GIL, and row `i` of the answer is what `search` returns
+    /// for row `i` with the same arguments, bit for bit. A callable `allow` is not taken (it needs the GIL): call
+    /// `search` once per query for that.
+    #[pyo3(signature = (data, queries, k, ef, mask=None, acorn=false, threads=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_batch(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        queries: PyReadonlyArray2<'_, f32>,
+        k: usize,
+        ef: usize,
+        mask: Option<PyReadonlyArray1<'_, bool>>,
+        acorn: bool,
+        threads: usize,
+    ) -> PyResult<Vec<Vec<(u32, f64)>>> {
+        let (rows, cols) = matrix(&data)?;
+        self.check_dim(cols, "the matrix")?;
+        let (qs, qcols) = matrix(&queries)?;
+        self.check_dim(qcols, "the query matrix")?;
+        let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
+        py.detach(|| {
+            let g = self.inner.read().map_err(broken)?;
+            g.search_batch(rows, qs, k, ef, m, acorn, threads).map_err(graph_err)
+        })
     }
 
     /// The neighbours of `key` on `level`.
-    fn neighbors(&self, py: Python<'_>, key: u32, level: usize) -> Vec<u32> {
-        self.lock(py).neighbors(key, level)
+    fn neighbors(&self, py: Python<'_>, key: u32, level: usize) -> PyResult<Vec<u32>> {
+        Ok(self.read_holding_gil(py)?.neighbors(key, level))
     }
 
     /// The top level of `key`; `KeyError` if it has no node.
     fn level_of(&self, py: Python<'_>, key: u32) -> PyResult<usize> {
-        self.lock(py).level_of(key).map_err(graph_err)
+        self.read_holding_gil(py)?.level_of(key).map_err(graph_err)
     }
 
-    fn contains(&self, py: Python<'_>, key: u32) -> bool {
-        self.lock(py).contains(key)
-    }
-
-    #[getter]
-    fn entry_point(&self, py: Python<'_>) -> Option<u32> {
-        self.lock(py).entry_point()
+    fn contains(&self, py: Python<'_>, key: u32) -> PyResult<bool> {
+        Ok(self.read_holding_gil(py)?.contains(key))
     }
 
     #[getter]
-    fn max_level(&self, py: Python<'_>) -> i32 {
-        self.lock(py).max_level()
+    fn entry_point(&self, py: Python<'_>) -> PyResult<Option<u32>> {
+        Ok(self.read_holding_gil(py)?.entry_point())
+    }
+
+    #[getter]
+    fn max_level(&self, py: Python<'_>) -> PyResult<i32> {
+        Ok(self.read_holding_gil(py)?.max_level())
     }
 
     /// Live nodes minus deleted ones.
     #[getter]
-    fn size(&self, py: Python<'_>) -> usize {
-        self.lock(py).size()
+    fn size(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read_holding_gil(py)?.size())
     }
 
     /// Nodes in the graph, deleted ones included.
     #[getter]
-    fn nodes(&self, py: Python<'_>) -> usize {
-        self.lock(py).nodes()
+    fn nodes(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read_holding_gil(py)?.nodes())
     }
 
     #[getter]
-    fn deleted(&self, py: Python<'_>) -> usize {
-        self.lock(py).deleted_count()
+    fn deleted(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read_holding_gil(py)?.deleted_count())
     }
 
+    /// Distances evaluated since creation, by every write and by every search that has finished.
     #[getter]
-    fn distance_calls(&self, py: Python<'_>) -> u64 {
-        self.lock(py).distance_calls()
+    fn distance_calls(&self, py: Python<'_>) -> PyResult<u64> {
+        Ok(self.read_holding_gil(py)?.distance_calls())
     }
 
     /// `(sum of the degrees on level 0, nodes on level 0)`.
-    fn degree_sum_l0(&self, py: Python<'_>) -> (u64, usize) {
-        self.lock(py).degree_sum_l0()
+    fn degree_sum_l0(&self, py: Python<'_>) -> PyResult<(u64, usize)> {
+        Ok(self.read_holding_gil(py)?.degree_sum_l0())
     }
 }
 

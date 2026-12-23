@@ -1,5 +1,16 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim AS base
+
+# Stage 1 builds the optional native kernel as a stable-ABI wheel (one wheel for Python 3.10 and newer).
+FROM rust:1-slim-bookworm AS kernel
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/m \
+    && /opt/m/bin/pip install --no-cache-dir "maturin>=1.7,<2"
+COPY kernel /kernel
+RUN /opt/m/bin/maturin build --release -m /kernel/Cargo.toml -o /wheels
+
+FROM python:3.11-slim-bookworm AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,9 +20,12 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY examples ./examples
+COPY tools ./tools
+COPY --from=kernel /wheels /wheels
 
 RUN pip install --no-cache-dir --upgrade pip setuptools \
-    && pip install --no-cache-dir ".[server,cli]" \
+    && pip install --no-cache-dir ".[server,cli]" /wheels/*.whl \
     && useradd --create-home --uid 10001 annex \
     && mkdir -p /data && chown -R annex:annex /data /app
 

@@ -2047,3 +2047,365 @@ Patterns used: differential (native graph against the Python graph; the library 
 **6. Readers crashed or read a state that never existed when a writer was active (T089).** (a) A search without a snapshot registered none, so a vacuum that ran during it dropped versions it could still see and the search raised `KeyError` (`_to_hit`, `_estimate_selectivity`); every search now pins its sequence for its whole run (`SnapshotRegistry.acquire_current` reads the sequence inside the registry lock, and `snapshot()` uses it too). (b) Erasure ignores snapshots on purpose, so a pin cannot protect a reader from it, and a search, or the certificate it built, indexed keys that had just been erased; `erase_many` and `rebuild_index` now bump an epoch at start and end, and a search that sees the epoch move runs again under the collection lock (the lock-free path costs two attribute reads). (c) Lexical search, the universe of an older snapshot and `corpus_keys` iterated dictionaries that a writer was growing (`RuntimeError: dictionary changed size during iteration`); and the BM25 counters read in the middle of a write belonged to no snapshot, so a certified text query could carry a certificate that failed verification. Postings are copied before they are walked, the universe comes from the visibility arrays, and the statistics are taken with the snapshot under a non-blocking try of the collection lock (if a writer holds it they are computed exactly from the keys the snapshot sees; a search never waits for a writer). Also fixed: a filter list built beside a writer missed that write for good (later filters returned wrong results), a range slice torn by an insert dropped a matching key from an exact candidate set, two readers evicting the range-mask cache raised `KeyError`, and `stats()` ran without the lock. 37 tests (`tests/test_concurrent_readers.py`: deterministic interleavings for each case, and a bounded stress run with the thread switch interval at 10 microseconds); 36 fail on the old code with the probe's own errors, the 37th guards that no pin is left open after a failing search. **A cost, stated:** a text search without a snapshot, while a writer holds the lock at that moment, computes its statistics exactly from the visible keys, O(visible documents) (limit L24). The agent that wrote this fix measured single-threaded latency old against new (three alternating rounds, 20,000 documents, dim 64) and reported dense and text queries unchanged within noise and a text query at a pinned snapshot about a third faster; **its raw output was not kept, so no figure is claimed here** and the measurement is owed (L24).
 
 **Not covered and not claimed.** Importers and migration, the documentation and the performance claims were not hunted in this round. Noticed while fixing and registered: L18 to L23 in `docs/PHASES.md`.
+
+## R53: importers hunted, an independent review, native Windows, and the closed-preview packaging (T091 to T094; `tests/test_import_hunt.py`, `test_import_real_libs.py`, `test_rebuild_keeps_snapshots.py`, `test_write_failures.py`, `docs/PREVIEW.md`)
+
+Phase H on the importers (`migrate.py`, `compat/`), an independent review of the write and erase paths, and the work of making a preview someone else can install. Every fix below has a test that fails on the code before it; the suite on the merged tree passed with the Rust kernel (2,056 passed, 9 skipped) and without it (1,954 passed, 111 skipped) before the Windows edits.
+
+**1. Importers (T091).** About 20 defects, found by a subagent on Opus 5.5 and merged after its patch applied and its tests were re-run here: a JSONL file was read whole into memory and is now streamed; a bad row in the middle left a half-imported collection (now a prefix of whole batches, stated in the docstring); the collection was created before the first row was checked; a byte-order mark broke the first line; a damaged `.npy` or `.npz` surfaced as `EOFError`, `BadZipFile` or `MemoryError` and not as a `ValueError` the command line reports; hnswlib and FAISS files were not checked for a header, a dimension or an `IndexIDMap` before use; and the saved-index marker of the facades was not validated. Open and registered, not fixed: L25 to L28 in `docs/PHASES.md`.
+
+**2. Independent review of the write and erase paths (T092).** Two defects confirmed by a second agent: `rebuild_index` dropped versions a snapshot still pinned (it now keeps every version whose death is after the oldest horizon), and `erase` of an id with a lone surrogate raised a 500 (now a clean refusal). The same review ran about 640 crash points over the write-ahead log and truncations of it and found no loss.
+
+**3. Native Windows (T093).** From 1,000 failures at the first native run to 3 failures and 1 error in the final run of the full suite (1,930 passed, 118 skipped; Python 3.12, no kernel). The causes were few: a directory cannot be fsynced there (`fsync_dir` skips on `win32`); the database lock is a byte-range lock on the open file, so a locked file cannot be read by anything else (the compatibility layers and the tests now copy a live database without `annex.lock`); the lock of a holder that has just died is released about a millisecond later (the open retries for 100 ms); and a few tests assumed POSIX file modes or the platform's default text encoding. One was a real defect and not a test: on Windows numpy reports a `.npy` header that claims more data than the file holds as a `ValueError`, which bypassed the importer's "not a readable file" refusal; it is caught now (`test_a_damaged_numpy_file_is_a_value_error[huge.npy]`). Of the 3 failures and 1 error, two (`test_activation`, `test_longmemeval_harness`) come from the copy of the tree the run used, which holds no `benchmarks/` directory, and two were test or importer defects fixed afterwards (the `.npy` case above, and `test_key_files`, which asserted a POSIX permission check that Windows does not have); `tests/test_import_hunt.py`, `test_signed_and_bundled.py`, `test_db_lock.py` and `test_erasure.py` were re-run on Windows after the fixes and give 104 passed, 2 skipped. A full Windows run after the last fixes has not been repeated. CI has a Windows job, informational until it has run green (T094).
+
+**4. Cosine idempotence (T084 follow-up).** A vector that is already unit length within 2.4e-7 is left as it is, so normalising on write and again on reopen cannot change its bits; `tests/test_reopen_bits.py` covers it.
+
+**5. Preview packaging (T094).** `docs/PREVIEW.md`, `examples/quickstart.py`, an issue template for feedback, a Dockerfile that builds the kernel, a release workflow that builds wheels for Linux (x86-64, aarch64), macOS and Windows and installs them into clean environments before publishing, and a stable-ABI kernel wheel (`abi3-py310`). **Verified:** `python -m build` produces the wheel and sdist, and the wheel installed with `--no-index` into a clean virtual environment (NumPy only, no kernel) runs `examples/quickstart.py` to the end (2026-12-16; full suites on the finished tree: 2,056 passed, 9 skipped with the kernel; 1,954 passed, 111 skipped without). **Not yet verified:** the Docker image and the release workflow have never run (the first run is the first tag or a manual dispatch); the stable-ABI kernel wheel against the ordinary extension-module build of the same source (CPython 3.14, 6 alternating rounds, 20,000 x 128 random vectors, a machine that had just started; raw output `perf/abi3-vs-ext-module-2026-12-16.txt`, script `benchmarks/abi3_ab.py`) gave medians of 1.23 s against 1.18 s for the bulk build, 153 us against 147 us per HNSW search and 17.0 ms against 16.5 ms per certified search (abi3 first in each pair). The runs of one build spread by 15% to 40%, so the 3% to 4% gap is inside the noise and **no difference is claimed either way**; a run on a quiet machine with more rounds would be needed to show one.
+
+**Noticed, not fixed:** `upsert(doc_id=<list>, if_version=1)` raises `TypeError` before the version check; the `search` docstring says it never waits for a writer, which is not true of payload lists, a broad range mask and the selectivity estimate; `LSMStore._seq` has a gap after a failed write (harmless, but uncovered).
+
+## R54: a command no replica can apply is refused at the leader, and cannot make replicas differ (T095, limit L21; `tests/test_cluster_dimension.py`)
+
+Found while closing L21 (a replicated upsert with the wrong vector dimension). The defect was wider than registered: `RaftNode.propose` appended **any** command. The shape checks (`check_command`) ran only when a message arrived from a peer and inside `apply`, so a leader's own malformed command (a non-string id, an unknown op, an empty vector) was appended, refused by every follower's wire decoder, and the log could not advance past it; a wrong-dimension upsert passed every check and failed in `apply` on each replica that committed it.
+
+Fixed in three parts, each tested to fail on the old code (4 tests failed before, 5 pass now; the 55 existing cluster tests still pass): (1) `RaftNode.propose` checks the command before appending and raises `ClusterError`; the default check is `check_command`, and a state machine passes its own with `RaftNode(validate_fn=machine.validate)`, which adds the collection's dimension. (2) `CollectionStateMachine.apply` treats a committed upsert of the wrong dimension as a command that does nothing, counted in `machine.rejected`, because a committed entry must have the same effect on every replica and raising would leave them in step only by accident. (3) `restore` skips a snapshot document of the wrong dimension the same way.
+
+**Not covered:** a leader that is Byzantine in other ways (entries are authenticated only by the shared cluster key, and the transport is unencrypted: see the cluster line of the preview's list of limits). Wiring `validate_fn` is the caller's job; the library has no server that builds a cluster, so no shipped path leaves it unset.
+
+## R55: searches do not scale with reader threads, and are slow beside a writer: three documentation claims were false (T096, L24, L30; `perf/read-scaling-2026-12-16.txt`, `perf/read-path-before-after-2026-12-16.txt`, `benchmarks/read_scaling.py`, `benchmarks/read_path_ab.py`)
+
+Started as the missing alternating measurement of the read-path fix of R52 (L24), and found a larger fact.
+
+**1. Readers do not scale.** The kernel guards a graph with one `Mutex` for searches and writes alike (`kernel/src/lib.rs`, `PyGraph::lock` and `acquire`), and a search takes `&mut Graph` because its visited marks and counters live in the graph. On 16 cores, 20,000 x 128 vectors, searches per second at 1, 2, 4 and 8 threads (second pass): 5,924, 4,856, 4,414, 4,217. The first pass: 6,142, 5,392, 4,533, 3,853. More threads make it slower, not faster. Three statements claimed otherwise and are corrected: README ("Concurrent readers scale freely", "Readers never block writers"), `docs/ARCHITECTURE.md` ("Unlimited concurrent readers; reads take no lock") and `docs/PREVIEW.md`. The collection-level read path is lock-free except for the steps listed in the `search` docstring; the serialisation is in the kernel.
+
+**2. A search beside a continuous writer is slow.** Alternating five rounds each of the code before the fix (bc16af7) and the current tree, same kernel, 10,000 documents, one thread upserting without pause (median of the five medians, microseconds). Alone: vector 103 before, 125 after; text 213, 221; hybrid 337, 381. Beside the writer: vector 1,242 before, 4,665 after; text 263, 1,049; hybrid 2,810, 5,150. Run-to-run spread of the "before" vector figure beside the writer was 703 to 2,330. A search alone is about 21% slower for vector queries after the fix (pinning a snapshot costs a registry lock and a handle), 13% for hybrid and 4% for text; beside a writer both trees are 10 to 40 times slower than alone, the new one by a larger factor. The writer in the new tree also completed more writes during the same loop (7,691 to 9,153 against 4,102 to 6,194 per run, with its reader slower), so the two trees do not compete on equal terms; no claim is made about which tree is worse beside a writer beyond what the table says.
+
+**3. Where the time goes (a diagnostic, its output not kept).** A reader beside a writer never blocked on the collection lock (zero blocking acquires of it in 300 searches) and waited about 1 microsecond per registry acquire; a timer around the native search call showed that nearly all of the 3 to 5 ms sat inside it. The kernel makes a reader stand aside while a writer is waiting (`while writers > 0 { detach; yield_now }`), a deliberate choice of R51 so that a stream of searches cannot starve a write. How much of the wait is that stand-aside, the mutex itself and the GIL being taken back from a busy writer thread was **not separated**; changing the interpreter's switch interval did not change it.
+
+**4. Plan (L30).** Take the graph lock shared for searches and exclusive for writes (`RwLock`), move the visited marks and counters out of the graph into per-search scratch, keep the writer's priority, and re-measure with the two scripts above. The result must be bit-identical (same neighbours, same scores) to the present one and `cargo test` and the full suite must pass.
+
+## R56: `search_many`, the engine side of batch search (T097, S2 of `docs/SPEED.md`, limit L41; `tests/test_search_many.py`, `perf/search-many-python-only-2026-12-16.txt`)
+
+`Collection.search_many(vectors, k, ef, filter, snapshot)` answers an `(n, dim)` batch: one pinned snapshot, one plan and one visibility mask for the whole batch, then per row only the preparation of the vector and the graph walk; the answer (`BatchResult`) carries ids, scores and versions, not metadata or text. Row `i` is **exactly** `search(vectors[i], k=k)`: 17 tests compare ids, scores (float equality, not approximate) and versions for cosine, l2 and dot, with a filter (answered query by query on the same pinned view), on a small collection (exact scan), against a snapshot while rows are being written and erased, for `k` larger than the collection, for an empty batch, for malformed input, and beside a writer thread.
+
+**Measured (one thread, the old kernel in both, 20,000 x 128 random vectors, 2,000 queries, medians of five alternating rounds; the machine was NOT idle, two agents were building and benchmarking, so the figures are an upper bound on noise and are to be repeated idle):** a loop of `search` 170 and 183 microseconds per query in two runs; `search_many` 129 and 144, that is 24% and 21% less. The kernel call (about 106 microseconds in R55's profile) is the same in both, so this is Python overhead only. It is also what the kernel threads of S2's second half will multiply: a batch that holds the interpreter lock for 20 to 40 microseconds per query instead of 80.
+
+**Not done:** the batch is searched on the calling thread, one row after the other (the kernel call is made per row); the parallel batch call in the kernel needs the shared read lock of L30 and comes after it. A filtered batch is not faster than single searches yet.
+
+## R57: an independent audit of every lock and security control: 10 defects fixed, 11 items open (T098; `tests/test_lock_hunt.py`, `tests/test_security_hunt.py`, `docs/CONCURRENCY.md`, `SECURITY.md`)
+
+Run by a subagent on Opus 5.5 at high effort with a written brief (lock inventory and order, every claim of `SECURITY.md` and the README against code and tests, defects fixed only with a test that fails on the old code). It read about 29 source files, found 13 locks and 4 lock-like mechanisms, found **no lock-order cycle**, found every lock released on every exception path, and checked about 30 documentation claims, of which 10 were false or unbacked. I applied its patch, re-ran lint and types (clean) and the 9 related test files (154 passed, 1 skipped), and read the diffs of `storage/lsm.py` and the collection-name code. Findings and file:line are in docs/audits/2026-12-16-lock-and-security-audit.md; the lock table, order and rules are in the new `docs/CONCURRENCY.md`.
+
+**Fixed (17 new tests fail on the old code, 1 is a regression guard, 1 runs only on a case-insensitive filesystem and failed there on the old code):**
+1. A collection name that differs only in case opened a second Collection on the same files on a case-insensitive filesystem (NTFS, APFS): acknowledged writes were lost on reopen, `drop_collection("M")` deleted `m`, and a principal's collection check for one spelling passed for the other. Now refused on every filesystem (`Database._spelling_clash`). *High.*
+2. A Collection kept after its Database closed still wrote into the directory another Database held by then; a second `close()` rewrote the manifest (6 records became 0 on reopen) and `flush()` emptied the new holder's log. Now a closed store refuses every write. *High.*
+3. Erasure raced promotion and left a copy of the erased record (`authority.py`: source read and copy lookup outside the lock). *High.*
+4. A scoped erasure receipt showed the collection-wide sequence, snapshot and file counts of other tenants. *Medium.*
+5. The `$regex` work budget was per pattern, not per query, and cached steps were charged on every row, so a legitimate prefix-scoped scan of about 1.25 to 5 million rows was refused. *Medium.*
+6. Promotions were not charged to `write_records_per_minute` over HTTP or MCP. *Medium.*
+7. `annex principal new` followed a symlink planted at `principals.json.tmp`. *Low.*
+8. A transaction or snapshot dropped unclosed blocked vacuum for the life of the process. *Low.*
+9. `Database.signing_key` set while a collection was opening left that collection serving unsigned certificates. *Low.*
+10. `promote` and `supersede` raised `AssertionError` (HTTP 500) when an erasure landed between the write and the read-back. *Low.*
+
+**Open, now in the limits register:** L31 verification and bundle export hold the collection lock while evaluating the certificate's own filter (any caller allowed to verify can stall every writer; not measured); L32 synchronous HTTP handlers share one worker pool, so requests waiting on one collection's lock can occupy every worker including `/health` (suspected); L33 to L35 kernel design remarks for the lock work (a search borrows the whole matrix while Python writes rows into it, outside Rust's aliasing rules; a poisoned graph mutex is taken over silently, so a half-updated graph keeps serving; waiting readers spin); L36 the data directory and its files are created with the process umask; L37 `prior_weight > 0` ranks a pool of up to 1,000 regardless of `max_k`; L38 deletes, erasures and `mark_used` are not charged as writes; L39 the signing key file's permissions are checked on POSIX only, symlinks are followed, and two servers creating it at once crash one; L40 collection names accept any Unicode letter and Windows device names (suspected); L9 extended: the bundle's `born` values and the verify report still show a scoped caller the collection-wide sequence.
+
+**Documentation claims that were false or unbacked, now corrected:** "five tools" and "version 2" for MCP (eight tools, version 4); "the collection-wide sequence is no longer shown" to scoped callers (the receipt showed it; certificates, bundles and the verify report still do: L9); the regex budget "per query" (it was per pattern); "limits apply to library callers of ScopedCollection" (only the record quota does); the write rate missing promotions; "erasing the original erases copies" (not under a concurrent promotion); "validation errors never echo input" (true of 422 responses only); collection-name validation not covering case clashes; the key-file permission check being POSIX only. Authentication timing and the Docker fail-closed behaviour are backed by code and still have no test.
+
+**Not verified:** the kernel was read, not built or run (its lock is being changed under L30); items L31 and L32 were not measured; macOS behaviour was inferred.
+
+**Follow-up, L36 first half (T099):** the database root, each collection directory and each data directory are now created with mode 0700 (`config.PRIVATE_DIR`). `tests/test_private_dirs.py` fails with `PRIVATE_DIR = 0o777` (the old behaviour under umask 022: 0755 directories) and passes with 0o700; a second test pins that an existing directory is never chmod'ed. POSIX only. Still open in L36: file mode 0600 and a warning at open when the root is group- or world-readable.
+
+
+## R58: searches share the graph (S1, L30; T100; `kernel/src/gate.rs`, `kernel/src/graph.rs`, `kernel/src/lib.rs`)
+
+Written by a subagent on Opus 5.5 at high effort from a written brief (design: a reader/writer lock that serves a queued writer first; `Graph::search` takes `&self`; visited marks lent from a pool; the distance count is atomic; no thread blocks on the lock while it holds the interpreter lock). I read the diff in full, copied the three kernel files and the benchmark scripts into the tree, and ran the checks listed under *Verification*.
+
+**Answers are unchanged:** `perf/rwlock-bit-identity-2026-12-16.txt`: the old and new kernel built from the same data give the same graph digest, the same build distance count, and for 500 searches in each of five modes (no filter, mask, callable, ACORN callable, ACORN mask), before and after removals, on 5,000 x 64 (l2) and 20,000 x 128 (cosine and l2) the same keys in the same order with the same f64 score bits; 8 threads searching at once equal the sequential results and count 8x the sequential distances. Last line: ALL SAME.
+
+**Read scaling** (`perf/rwlock-scaling-ab-2026-12-16.txt`, 5 alternating rounds old/new x 2 repetitions, each run gated on the machine being under 0.5 busy cores for 3 seconds, the gate result is in the file; searches per second through the whole engine, median of 10):
+
+| threads | old (Mutex) | new (shared lock) |
+|---|---|---|
+| 1 | 5,776 | 6,070 |
+| 2 | 5,022 | 8,818 |
+| 4 | 4,849 | 8,023 |
+| 8 | 4,444 | 7,084 |
+
+The old kernel falls as threads are added (the finding of R55); the new one rises to 1.45x at two threads and stays above one thread at eight. It does **not** scale to ten cores: about 80 of the 184 microseconds of an engine search are Python holding the interpreter lock (R55), so the ceiling with one search per call is about two to three threads. The lever for the rest is `search_many` (L41), where the kernel does the whole batch with the interpreter lock released.
+
+**Latency** (`perf/rwlock-read-path-ab-2026-12-16.txt`, median of 5 rounds of p50 microseconds): idle vector 113.6 old, 113.2 new; idle text 217.9 and 217.0; idle hybrid 345.6 and 346.2, so one search alone costs the same. Beside a continuous writer: vector p50 4,541 old and 4,004 new (writer-bound: the writer's own lock hold dominates, and Python writes through the interpreter lock); text 1,056 and 1,043; hybrid 5,654 and 1,443. A writer still costs readers milliseconds on 10,000 documents; the lever is copy-on-write snapshots of the graph (L30 remains open for it).
+
+**Build unchanged** (`perf/rwlock-build-ab-2026-12-16.txt`): 10 runs, one add digest, one bulk digest in all of them; one-thread add 6.27 s old, 5.81 s new (median; within drift), bulk on all threads 0.629 and 0.616 s.
+
+**Not verified:** a search that calls back into Python while a writer is queued is covered by one short test only (`tests/test_native_graph.py::test_concurrent_searches_and_writes_do_not_collide`: three reader threads, callable and plain, against 300 inserts; the Rust tests in `kernel/src/gate.rs` cover readers overlapping and a writer not starved), with no long stress run; macOS and Windows kernels were not built with this change; in 8 of the 10 runs the 8-thread figure is below the 4-thread figure, so more threads than about four buy nothing here (16 hardware threads, 10 cores, with the interpreter lock the limit), it is a plateau and not a promise.
+
+## R59: a snapshot search was emptied by newer copies of the query's vector (T101; `tests/test_snapshot_crowding.py`)
+
+Found by chance: `tests/test_search_many.py::test_batches_beside_a_writer_never_fail_and_always_match_their_own_snapshot` failed one run in about five without the native kernel (after the lock change of R58, but the cause is older). A writer that keeps upserting a vector equal to a query adds new versions that an older snapshot cannot see. Copies of one vector link only to each other in the graph (every distance among them ties, so their neighbour lists fill with each other), so a walk that enters the clump cannot leave it, finds nothing visible and returns no hits. Reproduced deterministically (a snapshot, then 50 newer rows equal to the query, search at the snapshot): **0 hits instead of 5**, with and without the kernel; 50, 200 and 800 copies all gave 0. A snapshot is the promise that a reader sees one past state; the answer was wrong, not slow.
+
+**Fix:** a short answer from the graph walk is not trusted: if it holds fewer than the depth asked and the view has more visible rows than it returned, the visible rows are scanned exactly (what the ACORN walk already did when it came up short). `search` and `search_many` share the rule. `tests/test_snapshot_crowding.py` (2 tests) fails on the old code with 0 hits and passes with and without the kernel; the flaky test passes 12 trials of 15 rounds each.
+
+**Cost and what is left:** the exact scan is O(visible rows) and runs only when the walk was short, which on a healthy graph is rare; a hot loop of snapshot searches beside a writer that keeps cloning one vector pays it every time. The clump itself (identical vectors link only among themselves; the same holds for the live view when the copies are deleted or filtered out) is registered as L44. **Not measured:** how often the fallback fires on the committed workloads (not counted).
+
+
+## R60: batch search on the kernel's threads (S2, L41; T106; `tests/test_kernel_batch_search.py`): faster than a loop, still behind hnswlib
+
+Written by a subagent on Opus 5.5 at high effort from a written brief; the measurements below are its own idle-gated, alternating runs (5 rounds, every gate quiet, window 15:52:40 to 16:00:09 WSL clock, 2026-12-16), raw files committed: `perf/s2-search-many-vs-hnswlib-2026-12-16.txt`, `perf/s2-kernel-lock-ab-2026-12-16.txt`, `perf/s2-bit-identity-2026-12-16.txt`, `perf/rwlock-kernel-ab-first-version-2026-12-16.txt` (kept with its flaw: the writer ran out of keys inside the window). I have not re-run them. What I did re-run after merging the patch into the working tree (together with T099 to T105): cargo fmt, clippy `-D warnings`, 51 Rust tests, ruff and mypy clean, the Python suite with the kernel (2,150 passed, 10 skipped) and without it (2,041 passed, 119 skipped).
+
+**What it is:** `HnswGraph.search_batch` takes the shared lock once, releases the interpreter lock once and runs the batch on `threads` kernel threads; each row is one ordinary graph search, so hits and f64 score bits are identical to single searches (54 checks over three graphs, before and after removals, three filter modes, three thread counts; all five search modes of the kernel unchanged against the old kernel). `Collection.search_many(..., threads=0)` makes that one call; hnswlib `knn_query(num_threads=)` passes it through. The T101 short-answer fallback is kept (visible keys listed once per batch).
+
+**SIFT, first 100,000 base vectors, 10,000 queries, exact top-10, M=16, ef_construction=200**, queries per second, medians:
+
+| ef | recall Annex / hnswlib | loop of `search()`, 1 thread | `search_many` 1 / 4 / 8 / 16 threads | hnswlib 1 / 4 / 8 / 16 threads | Annex / hnswlib |
+|---|---|---|---|---|---|
+| 16 | 0.898 / 0.873 | 12,535 | 23,799 / 53,849 / 57,923 / 59,199 | 43,894 / 142,927 / 186,810 / 188,762 | 0.54 to 0.31 |
+| 32 | 0.965 / 0.955 | 10,371 | 16,280 / 41,417 / 43,153 / 41,420 | 26,426 / 92,518 / 116,041 / 112,445 | 0.62 to 0.37 |
+| 64 | 0.9915 / 0.9887 | 6,781 | 10,404 / 28,561 / 31,236 / 30,745 | 15,423 / 52,646 / 68,165 / 68,583 | 0.67 to 0.45 |
+| 128 | 0.9986 / 0.9979 | 4,638 | 6,170 / 18,486 / 19,806 / 19,823 | 8,690 / 30,542 / 39,901 / 38,741 | 0.71 to 0.51 |
+
+**Verdict, stated plainly: `search_many` is 1.3 to 1.9x a loop of `search()` on one thread and 2.7 to 4.5x at four threads, but it is slower than hnswlib at every ef and thread count (0.31x to 0.71x of its queries per second).** Annex recall is slightly higher at every ef, so this is not a comparison at exactly equal recall. Build: Annex 6.56 s, hnswlib 2.31 s. The goal of docs/SPEED.md (faster than the C++ libraries) is not met.
+
+**Why (the agent's diagnostic run, not in the raw file, so a lead and not a result):** the kernel alone at ef 64 reaches about 9.9k queries/s on one thread and 35.6k on 8 to 16 against hnswlib's 15.4k and 68.6k; the per-query gap is mostly canonical f64 distances that hnswlib does not compute; and `search_many` spends about 19 microseconds per query in serial Python (result building, `mvcc.version`, `_prepare`), which flattens it above 4 to 8 threads. Registered as L46.
+
+**Kernel lock, old vs new** (kernel only, `rwlock_kernel_ab.py`, second version): searches per second at 1 / 2 / 4 / 8 threads, old 12,280 / 10,100 / 10,066 / 9,827, new 12,232 / 24,893 / 47,746 / 45,196. Beside a 5-second continuous writer the old kernel starves readers (8 searches finished, p50 283 ms, p99 1.16 s) and the new does not (4,067 finished, p50 0.79 ms, p99 8.8 ms), at 7% fewer writer keys per second. Idle p50 is 80 microseconds for both; p99 118 old, 140 new, and the new spread reaches 418.
+
+**Also found and fixed:** every kernel function accepted a Fortran-ordered matrix and read its columns as rows (wrong distances, no error; confirmed on the old kernel with `canon_gather`); a matrix that is not C-contiguous is now refused. A panic under the write lock breaks the graph for good (L34 partly done: the collection does not yet rebuild its index on that error). A Rust stress test of callable searches, accessors, writers and plain readers (the interpreter lock played by a mutex) backs R58; a mutant whose read blocks while holding that mutex fails it in 2 s.
+
+**Not verified:** deadlock freedom with the real interpreter lock; a worker panic through the real Python binding; Windows and macOS lock behaviour; CPU of waiting readers beside a running `add_batch`; a rebuild after the L34 refusal; the hnswlib version (no `__version__`); full SIFT 1M (100k used); the loop-of-search recall is over the first 2,000 queries.
+
+
+## R61: a lossless 8-bit skip of exact distances in the layer-0 walk (S5, L43; T112; `kernel/src/lvq8.rs`, `kernel/src/lvq8_search.rs`, `kernel/S5-NOTES.md`): identical answers, 8 to 10% faster at 128 dimensions, about 20 to 30% at 384
+
+Written by a subagent on Opus 5.5 at high effort from a written brief (not a copy of any library's method: the question was whether a stored error radius lets the walk skip an exact distance without changing any answer), and then checked by the owner session: its tests re-run, its benchmark re-run on an idle machine, its proof read for the claims below. The idea comes from the research pass of 2026-12-18 (`RESEARCH_PLAN_2026-12-18.md`, section 1; spike `SPIKE1_2026-12-18/` counted that 79 to 83% of layer-0 evaluations are rejections and that 72 to 78% of all evaluations could be skipped with 8-bit codes and a stored radius).
+
+**What it is:** per row, an 8-bit code with a power-of-two step (so the reconstruction is exact in f64) and a stored, upward-rounded bound `eps >= ||x - x_hat||`; per query, an integer split of the query so the integer part of `q . x_hat` is exact in any summation order. When an expansion starts with the result set full, a neighbour whose lower bound on the canonical distance is at least the current worst is dropped before its exact distance is computed. The original loop rejects exactly those neighbours without changing any state (no heap, no filter call, the visited mark already set), so dropping them is a no-op; `distance_calls` still counts them so the Python differential tests compare equal. Cargo feature `s5`, off by default; traversal mode only (not ACORN, not the upper layers).
+
+**Same answers:** the returned lists, their heap order, `distance_calls` and the filter-callback sequence equal `search_layer_core` on L2, cosine and dot, d = 1..128, ef = 1..128, All/Mask/Callback filters, deleted keys, awkward data (duplicates, constant rows, last-ulp neighbours, grid rows, huge dynamic range, one-outlier rows); every timed run checked 200/200 queries by `(key, f64 bits)` before timing.
+
+**Soundness evidence, and its limit:** 126,000 adversarial (row, query) pairs per metric: a skip at `worst = next_up(canonical)` never fires; with every rounding allowance removed the same pairs give 8,075 unsound skips and the test fails (`margin-removed-demo.txt`). Removing only the gamma factors, or only the KAPPA/TAU term, is not caught (each covers the other on this data), so the proof needs both. The proof is by hand (`kernel/S5-NOTES.md`), not machine-checked, and nobody else has read it yet.
+
+**Owner-session re-check:** `cargo fmt --check` clean, `cargo clippy --all-targets -D warnings` clean with and without the feature, `cargo test --release`: 51 passed / 2 ignored without the feature (as before the work), 62 passed / 4 ignored with it (own target directory, log in the session, not committed).
+
+**Timing** (one core pinned with `taskset -c 3`, 200 queries per pass, 11 alternations, k = 10, M = 16, efConstruction = 200, us per query, medians; paired = median of per-alternation base/skip ratios; machine not idle-gated, drifting 5 to 10%):
+
+| data | ef | skipped | subagent: base / skip (paired) | owner re-run, two runs: paired |
+|---|---|---|---|---|
+| clustered 19,800 x 128, L2 | 32 | 75% | 38.8 / 37.2 (1.06) | 1.065, 1.048 |
+| | 64 | 75% | 62.5 / 58.2 (1.09) | 1.082, 1.099 |
+| | 128 | 77% | 104.6 / 93.0 (1.13) | 1.105, 1.124 |
+| bge-small 20,000 x 384, cosine | 32 | 73% | 89.0 / 68.6 (1.30) | 1.218, 1.183 |
+| | 64 | 74% | 145.8 / 115.6 (1.31) | 1.214, 1.195 |
+| | 128 | 73% | 266.9 / 204.2 (1.34) | 1.263, 1.309 |
+| synthetic 200,000 x 128, L2 (subagent only) | 32 / 64 / 128 | 68 to 70% | 75.7 / 75.6, 98.0 / 91.2, 142.4 / 127.6 | (1.02, 1.08, 1.14) |
+
+Raw logs: `benchmarks/experiments/s5/` (`clustered-run*`, `bge-run*`, `synth200k-run*` by the subagent; `clustered-verify1/2`, `bge-verify1/2` by the owner session, same driver `run_bench.sh` with its target directory swapped). **At ef 64 the skip is 8 to 10% faster at 128 dimensions (the brief's bar was 10%: met only at higher ef) and 20 to 31% faster at 384 dimensions, across both people's runs.** My re-run gave smaller 384-d gains than the subagent's (1.18 to 1.31 against 1.22 to 1.34), so the honest statement is "about 20 to 30%".
+
+**Why so small at 128-d (the subagent's reading, consistent with its arm-C breakdown, not profiled):** the bound pass costs about 31 ns per candidate at 128-d and about 64 ns at 384-d, against exact distances of about 45 ns and 124 ns (worked back from the medians, not measured directly), so skipping three quarters of the exact distances nets about 7 to 9% at 128-d. Each candidate's code is still its own random memory access: the skip saves the other cache lines of the float32 row and the f64 arithmetic, not the first touch. A first version (bound inside `retain`, no prefetch) was slower or level (paired 0.67 to 1.03); prefetching the codes of all fresh neighbours and compacting without a branch is the only change made after seeing numbers, and both versions are recorded.
+
+**Costs and what was not tested:** `d + 32` bytes of extra memory per row (+31% at 128-d, +27% at 384-d). Not tested: SIFT, 1M rows, a CPU without AVX2, several threads, the Python suite with the feature on, ACORN and the upper layers (no skip there). Registered as L47; L43 updated.
+
+**Not a conclusion:** the gain is real and the results are identical, but a 128-d gain of about 9% for 31% more memory does not justify making it the default; at 384 dimensions it may. The decision needs SIFT, a 1M-row run and an independent read of the proof.
+
+
+## R62: `recall_report` on real embeddings (L48; T111; `src/annex/recall.py`, `benchmarks/experiments/perf/recall_report_bge20k.py`)
+
+The recall of ANNEX's graph search on 20,000 bge-small embeddings (384-d, cosine; the rows of `bge20k.f32` exported from the LongMemEval embedding set, 200 held-out queries drawn from the same file), default graph (M = 16, efConstruction = 200), k = 10, measured against the engine's certified exact answer on one snapshot. Interval: 95% percentile bootstrap over the 200 queries, 2,000 resamples, seed 1. Each report verified by `verify_recall_report` including the repeated measurement.
+
+| ef | recall@10 | 95% interval | worst query | queries with full recall |
+|---|---|---|---|---|
+| 16 | 0.9530 | [0.9380, 0.9665] | 0.3 | 150 / 200 |
+| 32 | 0.9815 | [0.9740, 0.9880] | 0.7 | 172 / 200 |
+| 64 | 0.9955 | [0.9920, 0.9985] | 0.8 | 192 / 200 |
+| 128 | 0.9980 | [0.9960, 0.9995] | 0.9 | 196 / 200 |
+
+Each report also carries the graph coverage of its snapshot (T114): 20,000 of 20,000 visible rows reachable from the entry point, and the digest over them equals the certificate's scope digest. The reports were regenerated after that section was added; recall, intervals and per-query counts came out identical, as they must. Raw reports (per-query counts, query digest, snapshot, scope digest, coverage): `benchmarks/experiments/perf/recall-bge20k-ef{16,32,64,128}.json`. **Independent check:** `recall_report_bge20k_cross.py` recomputes the ground truth with a NumPy float64 brute force that uses no engine code and the approximate answer with a plain `search`; at ef 16 the per-query found counts equal the report's for all 200 queries (sum 1,906 of 2,000). Each report took 6.4 to 6.7 s (200 certified exact scans over 20,000 x 384 plus 200 graph searches), one run each, not timed for comparison.
+
+**What this is not:** the recall of other queries (the interval resamples these 200), a comparison with any library, or a measurement of cost. The tail is the news the mean hides: at ef 64 the mean is 0.9955 yet the worst query found 8 of its 10 and 8 of 200 queries missed at least one. Unit tests: 35 (`tests/test_recall_report.py`, against a brute-force oracle written in the test, three mutants caught: ground truth taken from the approximate answer, summary not recomputed, report edited after signing) and 9 (`tests/test_cli_recall.py`).
+
+
+## R63: does reciprocal-rank fusion rank the evidence below a single retriever? (L12; T115; `benchmarks/experiments/longmemeval/fusion_tax.py`)
+
+The question comes from a 2026 paper on a "fusion tax" (IEEE Access, seven BEIR corpora, five dense encoders; read in full text on 2026-12-18 after this measurement was first written from its abstract). It defines the tax per query as the better of BM25 and dense nDCG@10 minus the fused nDCG@10, counted when strictly positive (its Section III-B), and reports two references: against the per-query oracle, interpolation (alpha 0.7) hurts 12.8 to 48% of queries and RRF 20 to 40%; against always-dense, which is what a practitioner can deploy, interpolation hurts 8 to 21% and RRF 15 to 33%, with RRF net negative against dense on five of the seven corpora. The 13 to 48% range quoted earlier in this repository's notes belongs to interpolation against the oracle, not to RRF. ANNEX's hybrid search is RRF, so it was asked of ANNEX's own labels: the harness of R19 (`lme.py`), the same 470 answerable LongMemEval-S questions (dataset SHA-256 `d6f21ea9...`), flat index, `BAAI/bge-small-en-v1.5`, one record per turn, with dense, BM25 and hybrid rankings scored per question. The embeddings come from the harness's own cache (`CachedEmbedder` reads it and raises on a miss, so no text can silently be embedded differently). Metrics as in R19 (checked against the benchmark's `eval_utils.py` in R19).
+
+**The numbers reproduce R19.** Means over the 470 questions: session recall_any@5 dense 0.985, BM25 0.953, hybrid 0.987; @10 0.985 / 0.970 / 0.994; turn nDCG@10 0.647 / 0.638 / 0.677: R19's table, to three digits.
+
+**Unweighted RRF (the default), counts of questions:**
+
+| metric | mean dense / BM25 / hybrid | hybrid below dense | hybrid above dense | hybrid below the better of the two (that question) | equal |
+|---|---|---|---|---|---|
+| session recall_any@5 | 0.985 / 0.953 / 0.987 | 3 | 4 | 3 (0.6%) | 466 |
+| session recall_any@10 | 0.985 / 0.970 / 0.994 | 1 | 5 | 2 (0.4%) | 467 |
+| session nDCG@10 | 0.737 / 0.565 / **0.687** | **308 (65.5%)** | 134 | 333 (70.9%) | 27 |
+| turn nDCG@10 | 0.647 / 0.638 / 0.677 | 109 (23.2%) | 188 | 198 (42.1%) | 209 |
+
+At the resolution of recall_any (0 or 1) there is almost no tax: the evidence is inside the top 5 or 10 sessions about as often with hybrid as without. On session nDCG@10 there is one, and it is large: hybrid is 0.050 below dense (paired interval over questions [-0.062, -0.038]) and below it in every question type (knowledge-update 0.731 against 0.773, multi-session 0.706 / 0.766, single-session-assistant 0.882 / 0.915, single-session-preference 0.443 / 0.558, single-session-user 0.643 / 0.698, temporal-reasoning 0.637 / 0.672). On turn nDCG@10 the same hybrid is above dense (+0.030, [+0.006, +0.053]). So whether RRF "taxes" ANNEX depends on the unit scored: it does at session level and not at turn level. Counted the paper's way (strictly below), ANNEX's RRF is below the better single retriever on 70.9% of questions by session nDCG@10 and below dense alone on 65.5%, against the paper's 20 to 40% and 15 to 33% for RRF on BEIR; turn nDCG@10 gives 42.1% and 23.2% (many ties); recall_any gives 0.4 to 0.6%. These are different corpora, a different unit (a session is a set of turns, scored after widening the cut-off until k distinct sessions are covered) and one embedder, so the numbers say that the tax exists here and is at least as large, not that the paper's range is reproduced.
+
+**A weight toward dense removes the session-level loss** (the engine's `weights=(dense, lexical)`, which the scoped layer does not expose, so the script injects it at `Collection.search`; the unit weights reproduce the default exactly):
+
+| weights dense:lexical | session nDCG@10 | hybrid minus dense, paired [95%] | turn nDCG@10 | hybrid minus dense, paired [95%] | session recall_any@10 |
+|---|---|---|---|---|---|
+| dense alone | 0.7369 | 0 | 0.6472 | 0 | 0.9851 |
+| 1:1 (default) | 0.6869 | -0.0500 [-0.0616, -0.0382] | 0.6770 | +0.0298 [+0.0061, +0.0531] | 0.9936 |
+| 2:1 | 0.7276 | -0.0093 [-0.0167, -0.0014] | 0.6791 | +0.0319 [+0.0133, +0.0504] | 0.9957 |
+| 3:1 | 0.7410 | +0.0041 [-0.0019, +0.0099] | 0.6814 | +0.0342 [+0.0177, +0.0498] | 0.9936 |
+| 5:1 | 0.7461 | +0.0092 [+0.0053, +0.0135] | 0.6707 | +0.0235 [+0.0107, +0.0366] | 0.9894 |
+| 1:2 | 0.6528 | | 0.6777 | | 0.9936 |
+
+Raw per-question scores and the counts: `benchmarks/experiments/longmemeval/fusion-tax-bge-small*.json` (`-w2-1`, `-w3-1`, `-w5-1`, `-w1-2`); tables from `fusion_tax_table.py`, `fusion_tax_paired.py`. Interval: 4,000 resamples of the questions, seed 0.
+
+**What this does not show.** The weights were swept on the same 470 questions they are scored on, so the picture "about 3:1 to 5:1 toward dense is better here" is a hypothesis to test on held-out questions and a second embedder, not a tuned default; five weightings were tried and the best was not chosen by a held-out set. One embedder, one dataset, one metric family. The cause was not investigated (a guess, untested: session-level scoring widens the cut-off until k distinct sessions are covered, which rewards rankings that spread across sessions). The default is unchanged. Registered in L12.
+
+### R61 addendum: independent soundness review of S5 (Opus 5.5, high effort, a fresh agent that had not seen the author's reasoning), and a defect it found
+
+The review was asked to break the claim, not to confirm it (brief in the session record; a first attempt on Fable 5.2 failed to start because the account has no credits for it, so the review ran on Opus 5.5). It re-derived each step of `kernel/S5-NOTES.md` from `lvq8.rs`, built its own adversarial generators (different random source), ran the author's tests, and wrote differential searches. What it reported, and what I checked myself:
+
+- **Author's suite on its copy:** 62 passed, 4 ignored (mine: the same counts, R61).
+- **Bound soundness, its own generators:** 3 seeds of 558,915 (row, query, metric) pairs over 36 dimensions from 1 to 65,536 (exact power-of-two grids, rows nudged by a few ulps, subnormal and f32::MAX rows, constant, zero and one-hot rows, queries on grid points and at 7 scales from 1e-44 to 3e38), worst values at the canonical distance, one and two ulps above it and 1e-15 and 1e-12 above: **0 unsound skips**, about 53,000 skipping at exactly worst = canonical. Exact rational check (Python Fractions) that the canonical f64 sum is at least F times the exact squared distance, 212 cases up to d = 4096: at most 10% of the allowance used. Every step of the proof held for finite inputs; the integer dot cannot overflow for any d up to 2^20.
+- **Differential search against `search_layer_core`:** 15,120 random layers (d 1 to 4096, duplicate and self-loop adjacency, deleted keys, three filter kinds, ef 1 to 50, a query equal to a row, rows with norms to 3e38) and the public `Graph::search` against `search_lvq8` at d 129, 257, 768, 2048: lists, `distance_calls` and callback order identical, 236,519 and 10,706 skips taken.
+- **How strong its tests were:** with every allowance removed 36,713 unsound skips; with only the gamma factors removed (KAPPA kept) 742; with KAPPA, TAU or the directed rounding removed, none. So no test of mine, the author's or the reviewer's shows that KAPPA, TAU or the directed rounding are needed; for those the proof is the only support.
+- **Defect (reproduced by me):** a matrix holding a NaN, or an infinity under cosine or dot (inf times 0 is NaN), made the skipping search return a different answer. L2, d = 1, q = [-7], rows [6, -8, NaN, -5], ef = 1: plain `[(4.0, 3)]`, skipping `[(NaN, 2)]`. The bad row itself never skipped, as the notes said, but its NaN distance was pushed into the result set, the pop removed a finite maximum and `worst` became NaN, so every later neighbour passed `dd >= NaN == false`, including one the skip had correctly dropped against the earlier worst. The engine's Python ingestion rejects NaN and infinity (`validate_vector`, `coerce_vectors`; I did not audit every path), but the kernel itself does not, and 3 of 1,000 searches differed through the public API on a matrix with three NaN rows.
+- **Fix:** `Lvq8` records whether every value of the matrix is finite and `skip` is false for every row of one that is not. Two new tests (`a_nan_row_anywhere_switches_the_skip_off_for_the_whole_matrix`, the reviewer's reproducer; `an_infinite_row_switches_the_skip_off_for_cosine_and_dot`, 120,000 random small cases) **fail with the guard removed and pass with it**. With the fix: `cargo fmt --check`, `clippy -D warnings` (default and `s5`) clean; `cargo test --release` 51 passed and 2 ignored (default), 64 passed and 4 ignored (`--features s5`).
+- **Not checked by the review or by me:** AVX-512, non-x86 and the scalar gather path inside a search (the machine takes AVX2); every Python ingestion path; `search_lvq8` does not verify that the codes belong to the data passed (a code left stale by an overwrite would skip unsoundly) and always uses the plain layer walk, so it is not a drop-in for the ACORN path. These are registered in L47. The speed figures of R61 were measured before the fix; the added check is one boolean test per skip attempt and was not re-timed.
+
+### R63 addendum: the weight chosen on held-out questions (`fusion_tax_heldout.py`, `fusion-tax-heldout.txt`)
+
+The same 470 questions, now with the weight chosen on training folds and scored on questions it never saw: stratified 5-fold over the six question types, repeated 200 times with seed 0, choosing among 1:1, 2:1, 3:1 and 5:1 by the sum of session and turn nDCG@10 on the training folds. Read from the per-question scores of R63; no retrieval was re-run. Held-out means: dense alone session 0.7369, turn 0.6472; unweighted 1:1 session 0.6869, turn 0.6770; **chosen weight session 0.7410, turn 0.6811**. The training folds chose 3:1 in 993 of 1,000 folds and 5:1 in 7, so the choice is stable on this data. Held-out chosen minus dense: session +0.0041 (a tie: the paired interval of R63 for 3:1 is [-0.0019, +0.0099]), turn +0.0340 (clear); chosen minus 1:1: session +0.0541, turn +0.0041.
+
+What this does and does not show: the folds are of one dataset and one embedder (bge-small), questions of one benchmark, so it removes the overfitting of picking a weight on the questions it is scored on, and nothing else. It does not show the same weight is right for another embedder, a stronger dense model or another corpus; at such a point the lexical stage may deserve more weight. The default of `weights=(1, 1)` is unchanged: moving it changes every hybrid result and every hybrid certificate's definition, which is the owner's decision (L12).
+
+## R64: one norm instead of three in `Collection._prepare` (S3 part, L42; T116; `benchmarks/experiments/perf/prepare_ab.py`, `prepare-ab-2026-12-18.txt`): bit-identical output, 1.3x faster for vectors that are not unit length, no measurable change for vectors that already are
+
+`_prepare` ran the norm of a cosine vector three times (the zero-and-range check, the unit test in float64, and the normaliser) and copied the vector to float64 twice. `checked_norm` now checks once and hands the float32 norm array to the normaliser (`normalize_checked`), and the float64 copy is made once. The norm stays an array of the vector's dtype: a float64 scalar in its place makes a float32 query float64 (the dtype trap the S3 note in `docs/SPEED.md` records).
+
+Correctness: `tests/test_prepare_fused.py` compares the engine's `_prepare` with a frozen copy of the old logic, bit and dtype and shape, and the message of every refusal, over 400 random vectors per metric (scales 1e-6 to 1e6), 300 vectors at seven points around the unit tolerance (1 +- 2e-7, +-2.4e-7, +-2.5e-7, 3e-7) and the refused cases (zero, below the floor, overflowing norm, squares overflowing or underflowing). Two mutants fail it: dividing by a float64 scalar, and removing the overflow check. Mypy and ruff clean.
+
+Timing (alternating rounds, 11 rounds of 20,000 calls, `taskset` on one core, per-call microseconds, medians; the machine was shared with reading agents, so the unit-length rows swing widely):
+
+| dim | input | old | new | old/new median (min, max over rounds) |
+|---|---|---|---|---|
+| 64 | not unit length | 10.17 | 7.78 | 1.301 (1.125, 1.406) |
+| 64 | already unit | 8.13 | 7.40 | 1.066 (0.689, 1.242) |
+| 384 | not unit length | 12.26 | 9.27 | 1.326 (1.228, 1.512) |
+| 384 | already unit | 8.42 | 8.55 | 0.985 (0.694, 1.852) |
+
+So the gain is 2.4 to 3.0 microseconds on the path that normalises, and none that can be told from noise on the path that does not (embedding models mostly emit unit vectors, so that is the usual case). One engine search is about 184 microseconds (R55), so this is about 1% of a call for a non-unit query. It does not move the S3 target (1.7x to 1.2x of the bare kernel); `_to_hit` and the planner wrapper are the larger shares (`docs/SPEED.md`) and were not touched.
+
+## R65: flat graph (every node on layer 0) against the hierarchy, bge-small 20,000 x 384, cosine (research plan step 2, from "Down with the Hierarchy"; T117; `benchmarks/experiments/perf/flat_vs_hier.py`, `flat-vs-hier-bge20k.txt`, `.json`): the same recall and the same build time; nothing to gain at this size
+
+Both graphs are built by the native backend from the same 20,000 rows in the same order with M = 16, ef_construction = 200 and seed 42; the flat one sets `level_multiplier` to 1e-9 so every drawn level is 0 (`levels` 1 against 5, average layer-0 degree 25.3215 against 25.3218). Recall@10 is the signed recall report of R62 against the certified exact answer (200 held-out queries, seed 1); time is 200 single-thread `search` calls per round, 7 rounds alternating the order, one pinned core, medians; distance calls are the kernel's counter per query.
+
+| ef | recall hierarchy | recall flat | us per query hierarchy | flat | flat / hierarchy | distance calls hierarchy | flat |
+|---|---|---|---|---|---|---|---|
+| 16 | 0.9530 | 0.9515 | 139.8 | 124.2 | 0.889 | 405 | 404 |
+| 32 | 0.9815 | 0.9815 | 204.8 | 212.5 | 1.038 | 619 | 614 |
+| 64 | 0.9955 | 0.9960 | 270.4 | 254.5 | 0.941 | 1,008 | 995 |
+| 128 | 0.9980 | 0.9980 | 433.6 | 411.9 | 0.950 | 1,671 | 1,649 |
+
+Build: 11.5 s hierarchy, 11.7 s flat. Reading: the claim that a flat graph matches the hierarchy on high-dimensional data holds here (recall equal to within 0.0015, 1 to 2% fewer distance evaluations at ef 32 to 128). The time column swings from 0.89 to 1.04 and does not order the two (other jobs were running on the machine, readers of the research notes), so no speed difference is claimed. The graph's resident memory (`memory_bytes`) is reported equal by the engine, which means the figure does not count the upper layers separately; the saving would be about 1/16 of the nodes' adjacency lists. What a flat graph would still buy ANNEX, and this run does not measure, is a simpler certified transcript (one layer, no descent) and the removal of the level draw from the build's determinism contract. Scope: one dataset, one embedding model, 20,000 rows, the native backend, M = 16; not run at 1M rows, on low-dimensional data (where the paper says hubs matter less) or with filters. The default is unchanged.
+
+## R66: filtered search on real embeddings, recall and chosen plan by selectivity (ACORN, JAG; T118; `benchmarks/experiments/perf/filtered_recall_bge20k.py`, `filtered-recall-bge20k.txt`, `.json`): recall 0.9975 or better in every case, because the planner scans exactly below about 20% selectivity; the price is time, not recall
+
+bge-small 20,000 x 384 cosine, 200 held-out queries, k = 10, native graph, M = 16. Two integer attributes in [0, 1000): `s`, independent of the vectors; `p`, the percentile of the row's projection on the first principal direction (a filter `p < N` selects a region of the space, so for a query inside it the filter agrees with similarity and for one far from it the filter fights similarity). Filter `{attr: {"$lt": N}}`, selectivity N/1000. Recall is the signed report of R62 under the same filter, against the certified exact answer; the plan is read from each result.
+
+| selectivity | rows matching | plan chosen (ef 64, 200 queries) | recall@10 ef 64 (attribute s / p) | at ef 128 (s / p) |
+|---|---|---|---|---|
+| 0.5 | 10,000 | graph, filtered walk | 0.9975 / 0.9980 (worst query 0.9 / 0.8) | 0.9985 / 0.9990 (plan: graph) |
+| 0.2 | 4,000 | graph, filtered walk at ef 64; exact scan at ef 128 | 0.9985 / 0.9995 | 1.0000 / 1.0000 (exact scan) |
+| 0.1 and below (0.05, 0.02, 0.01, 0.001) | 2,000 down to 20 | exact scan, all 200 queries | 1.0000 | 1.0000 |
+
+Intervals (95%, over the 200 queries) are [0.9950, 0.9995] at the lowest recall cell and [1.0000, 1.0000] where the plan is an exact scan (exact by construction). No attribute-correlation effect shows at these selectivities: the walk's recall is as high with `p` (correlated with the space) as with `s`. The graph is used only at selectivities where the filtered walk is cheaper than a scan by the planner's cost model, and there it measured well.
+
+Time per query (microseconds, one pinned core, 200 queries once per cell; the machine was shared with reading agents, so only the order of magnitude is claimed): filtered graph walks (selectivity 0.5, and 0.2 at ef 64) took 740 to 4,040 (one cell, `p` at 0.2, is 4,040; its neighbours are 1,290 to 1,680), scans at 0.2 and 0.1 took 1,080 to 2,430, scans at 0.05 and below took 130 to 540, against about 270 for an unfiltered graph query at ef 64 (R65). So a filtered query at 10 to 50% selectivity costs roughly 3 to 15 times an unfiltered one here, with wide scatter, and the exact scan, which is what keeps recall at 1.0 in the middle range, is where the time goes.
+
+Scope and what this does not show: one dataset and one embedding model; one filter clause on one integer attribute (no `$or`, `$not`, several attributes or text); the native graph; ef 64 and 128; N = 20,000. A scan costs linearly in the rows the filter keeps, so at 1M rows a 10% filter is a scan of 100,000 rows and the 1 to 2 millisecond figures above become tens of milliseconds; that case was not run (registered as L52). Findings of the graph readers that this run does not test: ACORN's own numbers are for an unpruned layer 0 while ANNEX's graph is pruned (ACORN section 5.3, Fig. 12) and no row here compares the two.
+
+## R67: recall and reachability under 20 cycles of erase-and-reinsert of 5% of the rows, bge-small 20,000 x 384, cosine (graph reader finding 1; T119; `benchmarks/experiments/perf/churn_recall_bge20k.py`, `churn-recall-bge20k.txt`, `.json`): recall does not drift measurably, but one row became unreachable at cycle 14 and stayed so
+
+Each cycle erases a random 1,000 rows with `erase_many` (the nodes leave the graph) and writes the same 1,000 vectors back under the same ids, so the exact answers never change and any change in recall is the graph's. After each cycle: signed recall@10 at ef 64 against the certified exact answer (200 held-out queries, seed 1), the coverage check of R62 (rows reachable from the entry point on layer 0), the average layer-0 degree and the distance calls per query. Native graph, M = 16, one pinned core.
+
+- Recall@10: 0.9955 [0.9920, 0.9985] before any churn; between 0.9915 and 0.9965 in every later cycle (mean 0.9944 over cycles 1 to 20); 0.9945 [0.9910, 0.9975] after cycle 20. The lowest point, cycle 13, is 0.9915 [0.9865, 0.9955]; its interval overlaps the one before churn, and recall returned to 0.9945 by cycle 20. Queries with full recall: 192 of 200 before, 185 to 194 after. So this run shows no drift that its resolution can see; it is one seed, one dataset, 20 cycles, random 5% erasures.
+- Distance calls per query: 1,008 before, 955 to 1,025 after (down 5% by cycle 20, which goes with the degree change below).
+- Average layer-0 degree: 25.32 before, 28.86 after cycle 1, 30.7 from cycle 4 on and flat to cycle 20. The step is the build path, not a drift over cycles: the first build is `upsert_many` through the bulk builder, the reinsertions are smaller batches, and R51 already records that the one-at-a-time graph differs from the batch graph. I did not isolate this, and I have not shown that the higher degree is harmless beyond the recall figures above.
+- **Reachability: 20,000 of 20,000 rows through cycle 13; 19,999 of 20,000 from cycle 14 to cycle 20.** The coverage check names no row missing from the graph (missing = 0) but counts one visible row that no walk from the entry point reaches on layer 0 (it still appears in exact scans and certificates). Such a row can never be returned by the graph search, whatever the ef; it costs recall only for queries whose answer includes it. I did not record which row it is, whether it was one of the erased-and-reinserted rows, or whether it stayed the same row from cycle to cycle (the run stores counts, not ids); that is the first thing to find. The cost on this run is bounded by what the recall column shows after cycle 14 (0.9920 to 0.9945), which is not separable from the earlier cycles.
+
+**Which row (second run, same seed, coverage only: `churn_find_unreachable.py`, `churn-find-unreachable.txt`, `.json`; it reproduces the cycle-14 onset exactly):** document `r4092` (key 4092), from cycle 14 to cycle 20. It was never erased or reinserted in any cycle (`erased_and_reinserted_in_cycles` is empty), it is on layer 0 only, it has 32 outgoing links and 0 incoming links from any other node. So the cause is on the neighbours' side: when an erased row is detached, every node that linked to it has its links re-selected with the insertion heuristic (`detach` in `kernel/src/graph.rs`, a port of `_detach`), and a re-selection can drop an existing link to a node that has no other inbound link. The entry point changed at cycle 8 (13074 to 4350, when the previous one was erased); that is not the cause of this row (it was reachable until cycle 13). Whether ordinary inserts can orphan a row the same way, without any erasure, is a hypothesis I have not tested (the fresh 20,000-row build had no unreachable row).
+
+Scope: one dataset, one embedding model, one churn seed, 5% per cycle; the graph is never rebuilt; no deletions without reinsertion; not run on the pure-Python graph, at 1M rows, or with filters. The graph papers' prediction (FreshDiskANN Fig. 3) is that the repair prune rule decides whether recall drifts under churn; this run does not vary the rule, so it neither confirms nor refutes that.
+
+## R68: repairing unreachable rows by reinsertion (`repair_graph`, T120, L53; `benchmarks/experiments/perf/churn_repair_bge20k.py`, `repair_sweep.py`, `churn-repair-bge20k.txt`, `.json`, `repair-sweep.json`): it fixes the churn case and all but one small case, and it is not guaranteed
+
+`repair_graph` inserts again every visible row no layer-0 walk reaches, for up to 5 rounds, through `relink`, which detaches the node and rebuilds its links from the vector already stored without writing the store (the first version called `add` again; see the review addendum below, which the figures here were re-run after).
+
+- **The R67 damage.** Replaying the same 20 cycles: before, 19,999 of 20,000 reachable (`r4092`); the call took 0.14 s, 1 round, 1 reinsertion; after, 20,000 of 20,000. The certificate scope digest is identical before and after; recall@10 at ef 64 is 0.9945 [0.9910, 0.9975] both times (none of the 200 queries' answers is affected, so this run cannot show a recall gain). On the already covered graph the call took 0.07 s, which is the walk itself. One timing each, one pinned core.
+- **Small graphs** (6 shapes, n 12 to 200, m 2 to 4, 150 seeds each, 900 graphs). Fresh builds, no erasure: 149 of 900 had an unreachable row; 146 were fixed in 1 round, 1 in 2, 1 in 3, and **1 was not fixed** (n 40, m 2, seed 80, row `d38`: still unreachable after 100 rounds). After erasing rows from the repaired graphs: 23 of 900 had one, all fixed in 1 round.
+- **So there is no guarantee.** A neighbour-selection rule that rejects a back-link once rejects it again for the same neighbourhood; the call reports such rows in `remaining`. A guarantee needs a forced link, which means a new operation in both graph backends (not built).
+
+Scope: m = 2 to 4 is far below the default M = 16; no build at M = 16 had an unreachable row here except through churn (one seed, one dataset). The repair lasts for the life of the process: a reopen rebuilds the graph from the store. It draws new node levels from the index's generator, so later inserts build a different graph than without it; that is why it is an explicit call.
+
+### R68 addendum: independent review (Opus 5.5) and what it changed
+
+Held, on exact (`float32`) collections: vector bytes, versions, certified answers and certificates unchanged over 120 graphs per backend and three metrics; 45 s per backend of concurrent searches, writes, erasures and forced repairs with no wrong certified top-1 and no erased row returned.
+
+Found and fixed, each with a test that failed first:
+- On a codes-only PQ collection the first version re-encoded the decoded vector and could change stored codes (150 of 150 rows on tightly clustered data) and therefore exact answers. Repair now never writes the vector store.
+- In the Python graph a failure between detaching and inserting left the row out of the graph, and the next repair reported nothing to do. Repair now covers rows that are not nodes at all.
+- A fresh codes-only PQ collection refused its second write and failed any search until reopened (older than this work): reads ignored the pending copies held until the quantiser trains. Fixed as T121.
+
+Found and not fixed:
+- On m = 2 graphs under churn, reinsertion cut off a row that had been reachable in 14 of 120 graphs, and 40 of 120 still had rows in `remaining`; "all but one" above is a statement about the sweep's graphs, not about churned m = 2 graphs. The number of cut-off rows never rose, and `remaining` lists them.
+- Rows only an open snapshot still sees are neither repaired nor reported.
+- A `KeyboardInterrupt` at the wrong line of `Collection._rewriting` (existing code, shared with erasure and rebuild) can leave the rewrite depth or epoch inconsistent (L54; fixed afterwards as T122, with a test that interrupts every line).
+- `repair_graph` is refused only for a broken collection; there is no separate read-only or follower state on a `Collection`.
+- Not checked by the review: authority-scoped callers, hybrid search and rebuild racing a repair, PQ under concurrency, real memory exhaustion, multi-node replication, lock hold time on large collections.
+
+## R69: the lossless 8-bit skip wired into the engine (T123, L43, L47; `ANNEX_S5=1` with a kernel built with `--features s5`; `benchmarks/experiments/perf/s5_engine_ab.py`, `s5-engine-ab.json`/`.txt`, `s5-engine-ab-2.json`/`.txt`): identical answers, about 1.1 to 1.4x the query speed at 384 dimensions, nothing measurable at 128
+
+The graph now keeps its own codes: built when the index is created, updated by `add` and `add_batch`, wiped by `purge`, and dropped (never silently kept) when a write or an erasure fails. Off by default.
+
+| data (20,000 rows) | paired speed-up, run 1 | run 2 | exact distances skipped |
+|---|---|---|---|
+| bge-small 384-d, cosine | 1.14x to 1.38x | 1.16x to 1.36x | 63 to 69% (of 619 to 1,671 evaluations a query) |
+| clustered 128-d, L2 | 0.93x to 1.05x | 0.91x to 1.15x | 29 to 47% |
+
+`search` and `search_many`, ef 32, 64 and 128; alternating on/off runs; every answer identical. The machine was unsteady (single ratios ran from 0.37 to 2.7 within a condition, and absolute times are not comparable across rows), so only the medians of paired ratios mean anything and no single cell is precise. Not measured: SIFT, 1M rows, the book's embedding sets, several threads.
+
+Cost: the codes add d + 32 bytes a row (R61).
+
+### R69 addendum: independent review (Opus 5.5)
+
+It could not make a coded search differ from an uncoded one through `Collection` (7.0 million kernel comparisons, about 26,000 collection-level cases, 2,839 checks under concurrent writes, more than 5,000 injected interrupts).
+
+Found and fixed, each with a test: a graph lock left broken by a panic kept the codes while the erasure still reported itself verified; a kernel panic was hidden behind "graph is broken".
+
+Found and not fixed (in L47): overwriting an existing key directly on the index class (not reachable through `Collection`, which always uses new keys) has a window where a concurrent search reads the old code; a rejected direct `add` (wrong width) turns the codes off for that index's life; NaN rows fed straight to the index class panic the kernel's result sort, with or without codes (`Collection` refuses NaN). Not examined by the review: the bound's proof, fuzzing with non-finite values, replication faults, CPUs without AVX2, large data.
+
+## R70: rejected design for derived erasure, direct links walked at erase time (T125, L55; review by Opus 5.5 at high effort)
+
+The first draft stored on each derived record its direct sources and the version stamp of each, and an erasure walked
+those links through every stored version. Its own tests and a randomised model test passed. An independent review
+broke it with scripts:
+
+- A link lived only inside the content it described. Once a record in the middle was deleted or rewritten and then
+  vacuumed, compacted or reopened, the chain was cut, and a summary of a summary survived an erasure that reported
+  `verified`. Two replicas, one restarted, disagreed.
+- A restored backup applied the journaled ids but not the links, so derived data came back, and an innocent earlier
+  record that shared a cascaded id was dropped.
+- A client could filter on the link fields and read, character by character, ids in scopes it could not read.
+- A link took the version current at write time, not the one the writer had read.
+
+Replaced by storing the whole ancestry on each record at write time, so an erasure is one intersection test per stored
+version and depends on nothing in between. The price is the ids carried by each record (at most 10,000) and possible
+over-erasure when a source is named without the version read. The review's scripts no longer find a survivor or the
+leak; its model test, with batches, ran 191 random histories with no survivor, leftover byte, error or unverified
+receipt. No timing was done.
+
+### R70 addendum: the replacement, reviewed again (same reviewer)
+
+No survivor and no over-erasure in 405 live erasures and 488 restores without a crash. With crashes and a hostile
+caller it found: recovery journaled the cascaded ids, so a later open erased older innocent records that had shared
+one; a crash in a restore left the erased record readable for good (the second half predates this work); a rolling
+summary written twice in one batch lost its ancestry; one batch could cost minutes of lock time and gigabytes; a
+damaged use log stopped the collection opening. All are fixed, each with a test that failed first except the
+restore crashes at two of three points, which were already safe. Left open by choice and recorded in L56: an
+unversioned link can be steered by whoever rewrites a shared source.

@@ -37,6 +37,7 @@ from .certify import (
     certificate_filter,
     count_field,
     number_field,
+    read_scope,
     scope_digest,
 )
 from .query.filter import compile_filter
@@ -193,12 +194,13 @@ def _rows(col: Collection, cert: dict[str, Any], confine: dict | None):
     filt = compile_filter(cert.get("filter"))
     cfilt = compile_filter(cert["lexical"].get("corpus_filter"))
     fence = compile_filter(confine) if confine else None
-    corpus: list[tuple[str, int, str]] = []
-    cands: list[tuple[str, int]] = []
-    keys: dict[str, int] = {}
-    with col._lock:
-        for key, ver in col._versions.items():
-            if not (ver.born <= snap < ver.dead) or not ver.text:
+
+    def scope(items: list[tuple[int, Any]]):
+        corpus: list[tuple[str, int, str]] = []
+        cands: list[tuple[str, int]] = []
+        keys: dict[str, int] = {}
+        for key, ver in items:
+            if not ver.text:
                 continue
             if fence is not None and not fence.predicate(ver.metadata):
                 continue
@@ -208,7 +210,9 @@ def _rows(col: Collection, cert: dict[str, Any], confine: dict | None):
             keys[ver.doc_id] = int(key)
             if filt.is_trivial or filt.predicate(ver.metadata):
                 cands.append((ver.doc_id, int(ver.born)))
-    return corpus, cands, keys
+        return corpus, cands, keys
+
+    return read_scope(col, snap, scope)
 
 
 def check_lexical(
@@ -231,6 +235,7 @@ def check_lexical(
         ),
     ):
         return 0
+    recomputed = [r for r in rec if r is not None]  # none is None here: the check above passed
     # bit for bit: the verifier's arithmetic is the engine's (same logarithm), so nothing is left to rounding
     same = all(r == s for r, (_, s) in zip(rec, claimed, strict=True))
 
@@ -248,7 +253,8 @@ def check_lexical(
     check(
         "lexical order",
         all(
-            first(ids[i], rec[i], ids[i + 1], rec[i + 1]) is not False for i in range(len(ids) - 1)
+            first(ids[i], recomputed[i], ids[i + 1], recomputed[i + 1]) is not False
+            for i in range(len(ids) - 1)
         ),
     )
     ties = 0
@@ -258,7 +264,7 @@ def check_lexical(
         if len(claimed) < fetch_k:
             worse = [d for d in scores if d not in got]
         else:
-            last, low = ids[-1], min(rec)
+            last, low = ids[-1], min(recomputed)
             for d, s in scores.items():
                 if d in got:
                     continue
@@ -403,11 +409,10 @@ def export_hybrid_bundle(
     filt = compile_filter(cert.get("filter"))
     cfilt = compile_filter(cert["lexical"].get("corpus_filter"))
     fence = compile_filter(confine) if confine else None
-    rows = []
-    with col._lock:
-        for key, ver in col._versions.items():
-            if not (ver.born <= snap < ver.dead):
-                continue
+
+    def scope(items: list[tuple[int, Any]]) -> list[dict[str, Any]]:
+        found = []
+        for key, ver in items:
             meta = ver.metadata
             if fence is not None and not fence.predicate(meta):
                 continue
@@ -416,7 +421,7 @@ def export_hybrid_bundle(
             in_dense = cert.get("dense") is not None and passes
             if not (in_corpus or in_dense):
                 continue
-            rows.append(
+            found.append(
                 {
                     "id": ver.doc_id,
                     "born": int(ver.born),
@@ -431,6 +436,9 @@ def export_hybrid_bundle(
                     else None,
                 }
             )
+        return found
+
+    rows = read_scope(col, snap, scope)
     return {
         "certificate": cert,
         "query": None if q is None else [float(x) for x in q],

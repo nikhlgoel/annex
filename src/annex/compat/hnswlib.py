@@ -9,7 +9,10 @@ Conventions kept: labels are non-negative integers; ``knn_query`` returns ``(lab
 ``(n_queries, k)``; ``l2`` distances are squared, ``cosine`` is ``1 - cosine similarity``, ``ip`` is ``1 - inner
 product``; asking for more neighbours than exist raises ``RuntimeError``.
 
-Not covered (raise ``NotImplementedError``): ``num_threads`` other than 1 or -1 is accepted and ignored,
+``num_threads`` of ``knn_query`` is the number of kernel threads of the batch (-1 or 0: every core); elsewhere it is
+accepted and ignored.
+
+Not covered (raise ``NotImplementedError``):
 ``replace_deleted`` and ``allow_replace_deleted``, ``get_ef_construction`` and ``get_M`` beyond the values given to
 ``init_index``, and loading an index file written by the real hnswlib (use ``annex.migrate.import_hnswlib``).
 """
@@ -27,6 +30,7 @@ import numpy as np
 
 from ..config import HNSWConfig
 from ..db import Database
+from ..errors import AnnexError
 from ..types import Metric
 
 MARKER = "ANNEX-HNSWLIB-FACADE"
@@ -200,31 +204,29 @@ class Index:
         x = np.atleast_2d(np.asarray(data, dtype=np.float32))
         labels = np.zeros((len(x), k), dtype=np.uint64)
         dists = np.zeros((len(x), k), dtype=np.float32)
-        for i, q in enumerate(x):
-            res = self._coll.search(q, k=k, ef=max(self._ef, k), explain=False)
-            hits = res.hits
-            if filter is not None:
-                # the predicate is evaluated on every live label, then the search is restricted to the ones it allows, so a
-                # selective filter finds its k answers instead of searching a wider list and hoping
-                allowed = [int(lb) for lb in self._labels() if filter(int(lb))]
-                hits = (
-                    self._coll.search(
-                        q,
-                        k=k,
-                        filter={"label": {"$in": allowed}},
-                        ef=max(self._ef, k),
-                        explain=False,
-                    ).hits
-                    if allowed
-                    else []
-                )
-            if len(hits) < k:
+        ef = max(self._ef, k)
+        if filter is None:
+            batch = self._coll.search_many(x, k=k, ef=ef, threads=max(int(num_threads), 0))
+        else:
+            # the predicate is evaluated once on every live label (it does not depend on the query), then the search is
+            # restricted to the ones it allows, so a selective filter finds its k answers instead of searching a wider
+            # list and hoping
+            allowed = [int(lb) for lb in self._labels() if filter(int(lb))]
+            if not allowed:
+                if len(x):
+                    raise RuntimeError(
+                        "Cannot return the results in a contiguous 2D array. Probably ef or M is too small"
+                    )
+                return labels, dists
+            batch = self._coll.search_many(x, k=k, ef=ef, filter={"label": {"$in": allowed}})
+        for i, (ids, scores) in enumerate(zip(batch.ids, batch.scores, strict=True)):
+            if len(ids) < k:
                 raise RuntimeError(
                     "Cannot return the results in a contiguous 2D array. Probably ef or M is too small"
                 )
-            for j, h in enumerate(hits):
-                labels[i, j] = int(h.id)
-                dists[i, j] = self._distance(h.score)
+            for j, (doc_id, score) in enumerate(zip(ids, scores, strict=True)):
+                labels[i, j] = int(doc_id)
+                dists[i, j] = self._distance(score)
         return labels, dists
 
     def _distance(self, score: float) -> float:
@@ -243,7 +245,7 @@ class Index:
                     f"{target} exists and is not an ANNEX-saved index: refusing to replace it"
                 )
             shutil.rmtree(target)
-        shutil.copytree(self._dir, target)  # type: ignore[arg-type]
+        shutil.copytree(self._dir, target, ignore=shutil.ignore_patterns("annex.lock"))  # type: ignore[arg-type]
         (target / MARKER).write_text(f"{self.space} {self.dim}\n")
 
     def load_index(
@@ -257,16 +259,36 @@ class Index:
             raise RuntimeError(
                 "not an ANNEX-saved index (an index file from the real hnswlib is read with annex.migrate.import_hnswlib)"
             )
-        space, dim = marker.read_text().split()
-        if space != self.space or int(dim) != self.dim:
+        fields = marker.read_text(errors="replace").split()
+        if len(fields) != 2 or fields[0] not in _SPACES or not fields[1].isdigit():
+            raise RuntimeError(f"{marker} is damaged: expected 'space dimension'")
+        space, dim = fields[0], int(fields[1])
+        if space != self.space or dim != self.dim:
             raise RuntimeError(
                 f"the saved index is space={space!r}, dim={dim}; this Index is space={self.space!r}, dim={self.dim}"
             )
-        self._dir = tempfile.mkdtemp(prefix="annex-hnswlib-")
-        shutil.copytree(src, self._dir, dirs_exist_ok=True)
-        self._db = Database(self._dir)
-        self._coll = self._db.open_collection("index")
-        self._m = self._coll.config.hnsw.m
-        self._efc = self._coll.config.hnsw.ef_construction
-        self._max = max(int(max_elements), len(self._coll))
-        self._finalizer = weakref.finalize(self, _drop, self._dir, self._db)
+        workdir = tempfile.mkdtemp(prefix="annex-hnswlib-")
+        db: Database | None = None
+        try:
+            shutil.copytree(
+                src, workdir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("annex.lock")
+            )
+            db = Database(workdir)
+            coll = db.open_collection("index")
+            # the marker is a copy of what the collection says: when they differ, one of the two was changed by hand
+            if coll.config.dim != dim or coll.metric is not _SPACES[space]:
+                raise RuntimeError(
+                    f"{src} is damaged: its marker says space={space!r}, dim={dim}; the collection holds "
+                    f"dimension {coll.config.dim}, metric {coll.metric.value}"
+                )
+        except BaseException as exc:
+            _drop(workdir, db)
+            if isinstance(exc, (AnnexError, OSError)):
+                raise RuntimeError(f"{src} is not a readable ANNEX-saved index: {exc}") from exc
+            raise
+        self._dir, self._db, self._coll = workdir, db, coll
+        self._m = coll.config.hnsw.m
+        self._efc = coll.config.hnsw.ef_construction
+        self._max = max(int(max_elements), len(coll))
+        self._deleted = set()  # what was deleted before the save is not in the saved collection
+        self._finalizer = weakref.finalize(self, _drop, workdir, db)

@@ -1,0 +1,4 @@
+before {'label': 'before', 'rows': 20000, 'reachable': 19999, 'unreachable': ['r4092'], 'scope_digest': '66d955b9e31466b0ac65073829195600bc12e845d1b13efac96eaa927a6b6fa4', 'recall': 0.9945, 'lo': 0.991, 'hi': 0.9975}
+repair_damaged {'seconds': 0.1364357160000509, 'unreachable_before': ['r4092'], 'remaining': [], 'rounds': 1, 'reinserted': 1}
+repair_clean {'seconds': 0.07019624499935162, 'unreachable_before': [], 'remaining': [], 'rounds': 0, 'reinserted': 0}
+after {'label': 'after', 'rows': 20000, 'reachable': 20000, 'unreachable': [], 'scope_digest': '66d955b9e31466b0ac65073829195600bc12e845d1b13efac96eaa927a6b6fa4', 'recall': 0.9945, 'lo': 0.991, 'hi': 0.9975}

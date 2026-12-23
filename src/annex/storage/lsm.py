@@ -14,9 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-from ..config import StorageConfig
-from ..errors import CorruptionError
+from ..config import PRIVATE_DIR, StorageConfig
+from ..errors import CorruptionError, DatabaseLockedError
 from ..types import Metadata, Seq
+from ..util.fsmode import private_opener
 from .codec import (
     DIGEST_BYTES,
     Frame,
@@ -70,7 +71,7 @@ class LSMStore:
         erasures: dict[str, Seq] | None = None,
     ) -> None:
         self.dir = Path(directory)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
         self.dim = dim
         self.config = config or StorageConfig()
 
@@ -82,11 +83,17 @@ class LSMStore:
         self._in_txn = False
         #: keyed digests of erased ids -> erasure sequence, until every file is purged and verified
         self._pending: dict[str, Seq] = {}
+        self._cascaded: dict[
+            str, Seq
+        ] = {}  # what a running erasure reaches beyond `_pending`; never durable
         self._salt = b""
         self._recovered_erased: set[str] = (
             set()
         )  # ids dropped while recovering an unfinished erasure
         self._failed: str | None = None  # see `failed`
+        #: set by :meth:`close`. A closed store has given up the directory (its Database released the lock, and
+        #: another may hold it now), so it never writes there again: not a frame, a segment or a manifest.
+        self._closed = False
 
         self.wal = WriteAheadLog(self.dir / "wal.log", sync=self.config.wal_sync)
         try:
@@ -142,10 +149,17 @@ class LSMStore:
         own = self.journal()
         missing = {d: s for d, s in erasures.items() if own.get(d, -1) < s}
         if missing:  # erasures this copy has not performed (a restored backup): perform them now
-            self._journal_append(missing)
             for d, s in missing.items():
                 self._pending[d] = max(self._pending.get(d, 0), s)
+            self._seq = max(self._seq, *missing.values())
+            # the manifest first: once the journal names them, a later open would take them as done
             self._write_manifest()
+            self._journal_append(missing)
+        journaled = self.journal()
+        if (
+            journaled
+        ):  # later writes must be numbered after every erasure, or they would look older than it
+            self._seq = max(self._seq, *journaled.values())
         self._shred_orphans()
 
         for name in self._segments:  # oldest first: later segments overwrite
@@ -231,9 +245,10 @@ class LSMStore:
             self._table[rec.id] = rec
 
     def _erased_before(self, rec_id: str, seq: Seq) -> bool:
-        if not self._pending:
+        if not self._pending and not self._cascaded:
             return False
-        cut = self._pending.get(self.digest(rec_id).hex())
+        d = self.digest(rec_id).hex()
+        cut = self._pending.get(d, self._cascaded.get(d))
         return cut is not None and seq < cut
 
     # ------------------------------------------------------------------
@@ -248,6 +263,11 @@ class LSMStore:
         return self._seq
 
     def _check_usable(self) -> None:
+        if self._closed:
+            raise DatabaseLockedError(
+                f"the store at {self.dir} was closed and no longer holds its database's lock; "
+                "open the collection again through a Database"
+            )
         if self.failed:
             raise CorruptionError(self.failed)
 
@@ -270,6 +290,7 @@ class LSMStore:
         flags = FLAG_TXN if txn else 0
         if rec.deleted:
             return Frame(FrameType.DELETE, rec.seq, encode_delete(rec.id), flags)
+        assert rec.vector is not None  # only a deletion has no vector
         return Frame(
             FrameType.PUT, rec.seq, encode_put(rec.id, rec.vector, rec.metadata, rec.text), flags
         )
@@ -388,7 +409,27 @@ class LSMStore:
     # ------------------------------------------------------------------
     # flush / compaction
     # ------------------------------------------------------------------
-    def flush(self) -> str | None:
+    def every_metadata(self) -> Iterator[tuple[str, Metadata, Seq]]:
+        """``(id, metadata, seq)`` of every record in memory, a segment or the log, shadowed versions included."""
+        for held in (self._table, self._memtable):
+            for rec in held.values():
+                if not rec.deleted:
+                    yield rec.id, rec.metadata, rec.seq
+        for name in self._segments:
+            for entry in Segment(self.dir / name):
+                if not entry.deleted:
+                    yield entry.id, entry.metadata, entry.seq
+        for frame in self.wal.replay():  # a version overwritten before a flush is only here
+            if frame.type is FrameType.PUT:
+                rid, _vec, meta, _text = decode_put(frame.payload)
+                yield rid, meta, frame.seq
+
+    def drop_shadowed(self) -> None:
+        """Leave no replaced or deleted version in any file: flush, compact fully, shred what is replaced."""
+        self.flush(shred=True)
+        self.compact(shred=True)
+
+    def flush(self, *, shred: bool | None = None) -> str | None:
         """Persist the memtable as a new immutable segment, then rotate the WAL."""
         if not self._memtable:
             return None
@@ -401,12 +442,12 @@ class LSMStore:
         self._segments.append(name)
         self._memtable.clear()
         self._write_manifest()
-        self.wal.rotate(shred=self.config.shred_freed)
+        self.wal.rotate(shred=self.config.shred_freed if shred is None else shred)
         if len(self._segments) >= self.config.compaction_trigger:
-            self.compact()
+            self.compact(shred=shred)
         return name
 
-    def compact(self) -> str | None:
+    def compact(self, *, shred: bool | None = None) -> str | None:
         """Merge every segment into one, dropping shadowed rows and tombstones.
 
         Correctness rule: a tombstone may only be dropped by a *full* compaction
@@ -440,7 +481,7 @@ class LSMStore:
         self._segments = [name]
         self._write_manifest()
         for stale in old:
-            free(self.dir / stale, shred_first=self.config.shred_freed)
+            free(self.dir / stale, shred_first=self.config.shred_freed if shred is None else shred)
         return name
 
     # ------------------------------------------------------------------
@@ -467,14 +508,20 @@ class LSMStore:
         self.wal.append_many([frame], fsync=True)
         self._seq = max(self._seq, seq)
 
-    def finish_erase(self, ids: list[str], seq: Seq) -> dict:
-        """Steps (2)-(5) of :meth:`erase`, after :meth:`log_erase`."""
-        digests = [self.digest(i) for i in ids]
-        self._journal_append(
-            {d.hex(): seq for d in digests}
-        )  # survives the purge: backups replay it
-        for d in digests:
-            self._pending[d.hex()] = seq
+    def finish_erase(self, ids: list[str], seq: Seq, *, roots: list[str] | None = None) -> dict:
+        """Steps (2)-(5) of :meth:`erase`, after :meth:`log_erase`. ``roots`` are the ids that were asked for,
+        when ``ids`` also holds records made from them. Only roots are made durable, in the ERASE frame, the
+        manifest and the journal: the rest is found again from each record's ancestry, by recovery or by a
+        restored backup. Naming them would erase an older, unrelated record that had one of their ids."""
+        named = [self.digest(i).hex() for i in (ids if roots is None else roots)]
+        if named:
+            self._journal_append(dict.fromkeys(named, seq))  # survives the purge
+        for d in named:
+            self._pending[d] = seq
+        for i in ids:
+            d = self.digest(i).hex()
+            if d not in self._pending:
+                self._cascaded[d] = seq
         self._write_manifest()
         return self._purge(set(ids))
 
@@ -516,7 +563,7 @@ class LSMStore:
             free(self.dir / name, shred_first=True)
         found = self._find(needles)
         if not found:
-            self._pending = {}
+            self._pending, self._cascaded = {}, {}
             self._write_manifest()
         return {
             "segments_rewritten": len(stale),
@@ -562,7 +609,7 @@ class LSMStore:
             if raw and not raw.endswith(b"\n"):
                 with open(path, "r+b") as fh:
                     fh.truncate(raw.rfind(b"\n") + 1)  # 0 when the only line is torn
-        with open(path, "ab") as fh:
+        with open(path, "ab", opener=private_opener) as fh:
             fh.write("".join(f"{d} {s}\n" for d, s in entries.items()).encode("ascii"))
             fh.flush()
             os.fsync(fh.fileno())
@@ -613,25 +660,33 @@ class LSMStore:
 
     def _find(self, needles: set[bytes]) -> set[str]:
         """Files still holding an erased byte string that no live record also contains."""
-        live = [
-            (
-                r.id.encode("utf-8"),
-                json.dumps(r.id).encode(),
-                (r.text or "").encode("utf-8"),
-                json.dumps(r.text or "").encode(),
-                json.dumps(r.metadata, separators=(",", ":")).encode(),
-                np.asarray(r.vector, dtype=np.float32).tobytes() if r.vector is not None else b"",
-            )
-            for r in self._table.values()
-            if not r.deleted
-        ]
+        live: list[tuple[bytes, ...]] | None = (
+            None  # built on the first match: it reads every record
+        )
         hits: set[str] = set()
         for f in self.dir.iterdir():
             if not f.is_file():
                 continue
             data = f.read_bytes()
             for n in needles:
-                if n in data and not any(n in field for rec in live for field in rec):
+                if n not in data:
+                    continue
+                if live is None:
+                    live = [
+                        (
+                            r.id.encode("utf-8"),
+                            json.dumps(r.id).encode(),
+                            (r.text or "").encode("utf-8"),
+                            json.dumps(r.text or "").encode(),
+                            json.dumps(r.metadata, separators=(",", ":")).encode(),
+                            np.asarray(r.vector, dtype=np.float32).tobytes()
+                            if r.vector is not None
+                            else b"",
+                        )
+                        for r in self._table.values()
+                        if not r.deleted
+                    ]
+                if not any(n in field for rec in live for field in rec):
                     hits.add(f.name)
         return hits
 
@@ -653,6 +708,11 @@ class LSMStore:
         }
 
     def close(self) -> None:
+        """Write the manifest and close the log, once. A second call does nothing: by then another Database may hold
+        the directory, and this store's manifest (an older segment list) would overwrite that holder's."""
+        if self._closed:
+            return
+        self._closed = True
         self._write_manifest()
         self.wal.close()
 

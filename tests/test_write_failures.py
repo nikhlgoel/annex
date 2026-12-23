@@ -131,6 +131,24 @@ def test_http_lone_surrogate_is_400_and_the_collection_keeps_working(tmp_path):
         )
         assert r.status_code == 200, r.text
         assert client.get("/v1/collections/d/documents/b").status_code == 200
+        # erasure names its ids in the log by a keyed digest of their UTF-8: a lone surrogate
+        # raised UnicodeEncodeError there, a 500 (review of 5fe2fbb)
+        r = client.post(
+            "/v1/collections/d/erase",
+            content='{"ids":["b","x\\ud800"]}',
+            headers={"content-type": "application/json"},
+        )
+        assert r.status_code in (400, 422), r.text
+        assert client.get("/v1/collections/d/documents/b").status_code == 200
+
+
+def test_erasing_an_id_that_is_not_valid_unicode_is_a_schema_error(coll):
+    _, c = coll
+    seq = c.current_seq
+    with pytest.raises(SchemaError):
+        c.erase_many(["ok", f"x{LONE}"])
+    assert c.current_seq == seq and c.get("ok") is not None  # nothing was erased or logged
+    c.upsert("after", V)  # and the collection still takes writes
 
 
 # ----------------------------------------------------------------------

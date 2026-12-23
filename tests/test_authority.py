@@ -236,6 +236,7 @@ def test_a_client_cannot_forge_who_wrote_a_record(coll):
         "by": "alice",
         "promoted_by": None,
         "promoted_from": None,
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -476,6 +477,7 @@ def test_promotion_copies_with_provenance_and_never_overwrites(coll):
         "by": "alice",  # the author is kept
         "promoted_by": "curator",
         "promoted_from": "user:alice",
+        "derived_from": [],
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -591,10 +593,10 @@ def test_randomised_operations_match_a_model(tmp_path, seed):
                 receipt = view.erase([doc], scope=scope)
                 assert p.can_remove(scope)
                 model.pop((scope, doc), None)
-                copies = [k for k, r in model.items() if r.get("origin") == (scope, doc)]
+                copies = [k for k, r in model.items() if (scope, doc) in r.get("from", ())]
                 assert receipt["promoted_copies_erased"] == len(copies)
                 cascades += len(copies)
-                for k in copies:  # erasure reaches every promoted copy, in any scope
+                for k in copies:  # copies of copies too, in any scope
                     del model[k]
             else:
                 to = rng.choice(scopes)
@@ -614,7 +616,7 @@ def test_randomised_operations_match_a_model(tmp_path, seed):
                 model[(to, doc)] = {
                     **src,
                     "promoted_by": p.id,
-                    "origin": src.get("origin", (scope, doc)),
+                    "from": src.get("from", set()) | {(scope, doc)},
                 }
                 promotions += 1
         except AuthorizationError:
