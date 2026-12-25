@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING
 
 from .errors import CorruptionError, SchemaError
 from .storage.shred import fsync_dir, shred
-from .util.fsmode import private_opener
+from .util.fsmode import private_opener, require_regular
 
 if TYPE_CHECKING:
     from .db import Collection
@@ -133,13 +133,14 @@ class ActivationLog:
     def _clear_leftovers(self) -> None:
         """Remove what a crash during a rewrite left: the unfinished copy, and the old file (which
         is still the live file when the crash came before the swap, so it is only unlinked then)."""
-        shred(self.path.with_name(LOG_FILE + ".tmp"))
+        require_regular(self.path)
+        shred(self.path.with_name(LOG_FILE + ".tmp"), keep_shared=True)
         old = self.path.with_name(LOG_FILE + ".old")
-        if old.exists():
-            if self.path.exists() and os.path.samefile(old, self.path):
+        if os.path.lexists(old):
+            if self.path.exists() and not old.is_symlink() and os.path.samefile(old, self.path):
                 old.unlink()
             else:
-                shred(old)
+                shred(old, keep_shared=True)
 
     def _load(self) -> None:
         if self._loaded:
@@ -171,6 +172,12 @@ class ActivationLog:
                 lines += 1
             for items in uses.values():
                 items.sort(key=lambda x: x[0])
+                first: dict[
+                    str, int
+                ] = {}  # a session counts once: a retried write may have left two lines
+                for t, session in items:
+                    first.setdefault(session, t)
+                items[:] = [(t, session) for session, t in first.items()]
                 del items[:-MAX_USES]
         self._uses, self._lines, self._loaded = uses, lines, True
 
@@ -181,21 +188,50 @@ class ActivationLog:
         if self.path.exists():
             raw = self.path.read_bytes()
             if raw and not raw.endswith(b"\n"):  # cut a torn final line so lines never run together
-                with open(self.path, "r+b") as fh:
-                    fh.truncate(raw.rfind(b"\n") + 1)
+                tmp = self.path.with_name(LOG_FILE + ".tmp")
+                with open(tmp, "wb", opener=private_opener) as fh:
+                    fh.write(raw[: raw.rfind(b"\n") + 1])
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                self._swap_in(
+                    tmp, keep_shared=True
+                )  # never cut in place: the file may have other names
         with open(self.path, "ab", opener=private_opener) as fh:
             fh.write(b"".join(self._encode(*e) for e in entries))
             fh.flush()
             os.fsync(fh.fileno())
+        for principal, eid, session, t in entries:  # only now: a failed write must not count
+            items = self._uses.setdefault((principal, eid), [])
+            items.append((t, session))
+            items.sort(key=lambda x: x[0])
+            del items[:-MAX_USES]
         self._lines += len(entries)
         if self._lines > 2 * self._live() + _COMPACT_SLACK:
-            self._rewrite()
+            self._rewrite(keep_shared=True)  # routine: a hard-link backup keeps its copy
 
-    def _rewrite(self) -> None:
+    def _swap_in(self, tmp: Path, *, keep_shared: bool) -> None:
+        """Put ``tmp`` in the log's place and zero the file it replaces."""
+        old = self.path.with_name(LOG_FILE + ".old")
+        linked = False
+        if (
+            self.path.exists()
+        ):  # a second name for the old inode, so it can be zeroed after the swap
+            try:
+                old.unlink(missing_ok=True)  # a name only: never zero whatever already sits there
+                os.link(self.path, old)
+                linked = True
+            except OSError:
+                pass
+        os.replace(tmp, self.path)
+        fsync_dir(self.path.parent)
+        if linked:
+            shred(old, keep_shared=keep_shared)
+
+    def _rewrite(self, *, keep_shared: bool = False) -> None:
         """Replace the file by the live entries: temp file, fsync, rename, fsync of the directory;
         the replaced file's bytes are zeroed, as for every file the engine replaces."""
         if not self._uses:
-            shred(self.path)
+            shred(self.path, keep_shared=keep_shared)
             self._lines = 0
             return
         tmp = self.path.with_name(LOG_FILE + ".tmp")
@@ -207,20 +243,7 @@ class ActivationLog:
                     count += 1
             fh.flush()
             os.fsync(fh.fileno())
-        old = self.path.with_name(LOG_FILE + ".old")
-        linked = False
-        if (
-            self.path.exists()
-        ):  # a second name for the old inode, so it can be zeroed after the swap
-            try:
-                os.link(self.path, old)
-                linked = True
-            except OSError:
-                pass
-        os.replace(tmp, self.path)
-        fsync_dir(self.path.parent)
-        if linked:
-            shred(old)
+        self._swap_in(tmp, keep_shared=keep_shared)
         self._lines = count
 
     # -- API -------------------------------------------------------------------------------
@@ -240,13 +263,8 @@ class ActivationLog:
             t = _now_us() if t_us is None else t_us
             fresh: list[tuple[str, str, str, int]] = []
             for eid in dict.fromkeys(engine_ids):
-                items = self._uses.setdefault((principal, eid), [])
-                if any(s == session for _, s in items):
-                    continue
-                items.append((t, session))
-                items.sort(key=lambda x: x[0])
-                del items[:-MAX_USES]
-                fresh.append((principal, eid, session, t))
+                if all(s != session for _, s in self._uses.get((principal, eid), ())):
+                    fresh.append((principal, eid, session, t))
             if fresh:
                 self._append(fresh)
             return len(fresh)

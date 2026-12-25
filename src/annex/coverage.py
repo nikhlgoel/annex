@@ -8,16 +8,23 @@ else in the engine says so.
 
 :func:`graph_coverage` checks both for the rows visible at a snapshot: membership (``levels_of``) and reachability on
 layer 0 from the entry point, following the links the walk follows, through deleted nodes too (a walk passes through
-them). It returns the counts, the first rows at fault, and two digests over ``(document id, birth sequence)`` pairs in the
+them). A row whose vector another row holds bit for bit has no node of its own: it is reached when the node that carries
+it is. It returns the counts, the first rows at fault, and two digests over ``(document id, birth sequence)`` pairs in the
 format of a certificate's scope: one over every visible row, one over the visible rows the walk can reach. They are equal
 exactly when the graph covers the scope, so a certificate's ``scope.digest`` (an unfiltered one) can be set beside the
 second.
 
 It is a diagnostic of one snapshot, not a proof about later writes. A flat index has no graph and is covered by
-construction.
+construction. A graph is too, as long as its writes finish: layer 0 holds a spanning tree that no pruning cuts
+(:class:`annex.index.hnsw.HNSWIndex`), so the check looks for what is left, a write or a repair that failed part-way or
+memory that was damaged.
 
-:func:`repair_graph` is the matching maintenance call: it takes each row no walk can reach out of the graph and inserts
-it again. It is explicit and never automatic, because it changes links and draws new levels, so later inserts build a
+A write or an erasure that fails part-way is not repaired here: the collection then refuses writes, this one included, and
+reopening it builds a new graph from the store.
+
+:func:`repair_graph` is the maintenance call for a collection that still takes writes: after a repair that was itself
+interrupted, or damage the check found. It joins the parts of the graph and inserts the rows that have no node. It is
+explicit and never automatic, because it changes links and draws new levels, so later inserts build a
 different graph than they would have. It lasts as long as the process: reopening rebuilds the graph from the store.
 """
 
@@ -25,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import deque
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .certify import read_scope, scope_digest
@@ -34,6 +42,33 @@ if TYPE_CHECKING:
 
 FORMAT = "annex-coverage/1"
 _SHOWN = 20
+
+
+def _reached(index: Any) -> set[int]:
+    """The nodes a layer-0 walk from the entry point reaches."""
+    entry = index.entry_point
+    seen = set() if entry is None else {entry}
+    todo = deque(seen)
+    while todo:
+        for nxt in index.neighbors(todo.popleft(), 0):
+            if nxt not in seen:
+                seen.add(nxt)
+                todo.append(nxt)
+    return seen
+
+
+def _nodes(index: Any, keys: Iterable[int]) -> dict[int, int]:
+    """Row -> the node that carries it, for the rows of ``keys`` that are in the graph."""
+    node_of = getattr(index, "node_of", None)
+    out = {}
+    for key in keys:
+        try:
+            node = key if node_of is None else node_of(key)  # an older kernel: every row is a node
+            index.levels_of(node)
+        except KeyError:
+            continue
+        out[key] = node
+    return out
 
 
 def _scan(col: Collection, items: list[tuple[int, Any]]) -> dict[str, Any]:
@@ -56,26 +91,12 @@ def _scan(col: Collection, items: list[tuple[int, Any]]) -> dict[str, Any]:
             "digest": visible_digest,
             "scope_digest": visible_digest,
         }
-    in_graph: set[int] = set()
-    for key in pairs:
-        try:
-            index.levels_of(key)
-        except KeyError:
-            continue
-        in_graph.add(key)
-    seen: set[int] = set()
+    in_graph = _nodes(index, pairs)
     entry = index.entry_point
-    if entry is not None:
-        seen.add(entry)
-        todo = deque([entry])
-        while todo:
-            for nxt in index.neighbors(todo.popleft(), 0):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    todo.append(nxt)
-    reached = {key for key in in_graph if key in seen}
+    seen = _reached(index)
+    reached = {key for key, node in in_graph.items() if node in seen}
     missing = sorted(pairs[key] for key in pairs if key not in in_graph)
-    unreachable = sorted(pairs[key] for key in in_graph if key not in seen)
+    unreachable = sorted(pairs[key] for key in in_graph if key not in reached)
     return {
         "graph": type(index).__name__,
         "rows": len(pairs),
@@ -95,17 +116,10 @@ def _cut_off_keys(col: Collection) -> list[int]:
     index: Any = col._index
     if not hasattr(index, "levels_of"):
         return []
-    entry = index.entry_point
-    seen = set() if entry is None else {entry}
-    todo = deque(seen)
-    while todo:
-        for nxt in index.neighbors(todo.popleft(), 0):
-            if nxt not in seen:
-                seen.add(nxt)
-                todo.append(nxt)
     seq = col.current_seq
-    visible = (key for key, ver in col._versions.items() if ver.born <= seq < ver.dead)
-    return sorted(set(visible) - seen)
+    visible = [key for key, ver in col._versions.items() if ver.born <= seq < ver.dead]
+    nodes, seen = _nodes(index, visible), _reached(index)
+    return sorted(key for key in visible if nodes.get(key) not in seen)
 
 
 def _reinsert(col: Collection, key: int) -> None:
@@ -117,9 +131,13 @@ def _reinsert(col: Collection, key: int) -> None:
 def _repair_rounds(col: Collection, max_rounds: int) -> tuple[int, int]:
     """Reinsert cut-off rows until none is left or ``max_rounds`` is used up; return (rounds run, reinsertions).
 
-    Reinserting one row re-selects its neighbours' links, so it can reach, or cut off, other rows.
+    The Python graph is made whole first (``mend``): inserting into a graph whose tree is in parts could leave it so. The
+    native graph needs no such step, because a write of it that fails leaves it refused, not half done.
     """
     rounds = reinserted = 0
+    mend = getattr(col._index, "mend", None)
+    if mend is not None and max_rounds > 0:
+        mend()
     while rounds < max_rounds:
         keys = _cut_off_keys(col)
         if not keys:
@@ -134,12 +152,14 @@ def _repair_rounds(col: Collection, max_rounds: int) -> tuple[int, int]:
 def repair_graph(col: Collection, max_rounds: int = 5) -> dict[str, Any]:
     """Make rows the graph walk cannot reach reachable again, by reinserting them (see the module docstring).
 
-    "Cannot reach" covers a row that is not a node at all, which a failure part-way through an earlier insert can leave.
-    Reinsertion re-selects neighbours' links, so it can also cut off a row that was reachable; the next round sees it.
-    Rows only an open snapshot still sees are not repaired. A collection that refuses writes is not repaired.
+    A write that finished leaves no such row; a repair that was interrupted can leave rows that are not in the graph and,
+    in the Python graph, links that are half made. Rows only an open snapshot still sees are not repaired.
 
-    There is no guarantee: a row whose neighbours' pruning rejects the back-link every time stays cut off (RESULTS R68),
-    and is listed in ``remaining``.
+    A collection that refuses writes is not repaired: this raises :class:`~annex.errors.CorruptionError`. That includes one
+    where a write or an erasure failed part-way; reopen it, which builds the graph again.
+
+    Every row is back after one round, because an insert into a whole graph joins the row to its spanning tree; what is
+    listed in ``remaining`` was left by ``max_rounds=0``, or by a kernel older than that tree.
 
     Returns ``unreachable_before`` and ``remaining`` (document ids), ``rounds`` and ``reinserted``. Rows, versions,
     vectors and therefore certified answers are unchanged; only graph links move."""
@@ -151,7 +171,7 @@ def repair_graph(col: Collection, max_rounds: int = 5) -> dict[str, Any]:
         col._check_writable()
         before = _cut_off_keys(col)
         rounds = reinserted = 0
-        if before:
+        if before or hasattr(col._index, "mend"):
             with col._rewriting():  # links a lock-free search may be walking change: it runs again
                 rounds, reinserted = _repair_rounds(col, max_rounds)
         return {

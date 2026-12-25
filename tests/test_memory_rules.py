@@ -1040,6 +1040,7 @@ def test_mcp_write_defaults_to_inferred_and_carries_time(db):
         "promoted_by": None,
         "promoted_from": None,
         "derived_from": [],
+        "hidden_sources": False,
         "source": "inferred",
         "time": "2026-01-02T03:04:05.000000Z",
         "recorded": ANY,

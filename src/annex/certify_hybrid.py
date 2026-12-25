@@ -16,16 +16,20 @@ at this snapshot*. Three parts, each checkable without the search path:
 BM25 is defined here, not by the index: ``annex-bm25-v1`` with the tokenizer ``annex-tok-v2`` (lowercase and word characters from tables frozen from Unicode 16.0.0, the stop list and light suffix stripper of :mod:`annex.text.tokenizer`; independent of the runtime, ``spec/TOKENIZER.md``), ``k1 = 1.2``, ``b = 0.75``, ``idf = ln(1 + (N - df +
 0.5) / (df + 0.5))``, terms added in query order. The engine computes the same expression in the same order, so on one
 machine its scores and the verifier's agree bit for bit; then the check is exact, and equal scores must keep the engine's
-tie rule (ascending row key). Only ``math.log`` may differ between C libraries, by an ulp or so; when a claimed score is not
-the recomputed one bit for bit, scores are compared within :func:`lexical_slack` (a few dozen ulps, what such a ``log``
-can move a score) and rows inside it are reported as ties. That window is the one place a certificate does not pin the
-answer exactly: closing it needs a BM25 definition with a portable logarithm.
+tie rule (ascending birth sequence, the engine's row order). Only ``math.log`` may differ between C libraries, by an ulp or so; when a claimed score is not
+the recomputed one bit for bit, it must be within :func:`lexical_slack` of it (a few dozen ulps, what such a ``log`` can
+move a score). Even then rows that *score alike* (the same length, and the same counts of query words of the same
+document frequencies) get one score from any logarithm, so a claim must give them one score and rank them by the tie rule.
+What stays open is a row left out whose score is within the slack of the last hit's and not alike any hit: it is reported
+as a tie. That window is the one place a certificate does not pin the answer exactly: closing it needs a BM25 definition
+with a portable logarithm.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -33,15 +37,21 @@ import numpy as np
 from .certify import (
     CANONICAL,
     FORMAT,
+    CertifiedRows,
     _verify,
+    bundle_vector,
     certificate_filter,
     count_field,
+    framed_digest,
     number_field,
     read_scope,
+    read_snapshot,
     scope_digest,
 )
+from .errors import QueryError
 from .query.filter import compile_filter
 from .text import Tokenizer
+from .text.tokenizer import stem
 from .types import Metric
 from .util.math import score_from_distance
 
@@ -55,12 +65,7 @@ K1, B = 1.2, 0.75
 
 def texts_digest(rows: list[tuple[str, int, str]]) -> str:
     """Digest of the corpus texts, rows sorted by ``(id, birth)``, each framed by its length so no two corpora collide."""
-    h = hashlib.sha256()
-    for _, _, text in sorted(rows, key=lambda r: (r[0], r[1])):
-        raw = text.encode("utf-8")
-        h.update(len(raw).to_bytes(8, "little"))
-        h.update(raw)
-    return h.hexdigest()
+    return framed_digest([text for _, _, text in sorted(rows, key=lambda r: (r[0], r[1]))])
 
 
 def lexical_slack(score: float, n_terms: int) -> float:
@@ -75,35 +80,57 @@ def bm25_scores(
     candidates: set[str],
     query: str,
     tok: Tokenizer | None = None,
-) -> dict[str, float]:
-    """Score of every candidate that contains a query word, from the corpus texts alone (the definition, not the index)."""
+) -> tuple[dict[str, float], dict[str, tuple]]:
+    """Score of every candidate that contains a query word, from the corpus texts alone (the definition, not the index), and
+    everything that score depends on but the logarithm: two rows equal in it have equal scores on every machine."""
     tok = tok or Tokenizer()
     terms = tok.tokenize(query)
-    toks = {d: tok.tokenize(t) for d, _, t in corpus}
-    n = len(toks)
+    n = len(corpus)
     if not terms or n == 0:
-        return {}
-    total = sum(len(t) for t in toks.values())
-    avgdl = ((total / n) or 1.0) if n else 1.0
-    df: dict[str, int] = {}
-    for t in toks.values():
-        for w in set(t):
-            df[w] = df.get(w, 0) + 1
+        return {}, {}
+    # each distinct word is stemmed once (the stemmer is most of the work, and a pure function of the word)
+    words = Tokenizer(
+        lowercase=tok.lowercase,
+        stopwords=tok.stopwords,
+        use_stemmer=False,
+        min_length=tok.min_length,
+    )
+    wanted = set(terms)
+    asked: dict[str, str | None] = {}  # word -> the query term it counts for, if any
+    total = 0
+    df = dict.fromkeys(wanted, 0)
+    matching: list[
+        tuple[str, int, dict[str, int]]
+    ] = []  # candidates: (id, length, tf of the terms)
+    for doc_id, _, text in corpus:
+        found = words.tokenize(text)
+        total += len(found)
+        tf: dict[str, int] = {}
+        for word in found:
+            try:
+                term = asked[word]
+            except KeyError:
+                base = stem(word) if tok.use_stemmer else word
+                term = asked[word] = base if base in wanted else None
+            if term is not None:
+                tf[term] = tf.get(term, 0) + 1
+        for term in tf:
+            df[term] += 1
+        if tf and doc_id in candidates:
+            matching.append((doc_id, len(found), tf))
+    avgdl = (total / n) or 1.0
+    idf = {t: math.log(1.0 + (n - d_f + 0.5) / (d_f + 0.5)) for t, d_f in df.items() if d_f}
     out: dict[str, float] = {}
-    for term in terms:
-        d_f = df.get(term, 0)
-        if d_f == 0:
-            continue
-        idf = math.log(1.0 + (n - d_f + 0.5) / (d_f + 0.5))
-        for doc in candidates:
-            tf = toks[doc].count(term)
-            if tf == 0:
-                continue
-            dl = len(toks[doc])
-            out[doc] = out.get(doc, 0.0) + idf * (tf * (K1 + 1.0)) / (
-                tf + K1 * (1.0 - B + B * dl / avgdl)
-            )
-    return out
+    alike: dict[str, tuple] = {}
+    for doc_id, dl, tf in matching:
+        score = 0.0
+        for t in terms:  # in query order, a repeated term again
+            f = tf.get(t)
+            if f:
+                score += idf[t] * (f * (K1 + 1.0)) / (f + K1 * (1.0 - B + B * dl / avgdl))
+        out[doc_id] = score
+        alike[doc_id] = (dl, *((df[t], tf[t]) for t in terms if t in tf))
+    return out, alike
 
 
 def fuse(
@@ -135,8 +162,8 @@ def build_hybrid_certificate(
     text: str,
     lexical: list[tuple[int, float]],
     ranked: list[tuple[int, float]],
-    corpus_keys: list[int],
-    candidate_keys: list[int],
+    corpus_keys: np.ndarray,
+    candidate_keys: np.ndarray,
     snap: int,
     flt: dict | None,
     corpus_filter: dict | None,
@@ -145,10 +172,11 @@ def build_hybrid_certificate(
     rrf_k: float,
     weights: list[float],
     query: np.ndarray | None,
+    name: int | None = None,
 ) -> dict[str, Any]:
     v = col._versions
-    corpus = [(v[x].doc_id, v[x].born, v[x].text or "") for x in corpus_keys]
-    cands = [(v[x].doc_id, v[x].born) for x in candidate_keys]
+    corpus = CertifiedRows(col, corpus_keys, numbered=name is not None)
+    cands = CertifiedRows(col, candidate_keys, numbered=name is not None)
     return {
         "format": FORMAT,
         "claim": "exact_hybrid",
@@ -156,7 +184,8 @@ def build_hybrid_certificate(
         "metric": col.metric.value,
         "dim": col.config.dim,
         "k": int(k),
-        "snapshot": int(snap),
+        "snapshot": int(snap) if name is None else name,
+        **({} if name is None else {"numbering": "scope"}),
         "filter": certificate_filter(flt),
         "text": text,
         "query_sha256": None
@@ -177,10 +206,11 @@ def build_hybrid_certificate(
             "corpus_filter": certificate_filter(corpus_filter),
             "corpus": {
                 "rows": len(corpus),
-                "digest": scope_digest([(d, b) for d, b, _ in corpus]),
-                "texts_sha256": texts_digest(corpus),
+                "digest": corpus.scope(),
+                "texts_sha256": corpus.texts(),
+                **({} if name is None else {"order_sha256": corpus.insertion_order()}),
             },
-            "candidates": {"rows": len(cands), "digest": scope_digest(cands)},
+            "candidates": {"rows": len(cands), "digest": cands.scope()},
             "hits": [{"id": v[x].doc_id, "score": float(s).hex()} for x, s in lexical],
         },
         "hits": [{"id": v[x].doc_id, "score": float(s).hex()} for x, s in ranked],
@@ -189,28 +219,28 @@ def build_hybrid_certificate(
 
 def _rows(col: Collection, cert: dict[str, Any], confine: dict | None):
     """Corpus rows ``(id, born, text)`` and candidate ids, rebuilt from the version table by the certificate's own filters,
-    confined to what the verifier may read, and each corpus row's key (the engine's tie rule)."""
-    snap = count_field(cert["snapshot"], "snapshot")
-    filt = compile_filter(cert.get("filter"))
+    confined to what the verifier may read."""
+    snap, number = read_snapshot(col, cert)
+    filt = compile_filter(cert["filter"])  # null when there was none, never absent
     cfilt = compile_filter(cert["lexical"].get("corpus_filter"))
     fence = compile_filter(confine) if confine else None
 
-    def scope(items: list[tuple[int, Any]]):
+    def scope(
+        items: list[tuple[int, Any]],
+    ):  # (each predicate is run: a filter with no clauses may match nothing)
         corpus: list[tuple[str, int, str]] = []
         cands: list[tuple[str, int]] = []
-        keys: dict[str, int] = {}
-        for key, ver in items:
+        for _, ver in sorted(items, key=itemgetter(0)):  # in insertion order, the tie rule
             if not ver.text:
                 continue
             if fence is not None and not fence.predicate(ver.metadata):
                 continue
-            if not cfilt.is_trivial and not cfilt.predicate(ver.metadata):
+            if not cfilt.predicate(ver.metadata):
                 continue
-            corpus.append((ver.doc_id, int(ver.born), ver.text))
-            keys[ver.doc_id] = int(key)
-            if filt.is_trivial or filt.predicate(ver.metadata):
-                cands.append((ver.doc_id, int(ver.born)))
-        return corpus, cands, keys
+            corpus.append((ver.doc_id, number(ver), ver.text))
+            if filt.predicate(ver.metadata):
+                cands.append((ver.doc_id, number(ver)))
+        return corpus, cands
 
     return read_scope(col, snap, scope)
 
@@ -221,11 +251,12 @@ def check_lexical(
     claimed: list[tuple[str, float]],
     fetch_k: int,
     n_terms: int,
-    keys: dict[str, int] | None,
+    births: dict[str, int] | None,
+    alike: dict[str, tuple] | None = None,
 ) -> int:
-    """The lexical top-F against every candidate's recomputed score. ``keys`` (id to row key) lets the in-library
-    verifier check the engine's tie rule; the standalone verifier has no keys and accepts equal scores in any order.
-    Returns the number of ties left out of the list."""
+    """The lexical top-F against every candidate's recomputed score. ``births`` (id to birth sequence) is the
+    engine's tie rule, the older row first; without it equal scores are accepted in any order. ``alike`` comes with the
+    scores (:func:`bm25_scores`). Returns the number of ties left out of the list."""
     rec = [scores.get(d) for d, _ in claimed]
     if not check(
         "lexical scores are the recomputed values",
@@ -240,35 +271,41 @@ def check_lexical(
     same = all(r == s for r, (_, s) in zip(rec, claimed, strict=True))
 
     def first(a: str, sa: float, b: str, sb: float) -> bool | None:
-        """Does ``a`` rightly rank before ``b``? ``None``: they are equal, or (not ``same``) too close to say."""
-        if sa != sb and (
-            same or abs(sa - sb) > lexical_slack(sa, n_terms) + lexical_slack(sb, n_terms)
-        ):
+        """Does ``a`` rank before ``b``, by scores of one machine? ``None``: they are equal and there is no tie rule."""
+        if sa != sb:
             return sa > sb
-        if sa == sb and same and keys is not None:
-            return keys[a] < keys[b]
-        return None
+        return None if births is None else births[a] < births[b]
 
-    ids = [d for d, _ in claimed]
+    # the claimed scores are all of the machine that searched, whatever its logarithm: their order is exact
     check(
         "lexical order",
-        all(
-            first(ids[i], recomputed[i], ids[i + 1], recomputed[i + 1]) is not False
-            for i in range(len(ids) - 1)
-        ),
+        all(first(*claimed[i], *claimed[i + 1]) is not False for i in range(len(claimed) - 1)),
     )
+    of: dict[tuple, float] = {}  # and what it gave one row it gave every row that scores alike
+    if alike is not None:
+        check(
+            "lexical hits that score alike have one score",
+            all(of.setdefault(alike[d], s) == s for d, s in claimed),
+        )
     ties = 0
     if claimed:
-        got = set(ids)
+        got = {d for d, _ in claimed}
         worse = []
         if len(claimed) < fetch_k:
             worse = [d for d in scores if d not in got]
         else:
-            last, low = ids[-1], min(recomputed)
+            low = min(recomputed)
             for d, s in scores.items():
                 if d in got:
                     continue
-                verdict = first(d, s, last, low)
+                there = s if same else None if alike is None else of.get(alike[d])
+                verdict: bool | None
+                if there is not None:
+                    verdict = first(d, there, *claimed[-1])
+                elif abs(s - low) > lexical_slack(s, n_terms) + lexical_slack(low, n_terms):
+                    verdict = s > low
+                else:
+                    verdict = None  # too close to say
                 if verdict:
                     worse.append(d)
                 elif verdict is None:
@@ -314,7 +351,7 @@ def verify_hybrid(
     text = cert["text"]
     if not check("the query text is a string", isinstance(text, str)):
         return report
-    snap = count_field(cert["snapshot"], "snapshot")
+    snap, _ = read_snapshot(col, cert)
     k = count_field(cert["k"], "k", least=1)
     fetch_k = count_field(fusion["fetch_k"], "fusion.fetch_k", least=1)
     rrf_k = number_field(fusion["rrf_k"], "fusion.rrf_k")
@@ -331,7 +368,7 @@ def verify_hybrid(
     metric = Metric(cert["metric"])
     check("same collection shape", metric is col.metric and dim == col.config.dim)
 
-    corpus, cands, keys = _rows(col, cert, confine)
+    corpus, cands = _rows(col, cert, confine)
     cand_ids = {d for d, _ in cands}
     check(
         "corpus size and digest",
@@ -342,6 +379,15 @@ def verify_hybrid(
     check(
         "corpus texts are the certified ones", texts_digest(corpus) == lex["corpus"]["texts_sha256"]
     )
+    if (
+        cert.get("numbering") is None
+    ):  # (a claim that signs an order is numbered by versions, and says so)
+        check("numbering is stated", "order_sha256" not in cert["lexical"]["corpus"])
+    else:
+        check(
+            "insertion order is the certified one",
+            framed_digest([d for d, _, _ in corpus]) == cert["lexical"]["corpus"]["order_sha256"],
+        )
     check(
         "candidates are the corpus rows that pass the filter",
         len(cands) == cand_rows and scope_digest(cands) == lex["candidates"]["digest"],
@@ -349,7 +395,7 @@ def verify_hybrid(
 
     # the lexical stage, from the texts alone
     tok = Tokenizer()
-    scores = bm25_scores(corpus, cand_ids, text, tok)
+    scores, alike = bm25_scores(corpus, cand_ids, text, tok)
     claimed = [(h["id"], float.fromhex(h["score"])) for h in lex["hits"]]
     ids = [d for d, _ in claimed]
     if not check(
@@ -362,7 +408,13 @@ def verify_hybrid(
         f"{len(claimed)} hits, {len(scores)} candidates match, depth {fetch_k}",
     )
     report["lexical_ties_within_rounding"] = check_lexical(
-        check, scores, claimed, fetch_k, len(tok.tokenize(text)), keys
+        check,
+        scores,
+        claimed,
+        fetch_k,
+        len(tok.tokenize(text)),
+        {d: i for i, (d, _, _) in enumerate(corpus)},  # insertion order
+        alike,
     )
 
     # the dense stage
@@ -370,6 +422,9 @@ def verify_hybrid(
     dense_list: list[tuple[str, float]] | None = None
     if dense_cert is not None and vector is None:
         check("a query vector is needed for the dense stage", False)
+        return report
+    if dense_cert is not None and dense_cert.get("numbering") != cert.get("numbering"):
+        check("the dense stage is numbered as the claim is", False)
         return report
     if dense_cert is not None:
         sub: list[tuple[str, bool, str]] = []
@@ -379,8 +434,9 @@ def verify_hybrid(
             "the dense stage is an exact top-F of the same query, filter and snapshot",
             sub_report["ok"]
             and count_field(dense_cert["k"], "dense.k") == fetch_k
-            and dense_cert["filter"] == cert.get("filter")
-            and count_field(dense_cert["snapshot"], "dense.snapshot") == snap
+            and dense_cert["filter"] == cert["filter"]
+            and count_field(dense_cert["snapshot"], "dense.snapshot")
+            == count_field(cert["snapshot"], "snapshot")
             and dense_cert["query_sha256"] == cert["query_sha256"],
         )
         dense_list = [(h["id"], float.fromhex(h["distance"])) for h in dense_cert["hits"]]
@@ -400,38 +456,38 @@ def verify_hybrid(
 
 
 def export_hybrid_bundle(
-    col: Collection, cert: dict[str, Any], vector, confine: dict | None
+    col: Collection, cert: dict[str, Any], vector, confine: dict | None, *, compact: bool = False
 ) -> dict[str, Any]:
     """Everything ``tools/verify_certificate.py`` needs for a hybrid claim. Every row of the corpus, and of the dense scope,
     once, with flags saying which sets it belongs to."""
     q = col._prepare(vector) if vector is not None else None
-    snap = int(cert["snapshot"])
+    snap, number = read_snapshot(col, cert)
+    if snap < 0:
+        raise QueryError("the certificate names a snapshot this collection never issued")
     filt = compile_filter(cert.get("filter"))
     cfilt = compile_filter(cert["lexical"].get("corpus_filter"))
     fence = compile_filter(confine) if confine else None
 
     def scope(items: list[tuple[int, Any]]) -> list[dict[str, Any]]:
         found = []
-        for key, ver in items:
+        for key, ver in sorted(items, key=itemgetter(0)):  # in insertion order, the tie rule
             meta = ver.metadata
             if fence is not None and not fence.predicate(meta):
                 continue
-            passes = filt.is_trivial or filt.predicate(meta)
-            in_corpus = bool(ver.text) and (cfilt.is_trivial or cfilt.predicate(meta))
+            passes = filt.predicate(meta)
+            in_corpus = bool(ver.text) and cfilt.predicate(meta)
             in_dense = cert.get("dense") is not None and passes
             if not (in_corpus or in_dense):
                 continue
             found.append(
                 {
                     "id": ver.doc_id,
-                    "born": int(ver.born),
+                    "born": number(ver),
                     "dense": in_dense,
                     "corpus": in_corpus,
                     "candidate": in_corpus and passes,
                     "text": ver.text if in_corpus else None,
-                    "vector": [
-                        float(x) for x in np.array(col._index.space.get(key), dtype=np.float32)
-                    ]
+                    "vector": bundle_vector(col._index.space.get(key), compact)
                     if in_dense
                     else None,
                 }
@@ -441,6 +497,6 @@ def export_hybrid_bundle(
     rows = read_scope(col, snap, scope)
     return {
         "certificate": cert,
-        "query": None if q is None else [float(x) for x in q],
+        "query": None if q is None else bundle_vector(q, compact),
         "rows": rows,
     }

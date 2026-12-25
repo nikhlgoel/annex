@@ -36,7 +36,7 @@ transport** (`annex.cluster`). In scope:
 | Crashes or unbounded memory from a malformed request body | Including the filter DSL and the Raft wire codec |
 | Path traversal through a collection name | Names are validated in `CollectionConfig` |
 | A malformed segment or WAL file causing code execution | Corruption must raise `CorruptionError`, never execute |
-| Raft envelopes accepted from an unauthenticated peer causing state divergence | Raft traffic carries the bearer key (limitation 2); there is no transport encryption |
+| Raft envelopes accepted from an unauthenticated peer, or from one node in the name of another | See "Node keys" below. Without node keys all replicas share the bearer key (limitation 2); there is no transport encryption |
 | In authority mode, a caller reading, writing, erasing or inferring anything about a scope its principal does not hold | See "Principals and scopes" below, including the residual side channels |
 | The MCP server (`annex mcp`) returning a tool list that varies, or text from the database reaching a tool descriptor, or a tool call reaching beyond its principal's scopes | See "MCP server" below |
 
@@ -46,7 +46,7 @@ Out of scope:
   collection is slow by design). A principal can be given budgets (below); a
   server without principals has none, so use a proxy to rate-limit.
 * Anything reachable only by a caller who already has filesystem access to the
-  data directory.
+  data directory. A directory received from someone else is different: see below.
 * The demo on the project website, which runs entirely client-side over a fixed
   built-in corpus.
 
@@ -65,8 +65,10 @@ an untrusted network until they are closed:
    port arrives from the bridge address, so the container refuses every request
    until `ANNEX_API_KEY` is set (fail closed).
 2. **Without a principals file the API key is the only credential.** Raft traffic
-   is authenticated with the same bearer key (round 6). With a principals file
-   (below) every caller has its own key and scopes. In both modes there is no
+   is authenticated with the same bearer key unless the nodes have keys of their
+   own ("Node keys" below); whoever holds a shared key can speak as any replica,
+   and the server logs a warning at start. With a principals file
+   (below) every caller has its own key and scopes. In all modes there is no
    transport encryption: run cluster and client traffic over TLS (a terminating
    proxy) on a private network.
 3. **`wal_sync` defaults to `False`.** Writes are durable against a process
@@ -133,6 +135,28 @@ What a scope confines:
 * **Promotion** copies a record into a shared scope under the promoter's
   authority, keeps the original author, and never overwrites. Erasing the
   original also erases its promoted copies, and the receipt counts them.
+* **Derived records** (`derived_from`) are erased with the records they were made
+  from, in any scope, whoever wrote them: erasure outranks the authority of the
+  writer. So what a record was made from must be the writer's own statement, and
+  exact. Each source is named with the `version` that was read, or `"new"` for a
+  record that the same request writes; a source without one is refused (400), and one
+  that is no longer the current version is a conflict (409). The record is tied to
+  those versions and to what they were made from, and to nothing else its sources'
+  ids ever held. Another principal can therefore make such a write fail, by replacing
+  or removing what was read, but can neither cut a source off a record nor tie the
+  record to one of its own. The engine does not guess a missing version: before this
+  rule it counted every version it remembered, so a tenant who could rewrite a shared
+  note could declare it made from a record of its own, put the note back, and later
+  destroy other people's summaries of it by erasing that record.
+  **Still possible:** a tenant who leaves its rewrite in place. A summary that names
+  that version really is made from it, and goes with the tenant's record. So a hit
+  tells its reader which scopes stand behind it: its own, `promoted_from`, and those
+  of the direct sources in `derived_from` (the ones the reader may read). Whoever may
+  erase in one of these can take the record away, and everything made from it.
+  `hidden_sources` is true if it was also made from something in any other scope,
+  however far back: one the reader may not read, or one that only a source of its
+  sources names. The flag does not say whose, or what. Decline to derive from such a
+  record if that matters.
 * **Source classes** (PROVE-M rule R22, `docs/framework/MEMORY.md`) record who
   stands behind a claim. Every record is `observed` (an agent perceived it, such
   as tool output), `told` (a user stated it), `inferred` (a model concluded it) or
@@ -166,14 +190,31 @@ Residual side channels, not closed:
 * **Version numbers** (closed in T041). A scoped write now carries its scope's own
   serial as its version (`_sv`: 1, 2, 3 ... counting only that scope's writes), and a scoped
   caller is no longer shown the collection-wide commit sequence, so the gaps that
-  showed other tenants' write volume are gone. Two places still show it and are open:
-  a certificate's `snapshot` and a bundle's `born` values. An erasure receipt showed it too (`seq`) until 2026-12-16; a
+  showed other tenants' write volume are gone. Certificates, proof bundles and verify
+  reports showed it too, as `snapshot`, as each row's `born`, inside the scope digest
+  (one row and a guess are enough to search it) and in the report of a failed check. A
+  scoped caller's certificate now has `"numbering": "scope"`: rows are numbered by their
+  record versions, and `snapshot` is an opaque number, keyed by the collection, that
+  changes only when a scope the caller asked about does (a write, a delete or an erasure)
+  or the collection is reopened. Two reopenings give the same number only if nothing at all
+  was written between them, which is the one thing it still tells about other scopes. A snapshot
+  that a library caller holds open across an erasure can keep its number while its rows lose
+  the erased one. A scoped caller can no longer verify
+  a certificate that carries collection-wide numbers (one issued before this change,
+  or an administrator's); an administrator can verify both kinds. An erasure receipt showed it too (`seq`) until 2026-12-16; a
   scoped caller's receipt now leaves out `seq`, `redacted_snapshots`,
   `files_rewritten` and `files_shredded`, which describe the whole collection. A crash can skip up to 64 serials of the
   scope that crashed (numbers are reserved from disk in blocks), which shows nothing about
   anyone else. The serial file names scopes by keyed digest, never in clear, so it holds no tenant identifier an
-  erasure should have removed. Records written before this change keep their old version until rewritten.
-* **Timing.** Response time is not equalised between callers or scopes.
+  erasure should have removed. Records written before this change keep their old version until rewritten,
+  and the serials of their scope start above it, so that no later version shows the same number.
+* **Order across scopes.** A scoped caller's certificate signs the insertion order of the rows it covers, so it shows
+  which of two readable rows was written first, as the tie rule of a search already does.
+* **Promotion.** `promote` copies the current record unless the caller gives the `version` it read; without one,
+  a tenant who may write the source scope can replace the text between the read and the promotion.
+* **Timing.** Response time is not equalised between callers or scopes. One case to
+  know: a vector that is already in the collection, bit for bit, in any scope, is
+  inserted faster than a new one.
 * **Crowding within a quota.** A tenant can still fill another tenant's query
   neighbourhoods up to its own record quota. Results stay correct (recall 0.98 to
   1.0, no foreign hits in the crowding experiment) but queries get slower. An
@@ -189,18 +230,29 @@ A principal may carry optional `limits` (flags of `annex principal new`):
 `--max-k`. The first two are token buckets that start full and refill
 continuously; over the limit the HTTP server answers 429 with `Retry-After` (MCP
 returns an error result with `retry_after_s`). A batch larger than the whole
-per-minute write allowance can never succeed and is refused with 413. A
+per-minute write allowance can never succeed and is refused with 413. A batch
+search (HTTP `search_many`, MCP `memory_search_many`) costs one request per
+query, and one larger than the whole per-minute request allowance is refused
+outright (429 without `Retry-After`; `QuotaExceeded` over MCP). Over MCP a batch
+answers with whole records, so one whose reply would pass 32 MiB is refused
+(`ReplyTooLarge`) with its queries already charged; a single `memory_search` has
+no such limit. A
 promotion is a write and is charged one record (HTTP and MCP; it was free until
-2026-12-16). Deletes, erasures and `memory_mark_used` are charged only as requests
-(limit L38).
+2026-12-16). A delete also costs one record of the write allowance, and an erasure
+or a use mark (`memory_mark_used`) one per id.
 `--max-records` is a quota on live records, counted per owner (the author, or the
 promoter for a promoted copy); the check and the write happen under the
 collection lock, so concurrent writers cannot exceed it. A cluster principal
 cannot be given `requests_per_minute`, because replication shares the request
 path (a configuration error). The record quota applies to every caller of
-`ScopedCollection`, HTTP, MCP and library alike; the two rates and `--max-k` are
-applied by the HTTP and MCP servers, so a library caller that uses `ScopedCollection`
-directly applies them itself (`RateLimiter.charge`).
+`ScopedCollection`, HTTP, MCP and library alike; the two rates and the refusal of a
+`k` over `--max-k` are applied by the HTTP and MCP servers, so a library caller that uses
+`ScopedCollection` directly applies them itself (`RateLimiter.charge`).
+`--max-k` bounds the hits one search ranks and returns (a proof bundle asked for with a certified search still
+carries every row the caller can read, which is what makes it checkable): a search with
+`prior_weight` reranks a pool of up to `max(4k, 50)` records, and the pool is never larger
+than `--max-k` (all callers). At `k` equal to `--max-k` the caller's own use can reorder the
+nearest `k` but not bring in another record.
 
 What they do not do: the quota bounds the number of records, not their bytes; a
 rate token is not refunded when a write is later rejected; limits are per
@@ -216,8 +268,9 @@ use `ScopedCollection`.
 
 `annex mcp` serves one principal's view of a database to an agent over stdio
 (newline-delimited JSON-RPC 2.0, hand-written, no extra dependency). It exposes
-eight tools: `memory_search`, `memory_get`, `memory_write`, `memory_delete`,
-`memory_promote`, `memory_supersede`, `memory_history` and `memory_mark_used`.
+nine tools: `memory_search`, `memory_get`, `memory_write`, `memory_delete`,
+`memory_promote`, `memory_supersede`, `memory_history`, `memory_mark_used` and
+`memory_search_many`.
 
 ```
 annex principal new agent1 --write user:alice --read user:alice --file principals.json
@@ -234,7 +287,7 @@ Trust model:
   where other users' `ps` would show it. Every call goes through the same scope
   checks as the HTTP server.
 * **The tool list cannot change under the client.** Descriptors are constants in
-  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` (now 4) and a pinned SHA-256
+  `src/annex/mcp.py` with `DESCRIPTOR_VERSION` (now 6) and a pinned SHA-256
   digest. The
   list is byte-identical for every principal, in read-only mode and whatever the
   database holds, and a golden test fails if a descriptor changes without a
@@ -312,7 +365,55 @@ Rust kernel's dependencies are audited on the same schedule.
 ## Replication safety (2026-12-09)
 
 - A Raft follower could commit and apply entries it did not hold (a stale tail of an older term), and report them as replicated, so a leader could commit on a quorum that did not have them. Both fixed (RESULTS R41).
-- A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error. All replicas still share one cluster credential (a holder can impersonate any member's name; per-node keys are not built).
+- A Raft peer's messages are admitted only from members, under their own name, with a log-shaped entry list, and snapshots only if newer than the commit point; a repeated key in the principals file is an error.
+
+## Node keys
+
+Give every replica of a cluster its own key, so that a leaked key speaks for one node and not for all:
+
+```
+annex cluster key --key-file n1.key                              # on node n1: makes the private key, prints the public one
+annex cluster trust n1 <public key> --file cluster.json          # once per node; every node gets the same file
+```
+
+```python
+auth = NodeAuth.load("n1", "cluster.json", "n1.key")
+service = RaftService(node, HttpTransport(peers, auth=auth))     # the server takes the keys from the transport
+app = create_app(db, raft=service)
+```
+
+What it gives:
+
+* `/v1/raft/message` accepts a message only from the node whose key authenticates it, and only in that node's name. No API
+  key or principal opens it, not even an administrator's. Status, membership and compaction keep their usual credentials.
+* A node holds no secret of another. The cluster file is public, but whoever can change it decides who is a node:
+  protect it like code. The private key file must be readable by its owner only, or it is refused.
+* Messages and answers are authenticated byte for byte (HMAC-SHA256 under a key that only the two nodes can compute, from an
+  Ed25519 key exchange), in one direction, for one process start of the receiver, and once. A recorded message is refused
+  when repeated, sent to another node, or sent to the same node after a restart or after a key was replaced. No clock is used.
+* A server cannot be added to a running cluster before its key is trusted there.
+
+What it does not: encrypt (use TLS or a private network), or protect against a member that uses its own valid key to lie. Raft
+assumes members that fail, not members that cheat: such a node can become leader, or claim a later term as if it had, and
+replicate what it likes. One forged snapshot in a later term replaces what a replica has committed, and that replica can then win
+the next election and spread the forged state to every other. Raft cannot repair that: remove the member, change its key and restore
+from a backup. What such a member cannot do is send as somebody else, depose a leader the others hear through votes alone, lead in
+a term whose leader the replica hears, or, through the log, rewrite an entry that the replica itself already knows to be
+committed. An entry the cluster has acknowledged can still be replaced on a replica that has not yet heard of the commit, after
+which replicas can disagree for good.
+
+A replica keeps its log in memory, so a restarted one starts empty. In every step below restart the next node only when the last
+one has caught up (`commit_index` in `GET /v1/raft/status` equals the leader's); restarting a majority together loses data.
+
+**Moving from the shared credential.** Start every node, one at a time, with its key *and* the shared one:
+`NodeAuth.load(..., accept_shared=True)` and `HttpTransport(peers, api_key=..., auth=auth)`. Such a node proves itself with
+its key, still presents the shared credential, and still accepts peers that have nothing else. `GET /v1/raft/status` on the leader
+lists how each peer last proved itself. When all say `key`, restart the nodes, one at a time, without the flag and without
+`api_key`. While the flag is on, the shared credential is as powerful as before; the server says so at start. It is never on by
+itself, and a message with a wrong node code is refused even while it is.
+
+**Replacing a key.** Make a new key file, `annex cluster trust ID <public key> --replace`, distribute the file, and restart the
+nodes one at a time. A node whose key the others do not have yet is out of reach until they do, so replace one key at a time.
 
 ## Lock and security audit (2026-12-16)
 
@@ -333,6 +434,21 @@ with a test that fails on the code before (`tests/test_lock_hunt.py`, `tests/tes
 For operators, the main item from the lock and security audit: new database, collection and data
 directories are created owner-only, mode 0700, and the files inside 0600 whatever the umask.
 A database made before that change keeps its old modes: run `chmod 700` on its root (opening one whose root is reachable by group or others logs a warning saying so); a directory you create yourself keeps your mode.
+
+## A database directory from someone else
+
+A backup, a copy or an archive of a database is input, like a request body. Opening one must not destroy files outside
+it, publish your files with it, or hang (`tests/test_tampered_store.py`, `tests/test_tampered_opening.py`):
+
+- No link or junction inside the directory is written through, and a manifest may name only its own segments. A linked
+  database root works. A linked collection is refused; set `ANNEX_ALLOW_LINKED_COLLECTIONS=1` if you made that link.
+- Named pipes in place of files are refused. Logs are never cut in place, and recovery only unlinks a file that has a
+  second name instead of zeroing it.
+- Not covered: a hard link planted in the directory by someone with local access is still reached by appends and by an
+  explicit erasure. Do not open a directory another local user can still modify.
+
+A log or erasure journal damaged after a clean close is refused. `ANNEX_ACCEPT_LOG_LOSS=1` opens a damaged log with what
+is still readable, which loses acknowledged writes: keep a copy of the directory first.
 
 ## Signing keys (certificates)
 

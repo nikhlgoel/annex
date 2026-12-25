@@ -360,8 +360,10 @@ def _field_tree(key: str, value: Any) -> tuple:
 
 def compile_filter(spec: dict | None) -> Filter:
     """Compile a filter specification into a :class:`Filter`."""
-    if not spec:
+    if spec is None or (isinstance(spec, dict) and not spec):
         return Filter(_always_true)
+    if not isinstance(spec, dict):
+        raise QueryError(f"a filter must be an object, got {type(spec).__name__}")
     fields: set[str] = set()
     eq_fields: set[str] = set()
     clauses = [0]
@@ -407,6 +409,8 @@ def compile_filter(spec: dict | None) -> Filter:
         trees: list[tuple] = []
         for key, value in node.items():
             if not isinstance(key, str):
+                raise QueryError(f"filter keys must be strings, got {key!r}")
+            if not isinstance(key, str):
                 raise QueryError(f"filter keys must be strings, got {type(key).__name__}")
             if key == "$and":
                 subs = [build(v, conj, depth + 1) for v in clause_list(key, value)]
@@ -430,6 +434,8 @@ def compile_filter(spec: dict | None) -> Filter:
                 if key in equality_seen:  # the index keeps one clause per field
                     pure[0] = False
                 equality_seen.add(key)
+                if isinstance(value, dict) and not all(isinstance(k, str) for k in value):
+                    raise QueryError(f"the condition on {key!r} has a key that is not a string")
                 if isinstance(value, dict) and any(k.startswith("$") for k in value):
                     ops = list(value.items())
                     if not _pure_ops(ops):
@@ -447,7 +453,15 @@ def compile_filter(spec: dict | None) -> Filter:
                                 equalities[key] = tuple(rhs)
                     # $regex runs on a linear-time matcher: re backtracks exponentially
                     ops = [
-                        (op, SafeRegex(rhs, budget) if op == "$regex" else rhs) for op, rhs in ops
+                        (
+                            op,
+                            SafeRegex(rhs, budget)
+                            if op == "$regex"
+                            else list(rhs)
+                            if isinstance(rhs, set)
+                            else rhs,
+                        )
+                        for op, rhs in ops
                     ]
                     parts.append(_ops_on(key, ops))
                 else:

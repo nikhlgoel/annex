@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -85,7 +85,7 @@ jobs:
         run: cargo test --manifest-path kernel/Cargo.toml
       - name: build and install the extension
         run: |
-          pip install -e ".[all]" maturin
+          pip install -e ".[all]" "maturin>=1.9.4,<2"
           maturin build --release -m kernel/Cargo.toml -o dist
           pip install --force-reinstall dist/*.whl
       - name: the whole suite must pass against the native backend
@@ -107,6 +107,47 @@ jobs:
           name: annex-kernel-wheel
           path: dist/*.whl
           retention-days: 14
+
+  kernel-newest-python:
+    # The wheel is one stable-ABI build for every Python; this shows it builds and passes on the newest one without
+    # PYO3_USE_ABI3_FORWARD_COMPATIBILITY.
+    name: rust kernel (py3.14)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "kernel" }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.14", cache: pip }
+      - name: cargo test
+        run: cargo test --manifest-path kernel/Cargo.toml
+      - name: build and install the extension
+        run: |
+          pip install -e ".[all]" "maturin>=1.9.4,<2"
+          maturin build --release -m kernel/Cargo.toml -o dist
+          pip install --force-reinstall --no-deps dist/*.whl
+      - name: the whole suite must pass against the native backend
+        run: |
+          python -c "from annex import kernel; assert kernel.HAS_NATIVE and kernel.HAS_NATIVE_GRAPH, kernel.info(); print(kernel.info())"
+          annex kernel --bench --n 2000 --graph-n 500 --queries 20
+          pytest -q
+
+  kernel-macos:
+    # `cargo test` links libpython, which differs most on macOS (issue 49).
+    name: rust kernel tests (macos)
+    runs-on: macos-latest
+    # New platform: informational until it has run green a few times.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "kernel" }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - name: cargo test
+        run: cargo test --manifest-path kernel/Cargo.toml
 
   smoke:
     name: examples, benchmark, CLI

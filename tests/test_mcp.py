@@ -230,14 +230,14 @@ def test_serve_survives_every_kind_of_bad_line(db):
 
 
 # ---------------------------------------------------------------- 3. descriptors
-GOLDEN_VERSION = 5
+GOLDEN_VERSION = 6
 # Changing any descriptor changes this digest. Do it on purpose: bump DESCRIPTOR_VERSION and
 # update both literals, so clients that pinned the old digest notice.
-GOLDEN_DIGEST = "bae1900dc1ca212953f7f09b34521cae6e4a0bf82cf1c985f5684eb17852c1b6"
+GOLDEN_DIGEST = "8268c85d6b265523de29bc5a90f8dea092239bdf3d99c5ec8296a7adba21d0fc"
 
 
 def test_descriptor_digest_is_pinned():
-    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 5
+    assert GOLDEN_VERSION == DESCRIPTOR_VERSION == 6
     assert DESCRIPTOR_DIGEST == GOLDEN_DIGEST
     again = hashlib.sha256(
         json.dumps(TOOLS, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
@@ -260,6 +260,7 @@ def test_tools_list_is_identical_whoever_asks_and_whatever_the_data(db):
         "memory_supersede",
         "memory_history",
         "memory_mark_used",
+        "memory_search_many",
     ]
     for principal in (ALICE, VICTIM, ADMIN, LIMITED, READER):
         for read_only in (False, True):
@@ -293,6 +294,7 @@ def test_descriptors_are_strict_and_carry_no_instructions():
             assert banned not in low, (tool["name"], banned)
     ann = {t["name"]: t["annotations"] for t in TOOLS}
     assert ann["memory_search"]["readOnlyHint"] and ann["memory_get"]["readOnlyHint"]
+    assert ann["memory_search_many"]["readOnlyHint"]
     assert not ann["memory_write"]["readOnlyHint"] and not ann["memory_write"]["destructiveHint"]
     assert ann["memory_write"]["idempotentHint"]
     assert ann["memory_delete"]["destructiveHint"]
@@ -313,6 +315,7 @@ def test_a_principal_reads_only_its_scopes(db):
         "promoted_by": None,
         "promoted_from": None,
         "derived_from": [],
+        "hidden_sources": False,
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -401,6 +404,7 @@ def test_promotion_needs_authority_and_records_both_names(db):
         "promoted_by": "curator",
         "promoted_from": "user:alice",
         "derived_from": [],
+        "hidden_sources": False,
         "source": "inferred",
         "time": None,
         "recorded": ANY,

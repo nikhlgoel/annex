@@ -41,12 +41,13 @@ from .errors import (
     RateLimited,
     SchemaError,
 )
+from .mvcc import Snapshot
 from .text.tokenizer import Tokenizer
 
 log = logging.getLogger("annex.mcp")
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-DESCRIPTOR_VERSION = 5
+DESCRIPTOR_VERSION = 6
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 _ID = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -61,7 +62,7 @@ _DERIVED_FROM = {
     "items": {
         "type": "object",
         "properties": {"id": _ID, "scope": _SCOPE, "version": _VERSION},
-        "required": ["id"],
+        "required": ["id", "version"],
         "additionalProperties": False,
     },
 }
@@ -98,7 +99,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "as_of (a time with a UTC offset or Z) searches the memory as it stood at that instant, "
         "and include_superseded searches every stored version. Returns hits with their text, "
         "metadata and provenance (scope, author, promoter, source class, event time, recorded "
-        "time, supersession links). prior_weight (0 to 1, default 0) adds the caller's own use "
+        "time, what it was made from, supersession links). prior_weight (0 to 1, default 0) adds the caller's own use "
         "history to the ranking: hits then also carry similarity and prior, and the result is "
         "no longer the exact similarity order.",
         {
@@ -138,7 +139,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "inferred), and it must be one the caller is granted. time is the event time, with a UTC "
         "offset or Z. Optional if_version makes the write conditional on the current version of "
         "the record (0 means it must not exist). derived_from names the records an inferred or "
-        "summarised record was made from; erasing any of them also erases this record. Give the version you read with each to link exactly that one.",
+        "summarised record was made from, each with the version you read; erasing any of them also "
+        "erases this record. The write fails if one has changed since it was read. If a record's "
+        "provenance says hidden_sources, the record was also made from something in a scope that its "
+        "provenance does not name: whoever may erase there can erase it, and with it every record "
+        "derived from it.",
         {
             "collection": _NAME,
             "id": _ID,
@@ -172,8 +177,15 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "Promote a memory record",
         "Copy a record from a scope the caller may read into a scope the caller may promote "
         "into. The copy keeps the original author and records the caller as promoter. An "
-        "existing record is never overwritten.",
-        {"collection": _NAME, "id": _ID, "from_scope": _SCOPE, "to_scope": _SCOPE},
+        "existing record is never overwritten. Give the version that was read, so that a "
+        "record replaced since is not copied unseen.",
+        {
+            "collection": _NAME,
+            "id": _ID,
+            "from_scope": _SCOPE,
+            "to_scope": _SCOPE,
+            "version": {"type": "integer", "minimum": 1},
+        },
         ["collection", "id", "from_scope", "to_scope"],
         read_only=False,
         destructive=False,
@@ -183,7 +195,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "memory_supersede",
         "Supersede a memory record",
         "Correct a record without losing it. Writes a new record (id, text or vector, optional "
-        "metadata, source, time, derived_from) into the scope of the record named by old_id, which "
+        "metadata, source, time, derived_from as in memory_write) into the scope of the record named by old_id, which "
         "stays stored and is marked superseded. Fails if old_id is already superseded or id exists.",
         {
             "collection": _NAME,
@@ -231,6 +243,49 @@ TOOLS: tuple[dict[str, Any], ...] = (
         idempotent=True,
     ),
 )
+#: most queries in one ``memory_search_many``: every answer carries whole records, so this is well below HTTP's 1,000
+MAX_BATCH_QUERIES = 100
+#: most bytes of rows one ``memory_search_many`` reply may carry: a hundred full answers would not fit in memory
+MAX_BATCH_REPLY_BYTES = 32 * 1024 * 1024
+
+
+def _batch_search_tool(single: dict[str, Any]) -> dict[str, Any]:
+    """``memory_search_many``, built from ``memory_search``: the same query fields and the same arguments, so that a
+    batch cannot lack one a single search has."""
+    properties = single["inputSchema"]["properties"]
+    query = {
+        "type": "object",
+        "properties": {name: properties[name] for name in ("text", "vector")},
+        "additionalProperties": False,
+    }
+    shared = {n: s for n, s in properties.items() if n not in ("collection", "text", "vector")}
+    return _tool(
+        "memory_search_many",
+        "Search memory with several queries",
+        "Run 1 to 100 searches in one call, all of the memory as it is when the call starts. Each "
+        "query has text, a vector or both; the other arguments mean what they do in memory_search "
+        "and apply to every query. results[i] is what memory_search returns for queries[i] with "
+        "those arguments. Each query costs one request of the caller's request budget. A batch "
+        "larger than the whole per-minute budget is refused, and so is one whose reply would "
+        "pass 32 MiB: no row is ever cut short.",
+        {
+            "collection": properties["collection"],
+            "queries": {
+                "type": "array",
+                "items": query,
+                "minItems": 1,
+                "maxItems": MAX_BATCH_QUERIES,
+            },
+            **shared,
+        },
+        ["collection", "queries"],
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+    )
+
+
+TOOLS += (_batch_search_tool(TOOLS[0]),)
 _MUTATING = frozenset(
     {"memory_write", "memory_delete", "memory_promote", "memory_supersede", "memory_mark_used"}
 )
@@ -332,6 +387,8 @@ def _validate(schema: dict[str, Any], value: Any, path: str = "arguments") -> No
     elif kind == "array":
         if not isinstance(value, list):
             raise _ArgError(f"{path}: must be an array")
+        if len(value) < schema.get("minItems", 0):
+            raise _ArgError(f"{path}: fewer than {schema['minItems']} items")
         if len(value) > schema.get("maxItems", len(value)):
             raise _ArgError(f"{path}: more than {schema['maxItems']} items")
         if "items" in schema:
@@ -406,6 +463,13 @@ def _compact(obj: Any) -> str:
     return json.dumps(obj, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
+def _wire_size(value: Any) -> int:
+    """Bytes ``value`` adds to a tool result, which carries it twice: as ``structuredContent``, and as text, where its
+    quotes and backslashes are escaped once more."""
+    text = _compact(value)
+    return 2 * len(text) + text.count('"') + text.count("\\")
+
+
 def _ok(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": _compact(payload)}],
@@ -474,6 +538,7 @@ class McpServer:
             "memory_supersede": self._supersede,
             "memory_history": self._history,
             "memory_mark_used": self._mark_used,
+            "memory_search_many": self._search_many,
         }
         self._schemas = {t["name"]: t["inputSchema"] for t in TOOLS}
 
@@ -630,13 +695,16 @@ class McpServer:
         return arr.tolist()
 
     # -- tools -----------------------------------------------------------------------------
-    def _search(self, a: dict[str, Any]) -> dict[str, Any]:
+    def _check_k(self, k: int) -> None:
+        max_k = self.principal.limits.max_k
+        if max_k is not None and k > max_k:
+            raise _ToolError("SchemaError", f"k exceeds this principal's max_k of {max_k}")
+
+    def _search(self, a: dict[str, Any], snapshot: Snapshot | None = None) -> dict[str, Any]:
         text, vector = a.get("text") or None, a.get("vector")
         if text is None and vector is None:
             raise _ArgError("arguments: supply text or vector")
-        max_k = self.principal.limits.max_k
-        if max_k is not None and a.get("k", 10) > max_k:
-            raise _ToolError("SchemaError", f"k exceeds this principal's max_k of {max_k}")
+        self._check_k(a.get("k", 10))
         view = self._open(a["collection"])
         if vector is None and self.embedder is not None:
             assert text is not None  # supply text or vector: checked above
@@ -653,11 +721,43 @@ class McpServer:
             as_of=a.get("as_of"),
             include_superseded=a.get("include_superseded", False),
             prior_weight=a.get("prior_weight", 0),
+            snapshot=snapshot,
         )
         payload: dict[str, Any] = {"hits": [h.as_dict() for h in result.hits]}
         if "diagnostics" in result.plan:
             payload["diagnostics"] = result.plan["diagnostics"]
         return payload
+
+    def _search_many(self, a: dict[str, Any]) -> dict[str, Any]:
+        """``memory_search`` once per query, on one snapshot: the same code, so a batch cannot be scoped, ranked or
+        filtered differently from the single searches it stands for. Limits and charge are those of HTTP's
+        ``search_many``. Its rows hold whole records, so the reply also has a size limit: the call is refused as soon
+        as the rows pass it, never answered with a shortened row."""
+        queries = a["queries"]
+        for i, query in enumerate(queries):
+            if not query.get("text") and query.get("vector") is None:
+                raise _ArgError(f"arguments.queries[{i}]: supply text or vector")
+        self._check_k(a.get("k", 10))
+        # a collection this principal may not use fails before the batch is charged
+        collection = self._open(a["collection"]).collection
+        self.limiter.charge_batch(self.principal, len(queries))
+        shared = {name: value for name, value in a.items() if name != "queries"}
+        results: list[dict[str, Any]] = []
+        size = 0
+        with collection.snapshot() as snapshot:
+            for query in queries:
+                row = self._search({**shared, **query}, snapshot)
+                # hit by hit, so that no more than the limit and one record is ever encoded
+                for part in ({**row, "hits": []}, *row["hits"]):
+                    size += _wire_size(part)
+                    if size > MAX_BATCH_REPLY_BYTES:
+                        raise _ToolError(
+                            "ReplyTooLarge",
+                            f"the reply would pass {MAX_BATCH_REPLY_BYTES} bytes; send fewer queries "
+                            "or ask for a smaller k",
+                        )
+                results.append(row)
+        return {"results": results}
 
     def _get(self, a: dict[str, Any]) -> dict[str, Any]:
         hit = self._open(a["collection"]).get(a["id"], scope=a.get("scope"))
@@ -704,7 +804,9 @@ class McpServer:
         view = self._open(a["collection"])
         # a promotion writes a record, like memory_write
         self.limiter.charge(self.principal, "writes")
-        hit = view.promote(a["id"], from_scope=a["from_scope"], to_scope=a["to_scope"])
+        hit = view.promote(
+            a["id"], from_scope=a["from_scope"], to_scope=a["to_scope"], version=a.get("version")
+        )
         return {"record": hit.as_dict()}
 
     def _supersede(self, a: dict[str, Any]) -> dict[str, Any]:

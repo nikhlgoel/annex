@@ -234,6 +234,7 @@ def test_get_returns_provenance_and_no_reserved_metadata(env):
         "promoted_by": None,
         "promoted_from": None,
         "derived_from": [],
+        "hidden_sources": False,
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -310,6 +311,7 @@ def test_promotion(env):
         "promoted_by": "curator",
         "promoted_from": "user:alice",
         "derived_from": [],
+        "hidden_sources": False,
         "source": "inferred",
         "time": None,
         "recorded": ANY,
@@ -585,7 +587,8 @@ def test_erasure_over_http_reaches_the_summary_declared_from_the_record(env):
         c.post(f"{COLL}/documents", json={"documents": sources}, headers=h("alice")).status_code
         == 200
     )
-    made = [doc("s", text="alice's code", source="inferred", derived_from=["x"])]
+    x = {"id": "x", "version": c.get(f"{COLL}/documents/x", headers=h("alice")).json()["version"]}
+    made = [doc("s", text="alice's code", source="inferred", derived_from=[x])]
     assert (
         c.post(f"{COLL}/documents", json={"documents": made}, headers=h("alice")).status_code == 200
     )

@@ -40,6 +40,7 @@ class ClusterSimulator:
         self._queue: list[_Scheduled] = []
         self._seq = 0
         self._partitions: list[set[NodeId]] = []
+        self._cuts: set[tuple[NodeId, NodeId]] = set()
         self.delivered = 0
         self.dropped = 0
 
@@ -48,10 +49,17 @@ class ClusterSimulator:
         """Split the network; nodes can only talk within their own group."""
         self._partitions = [set(g) for g in groups]
 
+    def cut(self, src: NodeId, dst: NodeId) -> None:
+        """Drop what ``src`` sends to ``dst``; the other direction still works."""
+        self._cuts.add((src, dst))
+
     def heal(self) -> None:
         self._partitions = []
+        self._cuts.clear()
 
     def _reachable(self, src: NodeId, dst: NodeId) -> bool:
+        if (src, dst) in self._cuts:
+            return False
         if not self._partitions:
             return True
         return any(src in g and dst in g for g in self._partitions)

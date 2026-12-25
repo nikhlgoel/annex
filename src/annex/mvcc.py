@@ -20,6 +20,8 @@ horizon rule PostgreSQL uses.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import itertools
 import threading
 from collections.abc import Callable
@@ -58,6 +60,45 @@ class Version:
     @property
     def is_live(self) -> bool:
         return self.dead == INF
+
+
+class SnapshotNames:
+    """The numbers that stand for snapshots in what a confined caller is given.
+
+    A sequence number counts every scope's writes. Its name is its image under a keyed permutation of 52-bit integers
+    (a ten-round Feistel network over HMAC-SHA256): the same snapshot always has the same name, a name says nothing
+    about the sequence behind it or how far apart two are, and the collection, which holds the key, reads it back with
+    nothing stored. 52 bits keep a name exact in JSON readers that hold numbers as doubles.
+    """
+
+    _HALF = 26
+    _MASK = (1 << _HALF) - 1
+    _ROUNDS = 10
+
+    def __init__(self, key: bytes) -> None:
+        self._key = key
+
+    def _round(self, i: int, half: int) -> int:
+        digest = hmac.new(self._key, bytes([i]) + half.to_bytes(4, "big"), hashlib.sha256).digest()
+        return int.from_bytes(digest[:4], "big") & self._MASK
+
+    def name(self, seq: Seq) -> int:
+        if not 0 <= seq < 1 << (2 * self._HALF):
+            raise ValueError("sequence number out of range")
+        left, right = seq >> self._HALF, seq & self._MASK
+        for i in range(self._ROUNDS):
+            left, right = right, left ^ self._round(i, right)
+        return left << self._HALF | right
+
+    def seq(self, name: int) -> Seq | None:
+        """The sequence number ``name`` stands for. Every 52-bit number stands for one, so the caller checks that it is
+        one the collection has reached: a made-up name passes that with a chance of its sequence over 2^52."""
+        if not 0 <= name < 1 << (2 * self._HALF):
+            return None
+        left, right = name >> self._HALF, name & self._MASK
+        for i in reversed(range(self._ROUNDS)):
+            left, right = right ^ self._round(i, left), left
+        return left << self._HALF | right
 
 
 class SnapshotRegistry:
@@ -111,7 +152,7 @@ class SnapshotRegistry:
 class Snapshot:
     """Context manager pinning a consistent point-in-time view."""
 
-    __slots__ = ("_registry", "_handle", "seq", "collection", "__weakref__")
+    __slots__ = ("_registry", "_handle", "seq", "collection", "closed", "__weakref__")
 
     def __init__(
         self, registry: SnapshotRegistry, seq: Seq | Callable[[], Seq], collection=None
@@ -120,6 +161,7 @@ class Snapshot:
         one step (see :meth:`SnapshotRegistry.acquire_current`)."""
         self._registry = registry
         self.collection = collection
+        self.closed = False
         if callable(seq):
             self._handle, self.seq = registry.acquire_current(seq)
         else:
@@ -127,6 +169,7 @@ class Snapshot:
             self._handle = registry.acquire(seq)
 
     def close(self) -> None:
+        self.closed = True
         self._registry.release(self._handle)
 
     def __enter__(self) -> Snapshot:

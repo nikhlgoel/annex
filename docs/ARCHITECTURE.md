@@ -103,8 +103,13 @@ Three pieces sit above the core:
 | Module | Responsibility |
 |---|---|
 | `wire.py` | The only place that turns RPC dataclasses into JSON and back |
+| `identity.py` | `NodeAuth` - one key per node: who sent a message, proved to the one it was sent to, once; the answers too |
 | `transport.py` | `InProcessTransport` (direct hand-off) and `HttpTransport` (POST to a peer's `/v1/raft/message`); an unreachable peer is a *dropped packet*, never an exception |
 | `service.py` | `RaftService` - the thread-safe shell that owns the cluster layer's only lock, pumps outbound envelopes and feeds replies back |
+
+**A healthy term stays.** A node whose election timer runs out asks first whether it would win (pre-vote) and raises its term
+only after a quorum says yes; nobody says yes while it hears a leader. So a node that was cut off returns without deposing
+anyone. A leader that a quorum has not answered for an election timeout steps down.
 
 **Log compaction.** `RaftNode.compact()` folds the applied prefix into a
 state-machine snapshot and discards it; log indices are stored absolutely and
@@ -134,3 +139,5 @@ always overlap.
 | Crash during segment flush | `*.tmp` is orphaned; the manifest still points at the previous set |
 | Corrupted segment vector block | CRC check fails at open with `CorruptionError` |
 | Leader loss (cluster) | New election after a randomised timeout; committed entries survive by the leader-completeness rule |
+| A node cut off and back (cluster) | It returns in the term it left; the leader and its term stay |
+| Leader cut off from a quorum (cluster) | It steps down within about two election timeouts and refuses writes, which it could not commit |

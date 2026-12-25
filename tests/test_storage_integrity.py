@@ -8,6 +8,7 @@ acknowledged write after it; malformed bytes raised struct.error, TypeError, Uni
 from __future__ import annotations
 
 import json
+import shutil
 import struct
 import zlib
 
@@ -18,7 +19,7 @@ from annex import Database
 from annex.errors import CorruptionError
 
 
-def _store(tmp_path, *, flush_at=None, n=20):
+def _store(tmp_path, *, flush_at=None, n=20, crashed=False):
     db = Database(tmp_path / "db")
     coll = db.create_collection("c", dim=4, index="flat", metric="l2")
     for i in range(n):
@@ -27,6 +28,14 @@ def _store(tmp_path, *, flush_at=None, n=20):
         )
         if flush_at is not None and i == flush_at:
             coll.flush()
+    if (
+        crashed
+    ):  # the files as a killed process would leave them: a clean close records where the log ends
+        shutil.copytree(
+            tmp_path / "db", tmp_path / "crashed", ignore=shutil.ignore_patterns("annex.lock")
+        )
+        db.close()
+        return tmp_path / "crashed" / "c"
     db.close()
     return tmp_path / "db" / "c"
 
@@ -47,7 +56,7 @@ def _flip(path, at):
 
 
 def test_a_damaged_frame_mid_log_is_refused_and_the_log_kept(tmp_path):
-    root = _store(tmp_path)
+    root = _store(tmp_path, crashed=True)
     wal = root / "data" / "wal.log"
     size = wal.stat().st_size
     _flip(wal, size // 3)
@@ -58,7 +67,7 @@ def test_a_damaged_frame_mid_log_is_refused_and_the_log_kept(tmp_path):
 
 
 def test_a_torn_tail_is_still_truncated(tmp_path):
-    root = _store(tmp_path)
+    root = _store(tmp_path, crashed=True)
     wal = root / "data" / "wal.log"
     wal.write_bytes(wal.read_bytes()[:-7])  # a crash mid-write of the last frame
     docs = _open(root)

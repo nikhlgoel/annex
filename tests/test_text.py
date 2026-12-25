@@ -1,3 +1,6 @@
+import threading
+from collections import Counter
+
 import pytest
 
 from annex.text import BM25Index, Tokenizer
@@ -80,3 +83,65 @@ def test_stats(index):
 
 def test_empty_index_returns_nothing():
     assert BM25Index().search("anything") == []
+
+
+# ---- the statistics beside a writer (limit L23) --------------------------------------------------
+
+
+@pytest.mark.parametrize("change", ["add", "uncount", "remove"])
+def test_idf_beside_a_writer_never_mixes_two_states(change):
+    """``N`` and ``df`` used to be read while a writer was between changing one and the other."""
+    index = BM25Index()
+    for i in range(10):
+        index.add(i, "alpha", group="a")
+    inside, go_on = threading.Event(), threading.Event()
+
+    def pause():
+        inside.set()
+        go_on.wait(0.5)  # (a reader that waits for this writer lets it time out)
+
+    class Slow(Counter):
+        def update(self, *args, **kwargs):
+            pause()
+            super().update(*args, **kwargs)
+
+        def __setitem__(self, term, count):
+            pause()
+            super().__setitem__(term, count)
+
+    for groups in (None, lambda g: g == "a"):
+        before = index.idf("alpha", groups)
+        if groups is None:
+            index._df = Slow(index._df)
+        else:
+            index._df = Counter(index._df)
+            index._group_df["a"] = Slow(index._group_df["a"])
+        inside.clear()
+        go_on.clear()
+        n = index.num_docs
+        args = (n, "alpha", "a") if change == "add" else (n - 1,)
+        writer = threading.Thread(target=getattr(index, change), args=args)
+        writer.start()
+        assert inside.wait(10)
+        seen = index.idf("alpha", groups)
+        go_on.set()
+        writer.join(10)
+        after = index.idf("alpha", groups)
+        assert before != after and seen in (before, after)
+
+
+def test_idf_does_not_run_the_callers_predicate_under_its_lock():
+    index = BM25Index()
+    for i in range(5):
+        index.add(i, "alpha", group="a")
+    done = []
+
+    def groups(name):
+        writer = threading.Thread(target=lambda: (index.add(99, "beta", "a"), done.append(1)))
+        writer.start()
+        writer.join(10)
+        return True
+
+    before = index.idf("alpha")
+    assert index.idf("alpha", groups) == before  # one state of the counters, taken before the write
+    assert done

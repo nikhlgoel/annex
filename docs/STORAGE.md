@@ -4,13 +4,18 @@
 
 ```
 <database>/
-└── <collection>/
-    ├── collection.json          # immutable CollectionConfig
-    └── data/
-        ├── MANIFEST.json        # segment list + last sequence number
-        ├── wal.log              # append-only write-ahead log
-        └── seg-000000-*.aseg    # immutable segments
+├── <collection>/
+│   ├── collection.json          # immutable CollectionConfig
+│   └── data/
+│       ├── MANIFEST.json        # segment list + last sequence number
+│       ├── wal.log              # append-only write-ahead log
+│       └── seg-000000-*.aseg    # immutable segments
+└── .import-staging/             # only while an atomic import builds a new collection
 ```
+
+A collection built in `.import-staging` has the same layout. When it is complete its directory is renamed to the
+collection's name, which is the one step that makes it exist. What a killed process left there is shredded at the next
+open of the database (the directory lock shows nobody is building in it).
 
 ## WAL frame
 
@@ -73,5 +78,8 @@ hidden by that tombstone.
 3. Replay the WAL tail; every frame re-applies its mutation and advances `seq`.
 4. On a CRC failure: truncate the WAL at that offset and stop — those bytes were
    never acknowledged to a client.
-5. The collection rebuilds its ANN index, BM25 index and MVCC tables from the
+5. A transaction's frames are applied only if its `TXN_COMMIT` follows. A log that ends in frames without one is
+   replaced before anything else is written (the committed records are flushed to a segment first), so a later
+   commit marker cannot commit them.
+6. The collection rebuilds its ANN index, BM25 index and MVCC tables from the
    recovered records, deterministically.

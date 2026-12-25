@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
+import re
 import struct
 import time
-from collections.abc import Iterator
+import zlib
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,7 +20,7 @@ import numpy as np
 from ..config import PRIVATE_DIR, StorageConfig
 from ..errors import CorruptionError, DatabaseLockedError
 from ..types import Metadata, Seq
-from ..util.fsmode import private_opener
+from ..util.fsmode import private_opener, require_own_directory, require_regular
 from .codec import (
     DIGEST_BYTES,
     Frame,
@@ -31,15 +34,21 @@ from .codec import (
 )
 from .sealed import read_sealed, write_sealed
 from .segment import Segment, SegmentWriter
-from .shred import free
+from .shred import free, fsync_dir
 from .wal import WriteAheadLog
 
 MANIFEST = "MANIFEST.json"
+#: opens a log that was damaged after a clean close, losing what cannot be read
+ACCEPT_LOG_LOSS = "ANNEX_ACCEPT_LOG_LOSS"
 JOURNAL = (
     "erasures.log"  # one line per erased id: keyed digest and sequence; never the id or its data
 )
 MIN_NEEDLE = 8  # bytes; erased strings shorter than this are not used as evidence in the scan
 FLAG_TXN = 1  # frame belongs to a transaction; applied on recovery only if its TXN_COMMIT follows
+#: what an interrupted write can leave behind: a segment, or the temporary file of a segment, manifest or log rotation
+_LEFTOVER = re.compile(
+    rf"seg-[0-9a-z-]+\.aseg(\.tmp)?|{re.escape(MANIFEST)}\.tmp|MANIFEST\.tmp|wal\.log(\.shred)?\.tmp|erasures\.log\.tmp"
+)
 
 
 @dataclass(slots=True)
@@ -71,6 +80,7 @@ class LSMStore:
         erasures: dict[str, Seq] | None = None,
     ) -> None:
         self.dir = Path(directory)
+        require_own_directory(self.dir)
         self.dir.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
         self.dim = dim
         self.config = config or StorageConfig()
@@ -91,6 +101,10 @@ class LSMStore:
             set()
         )  # ids dropped while recovering an unfinished erasure
         self._failed: str | None = None  # see `failed`
+        self._journal_mark: tuple[int, int] | None = None
+        #: true while opening: nobody asked for what recovery shreds, and a received directory chooses what that is,
+        #: so a file with another name (a backup, or someone else's) only loses this one
+        self.spare_shared = True
         #: set by :meth:`close`. A closed store has given up the directory (its Database released the lock, and
         #: another may hold it now), so it never writes there again: not a frame, a segment or a manifest.
         self._closed = False
@@ -108,6 +122,7 @@ class LSMStore:
         except FileNotFoundError as exc:
             self.wal.close()
             raise CorruptionError(f"store at {self.dir} is missing a file: {exc}") from exc
+        self.spare_shared = False
 
     # ------------------------------------------------------------------
     # recovery
@@ -118,11 +133,17 @@ class LSMStore:
 
     def _read_manifest(self) -> dict:
         if not self.manifest_path.exists():
+            if any(self.dir.glob("seg-*.aseg")):
+                # the first manifest is written before the first segment: without it, every segment would be taken for
+                # the leftover of a crash and destroyed
+                raise CorruptionError(
+                    f"{self.manifest_path} is missing but the store has segment files: restore the manifest"
+                )
             return {"segments": [], "seq": 0, "dim": self.dim}
         manifest, _sealed = read_sealed(self.manifest_path)
         return manifest
 
-    def _write_manifest(self) -> None:
+    def _write_manifest(self, *, seal_log: bool = False) -> None:
         payload = {
             "segments": self._segments,
             "seq": self._seq,
@@ -131,7 +152,52 @@ class LSMStore:
             "pending_erasures": self._pending,
             "updated_at": time.time(),
         }
+        if self._journal_mark is not None:
+            payload["journal_lines"], payload["journal_crc"] = self._journal_mark
+        if (
+            seal_log
+        ):  # only a close does this: an open drops it again before anything can change the log
+            data = self.wal.path.read_bytes()
+            payload["log_end"], payload["log_crc"] = len(data), zlib.crc32(data)
         write_sealed(self.manifest_path, payload)
+
+    def _journal_state(self) -> tuple[int, int]:
+        """``(lines, checksum)`` of the erasure journal's complete lines."""
+        path = self.dir / JOURNAL
+        require_regular(path)
+        raw = path.read_bytes() if path.exists() else b""
+        complete = raw[: raw.rfind(b"\n") + 1]
+        return complete.count(b"\n"), zlib.crc32(complete)
+
+    def _check_against_close(self, manifest: dict) -> None:
+        """Compare the journal and the log with what the manifest recorded about them.
+
+        A torn final record looks the same as damage, so without a second witness a log that lost acknowledged records
+        after a clean close opened as if nothing had happened, and a shortened journal let a restored backup serve what
+        had been erased."""
+        lines = manifest.get("journal_lines")
+        if lines:
+            path = self.dir / JOURNAL
+            require_regular(path)
+            raw = path.read_bytes() if path.exists() else b""
+            head = b"".join(raw.splitlines(keepends=True)[:lines])
+            if head.count(b"\n") != lines or zlib.crc32(head) != manifest.get("journal_crc"):
+                raise CorruptionError(f"{path}: the erasure journal is damaged or has lost lines")
+        end = manifest.get("log_end")
+        if end is None:
+            return
+        data = self.wal.path.read_bytes()
+        intact = len(data) >= end and zlib.crc32(data[:end]) == manifest.get("log_crc")
+        if not intact and os.environ.get(ACCEPT_LOG_LOSS) != "1":
+            raise CorruptionError(
+                f"{self.wal.path} was damaged or shortened after it was closed cleanly: restore it, or set "
+                f"{ACCEPT_LOG_LOSS}=1 to open with whatever is still readable"
+            )
+        kept = {k: v for k, v in manifest.items() if k not in ("log_end", "log_crc")}
+        with contextlib.suppress(
+            OSError
+        ):  # a full disk: the log can only grow from here, so the record stays true
+            write_sealed(self.manifest_path, kept)
 
     def digest(self, rec_id: str) -> bytes:
         """Keyed digest naming an erased id in logs and the manifest without storing the id."""
@@ -141,7 +207,9 @@ class LSMStore:
         manifest = self._read_manifest()
         if manifest.get("dim", self.dim) != self.dim:
             raise CorruptionError(f"store dim {manifest['dim']} != requested dim {self.dim}")
-        self._segments = list(manifest.get("segments", []))
+        self._check_against_close(manifest)
+        self._journal_mark = self._journal_state()
+        self._segments = [self._segment_name(n) for n in manifest.get("segments", [])]
         self._seq = int(manifest.get("seq", 0))
         salt_known = bool(manifest.get("erase_salt"))
         self._salt = bytes.fromhex(manifest.get("erase_salt", "")) or os.urandom(16)
@@ -177,8 +245,16 @@ class LSMStore:
                 )
 
         pending: list = []  # frames of a transaction whose commit marker has not been seen yet
+        unfinished_at = 0  # where the first of them starts in the log
+        at_tail = True  # nothing that took effect was written after it
         for frame in self.wal.replay():
             if frame.flags & FLAG_TXN and frame.type in (FrameType.PUT, FrameType.DELETE):
+                # numbers rise within a transaction: one that does not is the first of the next transaction, and
+                # what is held was cut short by a crash (a log written before such frames were removed on open)
+                if pending and frame.seq <= pending[-1].seq:
+                    pending = []
+                if not pending:
+                    unfinished_at, at_tail = self.wal.frame_start, True
                 pending.append(frame)
                 continue
             if frame.type is FrameType.TXN_COMMIT:
@@ -188,6 +264,7 @@ class LSMStore:
                 self._seq = max(self._seq, frame.seq)
                 continue
             pending = []  # a transaction without its commit marker never happened
+            at_tail = False
             self._replay_frame(frame)
         # an erasure whose ERASE frame is durable but whose journal line is not (a crash between
         # the two) must still reach the journal, or a backup restored later would not replay it
@@ -206,19 +283,57 @@ class LSMStore:
             }
             self._purge(self._recovered_erased | doomed)
             self._recovered_erased = set()
-        elif not salt_known:
-            self._write_manifest()  # the salt must be durable before any erasure names an id with it
+        else:
+            if not salt_known:
+                self._write_manifest()  # the salt must be durable before any erasure names an id with it
+            if pending:
+                self._drop_unfinished(unfinished_at if at_tail else None)
+
+    def _drop_unfinished(self, offset: int | None) -> None:
+        """The log ends in frames of a transaction that never committed. They must leave the log before anything is
+        appended to it: the next transaction's commit marker would commit them too, and a write that was never
+        acknowledged would come back at the following open.
+
+        They are normally the end of the log, which is then cut there. ``None``: a log written by an older version has
+        acknowledged writes after them, which must be kept, so what counts is rewritten instead."""
+        if offset is not None:
+            self.wal.cut(offset)
+        elif self._memtable:
+            self.flush()  # what did commit moves to a segment, and the log is replaced
+        else:
+            self._write_manifest()
+            self.wal.rotate(shred=self.config.shred_freed)
+
+    def relocate(self, directory: Path, rename: Callable[[], None]) -> None:
+        """Let ``rename`` move the store's files to ``directory``, and go on writing them there."""
+        self._check_usable()
+        self.wal.close()  # Windows cannot rename a directory that holds an open file
+        try:
+            rename()
+            self.dir = Path(directory)
+        finally:
+            self.wal.reopen(self.dir / "wal.log")
+
+    def _segment_name(self, name: object) -> str:
+        """A segment the manifest lists is a file of this directory: compaction and erasure shred what it names."""
+        if not isinstance(name, str) or Path(name).name != name or not name.endswith(".aseg"):
+            raise CorruptionError(
+                f"the manifest names {name!r}, which is not a segment of this store"
+            )
+        require_regular(self.dir / name)
+        return name
 
     def _shred_orphans(self) -> None:
-        """Files the manifest does not list are leftovers of an interrupted rewrite; shred them."""
+        """Files the manifest does not list are leftovers of an interrupted rewrite; shred them. Only names the
+        engine writes: a directory may hold files that are someone else's."""
         keep = set(self._segments) | {MANIFEST, "wal.log", JOURNAL}
         for f in self.dir.iterdir():
             if (
-                f.is_file()
-                and f.name not in keep
-                and (f.suffix in (".aseg", ".tmp") or f.name.endswith(".aseg.tmp"))
+                f.name not in keep
+                and _LEFTOVER.fullmatch(f.name)
+                and (f.is_file() or f.is_symlink())
             ):
-                free(f, shred_first=True)
+                free(f, shred_first=True, keep_shared=True)
 
     def _replay_frame(self, frame: Frame) -> None:
         self._seq = max(self._seq, frame.seq)
@@ -442,7 +557,11 @@ class LSMStore:
         self._segments.append(name)
         self._memtable.clear()
         self._write_manifest()
-        self.wal.rotate(shred=self.config.shred_freed if shred is None else shred)
+        # ``shred`` is given only by erasure, which destroys every name; routine work spares a hard-link backup
+        self.wal.rotate(
+            shred=self.config.shred_freed if shred is None else shred,
+            keep_shared=shred is None or self.spare_shared,
+        )
         if len(self._segments) >= self.config.compaction_trigger:
             self.compact(shred=shred)
         return name
@@ -481,7 +600,11 @@ class LSMStore:
         self._segments = [name]
         self._write_manifest()
         for stale in old:
-            free(self.dir / stale, shred_first=self.config.shred_freed if shred is None else shred)
+            free(
+                self.dir / stale,
+                shred_first=self.config.shred_freed if shred is None else shred,
+                keep_shared=shred is None or self.spare_shared,
+            )
         return name
 
     # ------------------------------------------------------------------
@@ -558,9 +681,9 @@ class LSMStore:
             self._memtable.clear()
             rewritten.append(name)
         self._write_manifest()
-        self.wal.rotate(shred=True)
+        self.wal.rotate(shred=True, keep_shared=self.spare_shared)
         for name in stale:
-            free(self.dir / name, shred_first=True)
+            free(self.dir / name, shred_first=True, keep_shared=self.spare_shared)
         found = self._find(needles)
         if not found:
             self._pending, self._cascaded = {}, {}
@@ -581,6 +704,7 @@ class LSMStore:
         journals that erasure again from the WAL or the manifest); any other bad line is corruption.
         """
         path = self.dir / JOURNAL
+        require_regular(path)
         if not path.exists():
             return {}
         raw = path.read_bytes()
@@ -607,12 +731,18 @@ class LSMStore:
         if path.exists():
             raw = path.read_bytes()
             if raw and not raw.endswith(b"\n"):
-                with open(path, "r+b") as fh:
-                    fh.truncate(raw.rfind(b"\n") + 1)  # 0 when the only line is torn
+                tmp = path.with_name(JOURNAL + ".tmp")
+                with open(tmp, "wb", opener=private_opener) as fh:
+                    fh.write(raw[: raw.rfind(b"\n") + 1])  # nothing when the only line is torn
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)  # never cut in place: the old file may have other names
+                fsync_dir(self.dir)
         with open(path, "ab", opener=private_opener) as fh:
             fh.write("".join(f"{d} {s}\n" for d, s in entries.items()).encode("ascii"))
             fh.flush()
             os.fsync(fh.fileno())
+        self._journal_mark = self._journal_state()
 
     def ids_erased_by(self, journal: dict[str, Seq]) -> list[str]:
         """Ids held here that an erasure journal (this store's or a newer copy's) has erased.
@@ -713,8 +843,14 @@ class LSMStore:
         if self._closed:
             return
         self._closed = True
-        self._write_manifest()
-        self.wal.close()
+        try:
+            if self.failed:  # memory and the log may differ: record nothing about the log
+                self._write_manifest()
+            else:
+                self.wal.flush()  # first: the manifest must not describe bytes a power cut can still take
+                self._write_manifest(seal_log=True)
+        finally:
+            self.wal.close()
 
     def __enter__(self) -> LSMStore:
         return self

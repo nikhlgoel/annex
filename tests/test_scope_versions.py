@@ -10,6 +10,7 @@ import pytest
 
 from annex import Database
 from annex.authority import Principal, ScopedCollection
+from annex.db import Collection
 from annex.errors import ConflictError
 
 DIM = 4
@@ -112,6 +113,27 @@ def test_a_serial_is_never_reused_after_a_delete_and_a_recreate(tmp_path):
         db.close()
 
 
+def test_a_serial_is_never_the_number_a_record_older_than_the_serials_shows(tmp_path, monkeypatch):
+    """Such a record shows its commit sequence. A serial that reached the same number would make a version someone read
+    before stand for other data, in ``if_version`` and in ``derived_from``."""
+    db, coll = new_collection(tmp_path / "db")
+    with monkeypatch.context() as old:
+        old.setattr(Collection, "_next_scope_version", lambda self, scope: None)
+        ScopedCollection(coll, BOB).upsert_many([doc(i) for i in range(20)])
+        ScopedCollection(coll, ALICE).upsert_many([doc(0)])
+    db.close()
+    db = Database(tmp_path / "db")
+    try:
+        alice = ScopedCollection(db.open_collection("m"), ALICE)
+        shown = alice.get("r0").version
+        assert shown == 21
+        for _ in range(30):
+            alice.upsert_many([doc(0)])
+            assert alice.get("r0").version > shown
+    finally:
+        db.close()
+
+
 def test_serials_continue_across_a_clean_restart(tmp_path):
     db, coll = new_collection(tmp_path / "db")
     ScopedCollection(coll, ALICE).upsert_many([doc(0), doc(1), doc(2)])
@@ -185,3 +207,26 @@ def test_the_serial_file_never_holds_a_scope_name(tmp_path):
     db.close()
     raw = (tmp_path / "db" / "m" / "scope_versions.json").read_bytes()
     assert b"patient" not in raw and b"30789" not in raw
+
+
+def test_the_floor_an_old_record_raised_outlives_the_record(tmp_path, monkeypatch):
+    """A session that only deletes writes no serial of its own, so the floor has to be saved when it is raised."""
+    db, coll = new_collection(tmp_path / "db")
+    with monkeypatch.context() as old:
+        old.setattr(Collection, "_next_scope_version", lambda self, scope: None)
+        ScopedCollection(coll, BOB).upsert_many([doc(i) for i in range(20)])
+        ScopedCollection(coll, ALICE).upsert_many([doc(0)])
+    db.close()
+    db = Database(tmp_path / "db")
+    alice = ScopedCollection(db.open_collection("m"), ALICE)
+    shown = alice.get("r0").version
+    alice.delete("r0")
+    db.close()
+    db = Database(tmp_path / "db")
+    try:
+        alice = ScopedCollection(db.open_collection("m"), ALICE)
+        for _ in range(30):
+            alice.upsert_many([doc(0)])
+            assert alice.get("r0").version > shown
+    finally:
+        db.close()

@@ -9,6 +9,7 @@ Examples
     annex query papers --text "graph neural networks" --k 5
     annex stats papers
     annex bench --n 20000 --dim 128
+    annex kernel --bench
     annex serve --port 8080
 """
 
@@ -57,6 +58,8 @@ class _CleanErrors(TyperGroup):
 app = typer.Typer(add_completion=False, help="Annex vector search engine", cls=_CleanErrors)
 principal_app = typer.Typer(add_completion=False, help="Manage principals files (authority mode)")
 app.add_typer(principal_app, name="principal")
+cluster_app = typer.Typer(add_completion=False, help="Give every node of a cluster its own key")
+app.add_typer(cluster_app, name="cluster")
 console = Console()
 
 
@@ -178,6 +181,15 @@ def import_cmd(
     ),
     index: str = typer.Option("hnsw", help="hnsw or flat"),
     dim: int = typer.Option(0, help="vector size (hnswlib files only)"),
+    atomic: bool | None = typer.Option(
+        None,
+        "--atomic/--no-atomic",
+        help="all of the source or nothing (the default for a new collection; into an existing one, rows are "
+        "written in batches unless --atomic, which holds the source in memory)",
+    ),
+    on_duplicate: str = typer.Option(
+        "last", help="for an id the source gives twice: last, first or error"
+    ),
 ) -> None:
     """Import vectors from another system (see docs/MIGRATION.md)."""
     from . import migrate
@@ -185,6 +197,11 @@ def import_cmd(
     if metric is not None:
         _choice("--metric", metric, Metric)
     _choice("--index", index, IndexKind)
+    if on_duplicate not in migrate.ON_DUPLICATE:
+        raise ConfigError(
+            f"--on-duplicate must be one of {', '.join(migrate.ON_DUPLICATE)}, got {on_duplicate!r}"
+        )
+    how: dict[str, Any] = {"index": index, "atomic": atomic, "on_duplicate": on_duplicate}
     kind = fmt
     if kind == "auto":
         kind = {".jsonl": "jsonl", ".npy": "npy", ".npz": "npy", ".bin": "hnswlib"}.get(
@@ -204,14 +221,14 @@ def import_cmd(
     db = _db(data, create=True)
     try:
         if kind == "jsonl":
-            rep = migrate.import_jsonl(db, name, source, metric=metric or "cosine", index=index)
+            rep = migrate.import_jsonl(db, name, source, metric=metric or "cosine", **how)
         elif kind == "npy":
-            rep = migrate.import_npy(db, name, source, metric=metric or "cosine", index=index)
+            rep = migrate.import_npy(db, name, source, metric=metric or "cosine", **how)
         elif kind == "faiss":
-            rep = migrate.import_faiss(db, name, source, metric=metric, index=index)
+            rep = migrate.import_faiss(db, name, source, metric=metric, **how)
         else:
             space = {"l2": "l2", "dot": "ip", "cosine": "cosine"}[metric or "cosine"]
-            rep = migrate.import_hnswlib(db, name, source, dim=dim, space=space, index=index)
+            rep = migrate.import_hnswlib(db, name, source, dim=dim, space=space, **how)
     except ImportError as exc:
         # faiss or hnswlib is not installed: say so, as for any other refusal
         raise ConfigError(str(exc)) from exc
@@ -504,6 +521,84 @@ def bench(
         console.print(res.row())
 
 
+@app.command("kernel")
+def kernel_cmd(
+    bench_: bool = typer.Option(
+        False, "--bench", help="time the native kernel against the pure-Python path on this machine"
+    ),
+    n: int = typer.Option(20_000, "--n", help="rows of the exact search"),
+    graph_n: int = typer.Option(
+        500, "--graph-n", help="rows of the graph (building it in Python is slow)"
+    ),
+    dim: int = typer.Option(128, "--dim"),
+    queries: int = typer.Option(50, "--queries"),
+    k: int = typer.Option(10, "-k"),
+    metric: str = typer.Option("cosine", help="cosine | l2 | dot"),
+) -> None:
+    """Say which backend is active, and why if it is not the native one. With --bench, time both and check that their
+    answers are bit for bit the same (exit 1 if they are not)."""
+    from . import kernel
+    from .index.factory import python_graph_reason
+
+    _choice("--metric", metric, Metric)
+    sizes = (("--n", n), ("--graph-n", graph_n), ("--dim", dim), ("--queries", queries), ("-k", k))
+    for option, value in sizes:
+        if value < 1:
+            raise ConfigError(f"{option} must be at least 1, got {value}")
+    state = kernel.info()
+    typer.echo(f"annex        {__version__}")
+    if kernel.HAS_NATIVE:
+        forced = os.environ.get("ANNEX_KERNEL_ISA")
+        typer.echo(
+            f"backend      rust: annex-kernel {kernel.NATIVE_VERSION}, {state['isa']}"
+            + (f" (ANNEX_KERNEL_ISA={forced})" if forced else "")
+        )
+    else:
+        typer.echo("backend      numpy")
+        typer.echo(f"reason       {state['native_reason']}")
+        if kernel.NATIVE_ERROR is not None:
+            typer.echo(f"error        {kernel.NATIVE_ERROR}")
+    why = python_graph_reason()
+    typer.echo("graph        " + ("native" if why is None else f"python: {why}"))
+    if why is None:
+        typer.echo(f"bulk build   {'yes' if kernel.HAS_BULK_BUILD else 'no: one point at a time'}")
+        typer.echo(
+            f"batch search {'yes' if kernel.HAS_BATCH_SEARCH else 'no: one query at a time'}"
+        )
+    typer.echo("answers      the same on every backend: canonical float64 scores")
+    if not kernel.HAS_NATIVE:
+        typer.echo("to build     make kernel  (needs Rust; see kernel/README.md)")
+    if not bench_:
+        return
+
+    from .bench.backends import compare
+
+    typer.echo(f"\nbenchmark: random {dim}-d unit vectors, {queries} queries, k={k}, {metric}")
+    typer.echo("(building the graph in Python is the slow part: tens of seconds for 1,000 rows)")
+    result = compare(n=n, graph_rows=graph_n, dim=dim, queries=queries, k=k, metric=Metric(metric))
+    typer.echo(f"{'operation':<30}{'python':>12}{'rust':>12}{'speedup':>10}")
+    for row in result["rows"]:
+        native = row["native_ms"]
+        typer.echo(
+            f"{row['operation']:<30}{row['python_ms']:>10.3f}ms"
+            + (
+                f"{'-':>12}{'-':>10}"
+                if native is None
+                else f"{native:>10.3f}ms{row['python_ms'] / native:>9.1f}x"
+            )
+        )
+    if result["differences"] is None:
+        typer.echo("no native kernel to compare with")
+    elif result["differences"]:
+        for line in result["differences"]:
+            typer.echo(f"DIFFERENT: {line}", err=True)
+        raise typer.Exit(1)
+    else:
+        typer.echo(
+            f"answers identical on both backends, bit for bit ({', '.join(result['checked'])})"
+        )
+
+
 @app.command()
 def serve(
     host: str = "127.0.0.1",
@@ -719,6 +814,48 @@ def principal_list(file: Path = FILE_OPT) -> None:
             ", ".join(f"{k}={v}" for k, v in asdict(p.limits).items() if v is not None),
         )
     Console(width=200).print(table)
+
+
+CLUSTER_FILE_OPT = typer.Option(..., "--file", help="cluster JSON file: node ids and public keys")
+
+
+@cluster_app.command("key")
+def cluster_key(
+    key_file: Path = typer.Option(..., "--key-file", help="this node's private key file"),
+) -> None:
+    """Print this node's public key, first creating its private key if there is none. Run it on the node itself: the
+    private key never has to leave it."""
+    from .signing import load_or_create
+
+    typer.echo(load_or_create(key_file).public_hex)
+
+
+@cluster_app.command("trust")
+def cluster_trust(
+    node_id: str = typer.Argument(..., metavar="ID", help="node id"),
+    public_key: str = typer.Argument(..., help="its public key, as `annex cluster key` prints it"),
+    replace: bool = typer.Option(
+        False, "--replace", help="give a node already in the file a new key"
+    ),
+    file: Path = CLUSTER_FILE_OPT,
+) -> None:
+    """Add a node and its public key to a cluster file. Every node needs the same file."""
+    from .cluster.identity import load_nodes, save_nodes
+
+    nodes = load_nodes(file) if os.path.lexists(file) else {}
+    if node_id in nodes and not replace:
+        raise _fail(f"node {node_id!r} is already in {file} (--replace gives it a new key)")
+    save_nodes(file, {**nodes, node_id: public_key.strip().lower()})
+    typer.echo(f"node {node_id!r} is in {file}")
+
+
+@cluster_app.command("list")
+def cluster_list(file: Path = CLUSTER_FILE_OPT) -> None:
+    """List the nodes in a cluster file with their public keys."""
+    from .cluster.identity import load_nodes
+
+    for node_id, public in load_nodes(file).items():
+        typer.echo(f"{node_id}  {public}")
 
 
 def main() -> None:  # pragma: no cover - entry point

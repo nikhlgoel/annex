@@ -36,9 +36,11 @@ import secrets
 import threading
 import time
 import weakref
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +98,8 @@ SOURCES = ("observed", "told", "inferred", "summarised")
 DEFAULT_SOURCE = "inferred"
 #: R22/R27: the classes that are made from other records, and so may name them
 DERIVED_SOURCES = ("inferred", "summarised")
+#: what a ``derived_from`` entry gives as its version when it means the record that the same request writes
+NEW = "new"
 #: a wide fan-in makes one erasure reach far, so one record names at most this many
 MAX_DERIVED_FROM = 100
 #: how many records one record may be made from, directly or not, and how many such links one write may store.
@@ -367,6 +371,15 @@ class RateLimiter:
                 f"{kind} allowance of {rate} per minute used up; retry in {math.ceil(wait)} s", wait
             )
 
+    def charge_batch(self, principal: Principal, queries: int) -> None:
+        """A batch of ``queries`` costs the request budget ``queries``: one is charged when the call arrives, the rest
+        here. A batch bigger than the allowance can never fit (a quota, no wait to give), whatever the bucket holds."""
+        rate = principal.limits.requests_per_minute
+        if rate is not None and queries > rate:
+            raise QuotaExceeded(f"{queries} exceeds the allowance of {rate} per minute (requests)")
+        if queries > 1:
+            self.charge(principal, "requests", queries - 1)
+
 
 # ----------------------------------------------------------------------------------------------
 def compose_id(scope: str, doc_id: str) -> str:
@@ -528,6 +541,10 @@ class ScopedResult:
 _PLAN_PUBLIC = ("k", "diagnostics")
 #: erasure receipt fields that describe the whole collection, shown to administrators only
 _RECEIPT_OPERATOR_ONLY = ("seq", "redacted_snapshots", "files_rewritten", "files_shredded")
+_NOT_OWN_NUMBERS = (
+    "the certificate carries collection-wide sequence numbers: certify the search again, or have an "
+    "administrator check it"
+)
 
 
 def _now_us() -> int:
@@ -591,12 +608,34 @@ def _refuse_lineage(spec: Any) -> None:
             todo.extend(item)
 
 
+def _beyond(scopes: set[str | None], metadata: dict) -> bool:
+    """Whether anything a record was made or copied from, however far back, is in none of ``scopes``. Judged from the
+    record alone, so the answer stays the same for as long as the version does.
+
+    The stored ancestry is sorted and an id begins with its scope, so the ids of one scope lie side by side: one step
+    per scope, however many records stand behind the hit."""
+    shown = tuple(compose_id(s, "") for s in scopes if s is not None)
+    origin = metadata.get("_origin")
+    if isinstance(origin, str) and not origin.startswith(shown):
+        return True
+    lineage = metadata.get("_lineage")
+    if not isinstance(lineage, list):
+        return False
+    i = 0
+    while i < len(lineage):
+        prefix = next((p for p in shown if lineage[i].startswith(p)), None)
+        if prefix is None:
+            return True
+        i = bisect_left(lineage, prefix[:-1] + chr(ord(prefix[-1]) + 1), i + 1)
+    return False
+
+
 def _check_lineage(engine_id: str, lineage: set[str]) -> None:
     # no count in the message: part of it may name records the caller cannot read
     if len(lineage) > MAX_LINEAGE:
         raise SchemaError(
             f"{split_id(engine_id)[1]!r} would be made from too many records (more than {MAX_LINEAGE}): "
-            "name the versions read, or derive from fewer sources"
+            "derive from fewer sources"
         )
 
 
@@ -699,12 +738,10 @@ class ScopedCollection:
         return clause, p.can_read
 
     # -- writes ----------------------------------------------------------------------------
-    def _sources_of(
-        self, value: Any, scope: str, source: str, engine_id: str
-    ) -> dict[str, int | None]:
+    def _sources_of(self, value: Any, scope: str, source: str) -> dict[str, int | str]:
         """Check the shape of ``derived_from`` and the caller's right to read what it names; returns
-        engine id -> the version the writer read, if it said. Whether they exist is checked under the
-        write lock (:meth:`_require_sources`)."""
+        engine id -> the version the writer read, or ``NEW`` for a record of the same request. Whether
+        they exist is checked under the write lock (:meth:`_require_sources`)."""
         if value is None or value == []:
             return {}
         if source not in DERIVED_SOURCES:
@@ -713,105 +750,94 @@ class ScopedCollection:
             )
         if not isinstance(value, list) or len(value) > MAX_DERIVED_FROM:
             raise SchemaError(f"derived_from must be a list of at most {MAX_DERIVED_FROM} records")
-        out: dict[str, int | None] = {}
+        out: dict[str, int | str] = {}
         for item in value:
             if isinstance(item, str):
-                item = {"id": item, "scope": scope}
+                item = {"id": item}
             if not isinstance(item, dict) or not (
                 {"id"} <= set(item) <= {"id", "scope", "version"}
             ):
                 raise SchemaError(
-                    "a derived_from entry is an id, or an object with an 'id', a 'scope' and a 'version'"
+                    "a derived_from entry is an object with an 'id', a 'version' and, for another scope, its 'scope'"
                 )
             where = _check_scope(item.get("scope", scope))
             if not self.principal.can_read(where):  # before any lookup: a refusal reveals nothing
                 raise AuthorizationError(f"{self.principal.id!r} may not read scope {where!r}")
-            version = item.get("version")
-            if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
-                raise SchemaError("a derived_from version is the integer a hit reported")
-            parent = compose_id(where, _check_client_id(item["id"]))
-            if out.setdefault(parent, version) != version:
-                raise SchemaError(f"derived_from names {item['id']!r} at two versions")
+            client, version = _check_client_id(item["id"]), item.get("version")
+            if version != NEW and (not isinstance(version, int) or isinstance(version, bool)):
+                raise SchemaError(
+                    f"derived_from does not say which version of {client!r} is meant: give the 'version' "
+                    f"that was read (an integer), or {NEW!r} for the record that this request writes"
+                )
+            if out.setdefault(compose_id(where, client), version) != version:
+                raise SchemaError(f"derived_from names {client!r} at two versions")
         return out
 
     def _require_sources(self, staged: Sequence[dict]) -> None:
-        """Every record named by ``derived_from`` must exist, stored or in the same batch. Writes each
-        record's ``_lineage``: its sources and everything they were made from, so an erasure needs no
-        record in between to have survived (R27). Call with the write lock held, so nothing named here
-        can be erased before the write.
+        """Write each record's ``_lineage``: the sources it names and everything they were made from, so an
+        erasure needs no record in between to have survived (R27). Call with the write lock held, so nothing
+        named here can be replaced or erased before the write.
 
-        A source named with a ``version`` must still be at that version, and only that version's
-        ancestry is taken. Without one, the ancestry of every version of the source seen since the
-        collection was opened is taken: the writer may have read any of them.
+        A source is one exact version: the stored one with the number that was read, which must still be the
+        current one, or the record that this request writes (``NEW``). What else was ever stored under the id
+        does not count. A lineage thus follows from the request and from versions that never change, so no
+        other principal can add to it or take from it. The most one can do is replace or remove what was read,
+        and then the write fails.
         """
         written: dict[str, list[int]] = {}
         for n, d in enumerate(staged):
             written.setdefault(d["id"], []).append(n)
-        lineage: dict[int, set[str]] = {}
-        after: dict[int, set[int]] = {}  # records of this batch that each is made from
-        total = 0
-        for n, d in enumerate(staged):
-            pins = d.pop("sources", {})
-            if not pins:
-                continue
-            me = d["id"]
-            own: set[str] = set()
-            for parent, pin in pins.items():
+        sources: list[dict[str, int | str]] = [d.pop("sources", {}) for d in staged]
+        order: TopologicalSorter[int] = TopologicalSorter()
+        for n, named in enumerate(sources):
+            for parent, version in named.items():
+                order.add(n)
+                if version != NEW:
+                    continue
                 where, client = split_id(parent)
-                if len(written.get(parent, ())) > 1:
+                if (writes := len(written.get(parent, ()))) != 1:
                     raise SchemaError(
                         f"{client!r} is written twice in this batch: derive from it in a later call"
+                        if writes
+                        else f"this request does not write {client!r} in scope {where!r}: "
+                        "give the 'version' that was read"
                     )
-                found = self.collection.get(parent)
-                here = pin is None and parent != me and parent in written
-                if found is None and not here:
-                    raise NotFoundError(f"no such source: {client!r} in scope {where!r}")
-                if found is not None and pin is not None and found.version != pin:
-                    raise ConflictError(
-                        f"source {client!r} in scope {where!r} is at version {found.version}, not "
-                        f"{pin}: read it again"
-                    )
-                own.add(parent)
-                if found is not None:
+                order.add(n, written[parent][0])
+        try:
+            ready = list(order.static_order())
+        except CycleError:
+            raise SchemaError(
+                "records of one batch cannot be made from each other in a circle"
+            ) from None
+        lineage: dict[int, set[str]] = {}
+        total = 0
+        for n in ready:  # sources first
+            me = staged[n]["id"]
+            own: set[str] = set()
+            for parent, version in sources[n].items():
+                if version == NEW:
+                    own |= lineage[written[parent][0]]
+                else:
+                    where, client = split_id(parent)
+                    found = self.collection.get(parent)
+                    if found is None:
+                        raise NotFoundError(f"no such source: {client!r} in scope {where!r}")
+                    if found.version != version:
+                        raise ConflictError(
+                            f"source {client!r} in scope {where!r} is at version {found.version}, not "
+                            f"{version}: read it again"
+                        )
                     own |= ancestors_of(found.metadata)
-                if pin is None:
-                    own |= self.collection.seen_ancestors(parent)
-                if here:
-                    after.setdefault(n, set()).add(written[parent][0])
+                own.add(parent)
                 own.discard(me)  # a rolling summary is made from its own earlier version
                 _check_lineage(me, own)
             lineage[n] = own
             total += len(own)
             _check_batch_lineage(total)
-
-        # sources written in this batch pass on their own ancestry: each record after what it is made from
-        waiting = {n: {m for m in after.get(n, ()) if m in lineage} for n in lineage}
-        unblocks: dict[int, list[int]] = {}
-        for n, parents in waiting.items():
-            for m in parents:
-                unblocks.setdefault(m, []).append(n)
-        ready = [n for n, parents in waiting.items() if not parents]
-        total = done = 0
-        while ready:
-            n = ready.pop()
-            done += 1
-            me = staged[n]["id"]
-            for m in after.get(n, ()):
-                lineage[n] |= lineage.get(m, set())
-                lineage[n].discard(me)
-                _check_lineage(me, lineage[n])
-            total += len(lineage[n])
-            _check_batch_lineage(total)
-            for k in unblocks.get(n, ()):
-                waiting[k].discard(n)
-                if not waiting[k]:
-                    ready.append(k)
-        if done != len(lineage):
-            raise SchemaError("records of one batch cannot be made from each other in a circle")
-        for n, own in lineage.items():
-            meta, me = staged[n]["metadata"], staged[n]["id"]
-            meta["_lineage"] = sorted(own)
-            meta["_derived_from"] = [p for p in meta["_derived_from"] if p != me]
+            if sources[n]:
+                meta = staged[n]["metadata"]
+                meta["_lineage"] = sorted(own)
+                meta["_derived_from"] = [p for p in meta["_derived_from"] if p != me]
 
     def _stage(self, doc: Any, scope: str | None = None) -> dict:
         """Check one document against the caller's authority and shape it for the engine (without
@@ -835,7 +861,7 @@ class ScopedCollection:
         if doc.get("time") is not None:
             reserved["_time"] = parse_time(doc["time"])
         engine_id = compose_id(scope, _check_client_id(doc.get("id")))
-        sources = self._sources_of(doc.get("derived_from"), scope, source, engine_id)
+        sources = self._sources_of(doc.get("derived_from"), scope, source)
         if sources:
             reserved["_derived_from"] = list(sources)
         return {
@@ -1000,28 +1026,28 @@ class ScopedCollection:
             raise NotFoundError(f"no such document: {doc_id!r} in scope {scope!r}")
         seen = {doc_id}
         before: list[Hit] = []
-        cur = start
+        cur, cur_id = start, doc_id
         while len(before) < MAX_HISTORY:
             prev = cur.metadata.get("_supersedes")
             if not isinstance(prev, str) or prev in seen:
                 break
             seen.add(prev)
             found = self.collection.get(compose_id(scope, prev))
-            if found is None:
-                break
-            cur = found
+            if found is None or found.metadata.get("_superseded_by") != cur_id:
+                break  # the id may since have been given to an unrelated record
+            cur, cur_id = found, prev
             before.append(cur)
         after: list[Hit] = []
-        cur = start
+        cur, cur_id = start, doc_id
         while len(after) < MAX_HISTORY:
             nxt = cur.metadata.get("_superseded_by")
             if not isinstance(nxt, str) or nxt in seen:
                 break
             seen.add(nxt)
             found = self.collection.get(compose_id(scope, nxt))
-            if found is None:
+            if found is None or found.metadata.get("_supersedes") != cur_id:
                 break
-            cur = found
+            cur, cur_id = found, nxt
             after.append(cur)
         return [self._hit(h) for h in [*reversed(before), start, *after]]
 
@@ -1056,9 +1082,19 @@ class ScopedCollection:
                     raise NotFoundError(f"no such document: {client_id!r} in scope {scope!r}")
             return activation.log_for(self.collection).mark(self.principal.id, engine_ids, session)
 
-    def promote(self, doc_id: str, *, from_scope: str, to_scope: str) -> ScopedHit:
+    def promote(
+        self, doc_id: str, *, from_scope: str, to_scope: str, version: int | None = None
+    ) -> ScopedHit:
         """Copy a record the caller may read into a scope the caller may promote into. The
-        original author stays on the record, the promoter is added, and nothing is overwritten."""
+        original author stays on the record, the promoter is added, and nothing is overwritten.
+
+        ``version`` is the one the caller read: if the record has been replaced since, the call fails instead of
+        copying text the caller has not seen. Without it, whatever is current is copied, so anyone who may write
+        the source scope chooses what that is."""
+        if version is not None and (
+            isinstance(version, bool) or not isinstance(version, int) or version < 1
+        ):
+            raise SchemaError("version must be a positive integer")
         from_scope, to_scope = _check_scope(from_scope), _check_scope(to_scope)
         if not self.principal.can_read(from_scope):
             raise AuthorizationError(f"{self.principal.id!r} may not read scope {from_scope!r}")
@@ -1075,6 +1111,10 @@ class ScopedCollection:
             source = self.collection.get(source_id, include_vector=True)
             if source is None:
                 raise NotFoundError(f"no such document: {doc_id!r} in scope {from_scope!r}")
+            if version is not None and source.version != version:
+                raise ConflictError(
+                    f"{doc_id!r} in scope {from_scope!r} is at version {source.version}, not {version}: read it again"
+                )
             if source.metadata.get("_superseded") is True:
                 raise ConflictError(
                     f"{doc_id!r} in scope {from_scope!r} is superseded; promote its correction"
@@ -1142,8 +1182,8 @@ class ScopedCollection:
         history).
 
         R25: ``prior_weight`` w, 0 <= w <= 1 (else SchemaError). At 0 (the default) the search is
-        exactly the one without the parameter. At w > 0 the top ``max(4k, 50)`` hits (at most 1000,
-        never fewer than k) are fetched by the normal search and reranked by
+        exactly the one without the parameter. At w > 0 the top ``max(4k, 50)`` hits (at most 1000
+        and at most the principal's ``max_k``, never fewer than k) are fetched by the normal search and reranked by
         ``score + w * prior``, where ``prior`` is the record's share of the caller's own need among
         the pool: ``exp(B - Bmax) / sum exp(B_j - Bmax)`` over the pool's records the caller has
         used (``B`` the base-level activation, 0 for a record never used; all 0 if none was used,
@@ -1162,7 +1202,10 @@ class ScopedCollection:
         )
         pool = k
         if w > 0.0 and isinstance(k, int) and not isinstance(k, bool) and k >= 1:
-            pool = max(k, min(1000, max(4 * k, 50)))
+            pool = min(1000, max(4 * k, 50))
+            if self.principal.limits.max_k is not None:  # what one search may rank, not only return
+                pool = min(pool, self.principal.limits.max_k)
+            pool = max(k, pool)
         result = self.collection.search(
             vector,
             text=text,
@@ -1170,6 +1213,8 @@ class ScopedCollection:
             filter=combined,
             scope_visible=visible,
             corpus_filter=clause,
+            diagnose_filter=filter,
+            scope_numbers=not self.principal.admin,
             **options,
         )
         hits = [self._hit(h) for h in result.hits]
@@ -1245,17 +1290,30 @@ class ScopedCollection:
         """The clause that confines verification to what this caller may read."""
         return self._read_clause(None)[0]
 
+    def _own_numbers(self, certificate: Any) -> bool:
+        return self.principal.admin or (
+            isinstance(certificate, dict) and certificate.get("numbering") == "scope"
+        )
+
     def verify(self, certificate: dict, vector, *, trusted_keys: list[str] | None = None) -> dict:
         """Check a certificate from :meth:`search` over the rows this caller may read. Whatever filter the certificate names, rows
         outside the caller's scopes are not looked at, so a certificate cannot be used to probe another tenant's data; one that
-        claims such rows simply fails its scope digest."""
+        claims such rows simply fails its scope digest.
+
+        Only an administrator may check a certificate that carries collection-wide numbers (its own, or one issued before
+        scoped certificates had numbers of their own): asking about one sequence number after another would show the
+        current one, and with it every scope's writes."""
         _refuse_lineage(certificate)
+        if not self._own_numbers(certificate):
+            return {"ok": False, "checks": [("numbered for this caller", False, _NOT_OWN_NUMBERS)]}
         return self.collection.verify(
             certificate, vector, confine=self._fence(), trusted_keys=trusted_keys
         )
 
     def export_proof_bundle(self, certificate: dict, vector) -> dict:
         _refuse_lineage(certificate)
+        if not self._own_numbers(certificate):
+            raise SchemaError(_NOT_OWN_NUMBERS)
         return self.collection.export_proof_bundle(certificate, vector, confine=self._fence())
 
     def _rerank(self, hits: list[ScopedHit], raw: list[Hit], w: float, k: int) -> list[ScopedHit]:
@@ -1280,6 +1338,9 @@ class ScopedCollection:
     def _hit(self, hit: Hit) -> ScopedHit:
         scope, doc_id = split_id(hit.id)
         m = hit.metadata
+        # R27: what this record was made from, those of its sources the caller may read
+        sources = [split_id(i) for i in m.get("_derived_from", ())]
+        shown = {s for s in {s for s, _ in sources} if s is not None and self.principal.can_read(s)}
         return ScopedHit(
             id=doc_id,
             score=hit.score,
@@ -1292,12 +1353,10 @@ class ScopedCollection:
                 "by": m.get("_by"),
                 "promoted_by": m.get("_promoted_by"),
                 "promoted_from": m.get("_promoted_from"),
-                # R27: what this record was made from, those of its sources the caller may read
-                "derived_from": [
-                    {"id": i, "scope": s}
-                    for s, i in map(split_id, m.get("_derived_from", ()))
-                    if s is not None and self.principal.can_read(s)
-                ],
+                "derived_from": [{"id": i, "scope": s} for s, i in sources if s in shown],
+                # whether it was also made from something in a scope named nowhere here: whoever may erase there can
+                # take away this record, and every record made from it
+                "hidden_sources": _beyond({scope, m.get("_promoted_from"), *shown}, m),
                 # None for records written before R22 and R24 existed
                 "source": m.get("_source"),
                 "time": None if m.get("_time") is None else format_time(m["_time"]),

@@ -144,7 +144,10 @@ def test_a_broken_graph_reports_the_original_panic_and_keeps_no_codes(tmp_path, 
         col._index.add(3000, _rows(1, 9)[0])
 
     assert real.has_codes is False
-    assert col.erase("d5").verified
+    with pytest.raises(RuntimeError, match="the graph is broken"):
+        col.erase("d5")
+    # the erasure is done all the same; only the graph is left to rebuild
+    assert col.get("d5") is None
 
 
 def test_a_purge_that_fails_drops_the_codes(tmp_path, monkeypatch):
@@ -160,7 +163,8 @@ def test_a_purge_that_fails_drops_the_codes(tmp_path, monkeypatch):
             return boom if name == "purge" else getattr(real, name)
 
     monkeypatch.setattr(index, "_graph", Failing())
-    col.erase("d5")
+    with pytest.raises(RuntimeError, match="purge failed"):
+        col.erase("d5")
 
     assert real.has_codes is False and index.stats()["traversal_codes"] is False
     db.close()

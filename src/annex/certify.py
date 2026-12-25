@@ -16,19 +16,32 @@ What a certificate does and does not say (PROVE rules R1, R3, R6):
   certificate (see :mod:`annex.certify_hybrid`); the dense stage inside it is an ordinary certificate of this kind.
 * "Exact" is relative to the canonical score (``annex.kernel`` docstring), identical on every machine. Rows outside the
   answer whose canonical distance *equals* the k-th hit's are reported as ``ties_within_rounding`` and are not failures
-  when they come after it by the engine's tie rule (ascending row key, i.e. insertion order). A row strictly nearer, however
-  slightly, is a wrong answer.
+  when they come after it by the engine's tie rule. A row strictly nearer, however slightly, is a wrong answer.
+* The tie rule is **insertion order: the lower birth sequence first**. The engine orders by row key, which is the same order:
+  every write takes the next sequence number and the next key, and a rebuild or a reopen renumbers keys in that order. The
+  birth sequence of every row is in the bundle and under the scope digest, so a verifier with no database applies the same
+  rule, to certificates of any age.
 * A certificate is untrusted input: its numbers must have their exact JSON types (an integer is not ``"2"``, ``2.0`` or
   ``true``), and its filter is plain JSON (:func:`certificate_filter`), so what is signed is what the verifier recompiles.
 * The scope is named by a digest of ``(document id, birth sequence)`` of every visible row, so a certificate cannot be
   replayed against a different set of rows.
+* A certificate for a caller confined to some scopes has ``numbering: "scope"``: a row's birth is its record version, which
+  counts its own scope's writes, and ``snapshot`` is an opaque number that the collection reads back
+  (:class:`annex.mvcc.SnapshotNames`). A commit sequence in either place, the digests included (a digest of one row and
+  a number can be searched), would count other tenants' writes.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import math
-from collections.abc import Callable
+import threading
+from bisect import insort
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Sequence
+from itertools import chain
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -41,6 +54,7 @@ from .types import Metric
 
 if TYPE_CHECKING:  # pragma: no cover
     from .db import Collection
+    from .mvcc import Version
 
 FORMAT = "annex-certificate/1"
 CANONICAL = "annex-canonical-f64-v1"
@@ -150,18 +164,209 @@ def _plain(value: Any, op: str | None) -> Any:
     )
 
 
-def scope_digest(pairs: list[tuple[str, int]]) -> str:
+def read_snapshot(col: Collection, cert: dict[str, Any]) -> tuple[int, Callable[[Any], int]]:
+    """The sequence number a certificate's ``snapshot`` stands for (-1: a name this collection never gave out), and what
+    numbers a row's birth in it."""
+    snap = count_field(cert["snapshot"], "snapshot")
+    numbering = cert.get("numbering")
+    if numbering is None:
+        return snap, lambda ver: int(ver.born)
+    if numbering != "scope":
+        raise ValueError(f"unknown numbering {numbering!r}")
+    seq = col._snapshot_names.seq(snap)
+    if seq is None or seq > col.current_seq:
+        seq = -1
+    return seq, lambda ver: int(ver.version)
+
+
+#: rows hashed per step: a digest then needs a small buffer (that stays in the CPU's cache), not a second copy of the scope
+_CHUNK = 1024
+
+
+def scope_digest(pairs: Sequence[tuple[str, int]]) -> str:
     """Digest of the scope: every visible row as ``(document id, birth sequence)``, in sorted order."""
+    return _lines_digest(sorted((doc_id, int(born)) for doc_id, born in pairs))
+
+
+def _lines_digest(ordered: list[tuple[str, int]]) -> str:
     h = hashlib.sha256()
-    for doc_id, born in sorted(pairs):
-        h.update(repr((doc_id, int(born))).encode())
-        h.update(b"\n")
+    for at in range(0, len(ordered), _CHUNK):
+        part = ordered[at : at + _CHUNK]
+        # ``repr`` of each pair and a newline, formatted in one call
+        h.update((("(%r, %d)\n" * len(part)) % tuple(chain.from_iterable(part))).encode())
     return h.hexdigest()
 
 
-def vectors_digest(rows_in_order: np.ndarray) -> str:
-    """Digest of the scope's vectors as stored (float32, little endian), rows in the order of :func:`scope_digest`."""
-    return hashlib.sha256(np.ascontiguousarray(rows_in_order, dtype="<f4").tobytes()).hexdigest()
+def vectors_digest(rows: np.ndarray, order: np.ndarray | None = None) -> str:
+    """Digest of the scope's vectors as stored (float32, little endian), rows in the order of :func:`scope_digest`: that of
+    ``rows`` itself, or of ``rows[order]``."""
+    h = hashlib.sha256()
+    for at in range(0, len(rows) if order is None else len(order), _CHUNK):
+        part = rows[at : at + _CHUNK] if order is None else rows[order[at : at + _CHUNK]]
+        h.update(np.ascontiguousarray(part, dtype="<f4").reshape(-1).view(np.uint8))
+    return h.hexdigest()
+
+
+class ScopeDigests:
+    """The digests of the scopes a collection has certified lately, so that certifying a scope again does not read it again.
+
+    A digest is a function of the rows it covers, and a row never changes under its key: an overwrite takes a new key, a
+    delete or a vacuum takes a key out of the set, and keys are not reused. Only an erasure (which wipes rows) and an index
+    rebuild (which renumbers them) break that, and both move the collection's epoch. So an entry is named by the exact set
+    of keys and by the epoch: nothing has to be invalidated on a write, and a wrong set can only miss. The collection also
+    empties the cache when an erasure or a rebuild starts.
+
+    After a write the digests are computed again (a digest is one hash over all the rows in order), but the rows need not
+    be sorted again: the order of the last scope is kept, and the few new rows are placed into it.
+
+    An entry holds two hashes and an order holds row keys: no id, text or vector. Only certifying uses either: a verifier
+    reads and sorts every row, always.
+    """
+
+    LIMIT = 64
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, bytes], tuple[int, str]] = OrderedDict()
+        self._order: tuple[int, np.ndarray] | None = None
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._order = None
+
+    def get(
+        self, col: Collection, epoch: int, kind: str, keys: np.ndarray, compute: Callable[[], str]
+    ) -> str:
+        """The ``kind`` digest of the rows at ``keys`` (ascending), from the cache or from ``compute()``. ``epoch`` is the
+        collection's, read before the first of the rows that ``compute`` uses."""
+        name = (kind, hashlib.sha256(np.ascontiguousarray(keys, dtype="<i8").tobytes()).digest())
+        with self._lock:
+            hit = self._entries.get(name)
+            if hit is not None and hit[0] == epoch:
+                self._entries.move_to_end(name)
+                return hit[1]
+        value = compute()
+        with self._lock:
+            # an erasure or a rebuild that overlapped (or is under way: an odd epoch) may have changed the rows as they
+            # were read. The epoch moves before the cache is emptied, so nothing of the old rows is stored after that
+            if not epoch & 1 and col._epoch == epoch:
+                self._entries[name] = (epoch, value)
+                while len(self._entries) > self.LIMIT:
+                    self._entries.popitem(last=False)
+        return value
+
+    def order(self, col: Collection, epoch: int, keys: np.ndarray) -> np.ndarray:
+        """``keys`` (ascending) in the order of the digests, by ``(id, birth)``. ``epoch`` as for :meth:`get`."""
+        versions = col._versions
+
+        def rank(key: int) -> tuple[str, int]:
+            ver = versions[key]
+            return ver.doc_id, ver.born
+
+        last = self._order
+        known = last[1] if last is not None and last[0] == epoch else keys[:0]
+        if not keys.size:
+            return keys
+        wanted = np.zeros(int(max(keys[-1], known.max(initial=0))) + 1, dtype=bool)
+        wanted[keys] = True
+        placed = known[wanted[known]]
+        wanted[placed] = False
+        fresh = np.flatnonzero(wanted).tolist()
+        if not fresh:
+            return placed
+        if len(fresh) > max(64, keys.size // 64):
+            out = sorted(keys.tolist(), key=rank)
+        else:
+            out = placed.tolist()
+            for key in fresh:
+                insort(out, key, key=rank)
+        order = np.array(out, dtype=np.int64)
+        with self._lock:
+            # (the order of a small part of the collection does not replace that of the whole)
+            if not epoch & 1 and col._epoch == epoch and 2 * order.size >= known.size:
+                self._order = (epoch, order)
+        return order
+
+
+class CertifiedRows:
+    """The rows at ``keys`` (ascending, visible at one snapshot) as a certificate names them. Reads nothing that
+    :class:`ScopeDigests` can answer for."""
+
+    def __init__(
+        self, col: Collection, keys: np.ndarray | Sequence[int], *, numbered: bool = False
+    ) -> None:
+        self._col = col
+        self._numbered = numbered  # by each scope's own versions, as a confined caller is told
+        # of every row read below: `_order` is kept from one digest to the next
+        self._epoch = col._epoch
+        self.keys = np.asarray(keys, dtype=np.int64)
+        self._sorted: np.ndarray | None = None
+
+    def __len__(self) -> int:
+        return int(self.keys.size)
+
+    def _order(self) -> np.ndarray:
+        if self._sorted is None:
+            self._sorted = self._col._scope_digests.order(self._col, self._epoch, self.keys)
+        return self._sorted
+
+    def _rows(self) -> Iterator[Version]:
+        return map(self._col._versions.__getitem__, self._order().tolist())
+
+    def _digest(self, kind: str, compute: Callable[[], str]) -> str:
+        return self._col._scope_digests.get(self._col, self._epoch, kind, self.keys, compute)
+
+    def scope(self) -> str:
+        if self._numbered:  # (the order is the same: one snapshot sees an id once)
+            return self._digest(
+                "scope:version",
+                lambda: _lines_digest([(ver.doc_id, ver.version) for ver in self._rows()]),
+            )
+        return self._digest(
+            "scope", lambda: _lines_digest([(ver.doc_id, ver.born) for ver in self._rows()])
+        )
+
+    def insertion_order(self) -> str:
+        """Digest of the ids in insertion order, the tie rule. A claim numbered by versions signs it, because those
+        numbers do not order rows of different scopes."""
+        versions = self._col._versions
+        return self._digest(
+            "order", lambda: framed_digest([versions[k].doc_id for k in self.keys.tolist()])
+        )
+
+    def vectors(self) -> str:
+        space = self._col._index.space
+        assert isinstance(space, ExactSpace)  # certify=True is refused for other spaces
+        return self._digest("vectors", lambda: vectors_digest(space.data, self._order()))
+
+    def texts(self) -> str:
+        return self._digest(
+            "texts", lambda: framed_digest([ver.text or "" for ver in self._rows()])
+        )
+
+
+def framed_digest(texts: Sequence[str]) -> str:
+    """Digest of ``texts`` in the given order, each framed by its length so no two lists collide."""
+    h = hashlib.sha256()
+    for text in texts:
+        raw = text.encode("utf-8")
+        h.update(len(raw).to_bytes(8, "little"))
+        h.update(raw)
+    return h.hexdigest()
+
+
+def stored_rows(col: Collection, keys: list[int]) -> np.ndarray:
+    """A copy of the stored float32 vectors at ``keys``, one row each, for a verifier or a bundle."""
+    space = col._index.space
+    if not keys:
+        return np.empty((0, col.config.dim), np.float32)
+    if isinstance(space, ExactSpace):
+        return space.data[np.array(keys, dtype=np.int64)]
+    return np.stack([np.array(space.get(key), dtype=np.float32) for key in keys])
 
 
 def build_certificate(
@@ -173,17 +378,15 @@ def build_certificate(
     snap: int,
     flt: dict | None,
     keys: np.ndarray,
+    name: int | None = None,
 ) -> dict[str, Any]:
-    """The certificate of an exact search that has just run (``proof`` comes from :func:`annex.kernel.exact_topk`)."""
+    """The certificate of an exact search that has just run (``proof`` comes from :func:`annex.kernel.exact_topk`).
+    ``name`` is what to call the snapshot for a confined caller; the rows are then numbered by their versions."""
     from . import kernel  # local: kernel imports nothing from here
 
     versions = col._versions
-    pairs = [(versions[int(key)].doc_id, versions[int(key)].born) for key in keys.tolist()]
-    order = sorted(range(len(pairs)), key=pairs.__getitem__)
-    space = col._index.space
-    assert isinstance(space, ExactSpace)  # certify=True is refused for other spaces
-    stored = space.data[keys[order]] if keys.size else np.empty((0, col.config.dim), np.float32)
-    rows = int(keys.size)
+    scope = CertifiedRows(col, keys, numbered=name is not None)
+    rows = len(scope)
     per_row = int(proof.get("bytes_per_row", col.config.dim * 4))
     fast = proof.get("method") == "fast_pass_with_bound"
     return {
@@ -194,15 +397,17 @@ def build_certificate(
         "dim": col.config.dim,
         "k": int(k),
         "returned": len(dense),
-        "snapshot": int(snap),
+        "snapshot": int(snap) if name is None else name,
+        **({} if name is None else {"numbering": "scope"}),
         "filter": certificate_filter(flt),
         "query_sha256": hashlib.sha256(
             np.ascontiguousarray(query, dtype=np.float32).tobytes()
         ).hexdigest(),
         "scope": {
             "rows": rows,
-            "digest": scope_digest(pairs),
-            "vectors_sha256": vectors_digest(stored),
+            "digest": scope.scope(),
+            "vectors_sha256": scope.vectors(),
+            **({} if name is None else {"order_sha256": scope.insertion_order()}),
         },
         "method": proof.get("method", "every_row_canonical"),
         "work": {
@@ -326,7 +531,7 @@ def _verify(
     metric = Metric(cert["metric"])
     dim = count_field(cert["dim"], "dim", least=1)
     k = count_field(cert["k"], "k", least=1)
-    snap = count_field(cert["snapshot"], "snapshot")
+    snap, number = read_snapshot(col, cert)
     certified_rows = count_field(cert["scope"]["rows"], "scope.rows")
     if not check("same collection shape", metric is col.metric and dim == col.config.dim):
         return report
@@ -339,53 +544,59 @@ def _verify(
     if not check(
         "snapshot is not in the future",
         0 <= snap <= col.current_seq,
-        f"{snap} against {col.current_seq}",
+        f"{snap} against {col.current_seq}" if cert.get("numbering") is None else "",
     ):
         return report
-    filt = compile_filter(cert.get("filter"))
+    filt = compile_filter(cert["filter"])  # null when there was none, never absent
     # a confined verifier (a tenant's) only ever sees the rows it may read, whatever filter the certificate names
     fence = compile_filter(confine) if confine else None
 
-    # the scope, from the version table alone
-    def scope(items: list[tuple[int, Any]]) -> list[tuple[str, int, np.ndarray, int]]:
-        # (id, birth, vector, row key): the key is the engine's tie rule; keys only grow, and a rebuild renumbers them
-        # in the same order, so their order is the order the certified search saw
-        found: list[tuple[str, int, np.ndarray, int]] = []
-        for key, ver in items:
-            if (filt.is_trivial or filt.predicate(ver.metadata)) and (
-                fence is None or fence.predicate(ver.metadata)
-            ):
-                found.append(
-                    (
-                        ver.doc_id,
-                        ver.born,
-                        np.array(col._index.space.get(key), dtype=np.float32),
-                        int(key),
-                    )
-                )
-        return found
+    # the scope, from the version table alone: (id, number) of every row and the stored vectors, one row each, both in
+    # insertion order (by row key: keys only grow, and a rebuild renumbers them in the same order)
+    def scope(items: list[tuple[int, Any]]) -> tuple[list[tuple[str, int]], np.ndarray]:
+        found = sorted(
+            (
+                (key, ver)
+                for key, ver in items
+                if filt.predicate(ver.metadata) and (fence is None or fence.predicate(ver.metadata))
+            ),
+            key=itemgetter(0),
+        )
+        return (
+            [(ver.doc_id, number(ver)) for _, ver in found],
+            stored_rows(col, [int(key) for key, _ in found]),
+        )
 
-    rows = read_scope(col, snap, scope)
+    rows, vectors = read_scope(col, snap, scope)
     check(
         "scope size",
         len(rows) == certified_rows,
         f"{len(rows)} rows now, {certified_rows} certified",
     )
-    check("scope digest", scope_digest([(r[0], r[1]) for r in rows]) == cert["scope"]["digest"])
-    ordered = sorted(rows, key=lambda r: (r[0], r[1]))
+    order = sorted(range(len(rows)), key=rows.__getitem__)
+    check("scope digest", _lines_digest([rows[i] for i in order]) == cert["scope"]["digest"])
     check(
         "the scope's vectors are the certified ones",
-        vectors_digest(
-            np.stack([r[2] for r in ordered]) if ordered else np.empty((0, dim), np.float32)
-        )
-        == cert["scope"]["vectors_sha256"],
+        vectors_digest(vectors, np.array(order, dtype=np.int64)) == cert["scope"]["vectors_sha256"],
     )
+
+    if (
+        cert.get("numbering") is None
+    ):  # (a claim that signs an order is numbered by versions, and says so)
+        check("numbering is stated", "order_sha256" not in cert["scope"])
+    else:
+        check(
+            "insertion order is the certified one",
+            framed_digest([doc_id for doc_id, _ in rows]) == cert["scope"]["order_sha256"],
+        )
 
     hits = cert["hits"]
     check(
-        "count", len(hits) == min(k, len(rows)), f"{len(hits)} hits for k={k} over {len(rows)} rows"
+        "count",
+        len(hits) == min(k, len(rows)) == count_field(cert["returned"], "returned"),
+        f"{len(hits)} hits for k={k} over {len(rows)} rows",
     )
-    by_id = {r[0]: r for r in rows}
+    by_id = {doc_id: i for i, (doc_id, _) in enumerate(rows)}
     if not check("hits are distinct", len({h["id"] for h in hits}) == len(hits)):
         return report
     if not check("hits are in scope", all(h["id"] in by_id for h in hits)) or not rows:
@@ -396,12 +607,12 @@ def _verify(
     returned: list[float] = []
     exact_all = True
     for h in hits:
-        d = _canonical_py(by_id[h["id"]][2], q, metric)
+        d = _canonical_py(vectors[by_id[h["id"]]], q, metric)
         returned.append(d)
         exact_all &= d.hex() == h["distance"]
     check("returned distances are the canonical values", exact_all)
-    # the engine orders by (distance, row key): equal distances keep insertion order
-    ranked = [(returned[i], by_id[h["id"]][3]) for i, h in enumerate(hits)]
+    # equal distances keep insertion order, which is the order of `rows`
+    ranked = [(returned[i], by_id[h["id"]]) for i, h in enumerate(hits)]
     check("order", all(ranked[i] < ranked[i + 1] for i in range(len(ranked) - 1)))
 
     # completeness. Every other row, a second way (float64, NumPy's own summation order), with a bound on how far
@@ -410,9 +621,9 @@ def _verify(
     # definition itself, as the returned rows were: nearer by any amount is a wrong answer, equal is a tie and must come
     # after the k-th hit by the tie rule. Rounding never excuses a nearer row.
     if hits:
-        kth, kth_key = ranked[-1]
+        kth, kth_at = ranked[-1]
         got = {h["id"] for h in hits}
-        X = np.stack([r[2] for r in rows]).astype(np.float64)
+        X = vectors.astype(np.float64)
         q64 = q.astype(np.float64)
         if metric is Metric.L2:
             d_all = ((X - q64) ** 2).sum(axis=1)
@@ -426,17 +637,17 @@ def _verify(
         ties = 0
         recomputed = 0
         worst = None
-        for i, (doc_id, _, vec, key) in enumerate(rows):
-            if (
-                doc_id in got or d_all[i] > kth + tol[i]
-            ):  # a NaN is not settled here: recomputed below
+        # (a NaN compares false, so it is not settled here: recomputed below)
+        for i in np.flatnonzero(~(d_all > kth + tol)).tolist():
+            doc_id = rows[i][0]
+            if doc_id in got:
                 continue
             if d_all[i] < kth - tol[i]:
                 wrong = True
             else:
                 recomputed += 1
-                d = _canonical_py(vec, q, metric)
-                wrong = d < kth or (d == kth and key < kth_key)
+                d = _canonical_py(vectors[i], q, metric)
+                wrong = d < kth or (d == kth and i < kth_at)
                 ties += int(d == kth and not wrong)
             if wrong:
                 nearer += 1
@@ -455,34 +666,51 @@ def _verify(
     return report
 
 
+def bundle_vector(vec: np.ndarray, compact: bool) -> list[float] | str:
+    """A stored float32 vector in a bundle: a list of JSON numbers or, compact, its little-endian bytes in base64."""
+    if compact:
+        return base64.b64encode(np.ascontiguousarray(vec, dtype="<f4").tobytes()).decode("ascii")
+    return np.asarray(vec, dtype=np.float32).tolist()
+
+
 def export_proof_bundle(
-    col: Collection, cert: dict[str, Any], vector, confine: dict | None = None
+    col: Collection,
+    cert: dict[str, Any],
+    vector,
+    confine: dict | None = None,
+    *,
+    compact: bool = False,
 ) -> dict[str, Any]:
     """Everything ``tools/verify_certificate.py`` needs, as plain JSON: the certificate, the query as stored, and every row of
-    the certified scope (id, birth sequence, the stored float32 vector). The standalone verifier imports nothing from ANNEX."""
+    the certified scope (id, birth sequence, the stored float32 vector). The standalone verifier imports nothing from ANNEX.
+
+    ``compact`` writes each vector as base64 of its float32 bytes instead of a list of numbers: about a quarter of the size.
+    A copy of the standalone verifier from before this option reports such a bundle as malformed; it never accepts it."""
     if cert.get("claim") == "exact_hybrid":
         from .certify_hybrid import export_hybrid_bundle
 
-        return export_hybrid_bundle(col, cert, vector, confine)
+        return export_hybrid_bundle(col, cert, vector, confine, compact=compact)
     q = col._prepare(vector)
-    snap = int(cert["snapshot"])
+    snap, number = read_snapshot(col, cert)
+    if snap < 0:
+        raise QueryError("the certificate names a snapshot this collection never issued")
     filt = compile_filter(cert.get("filter"))
     fence = compile_filter(confine) if confine else None
 
     def scope(items: list[tuple[int, Any]]) -> list[dict[str, Any]]:
-        found = []
-        for key, ver in items:
-            if (filt.is_trivial or filt.predicate(ver.metadata)) and (
-                fence is None or fence.predicate(ver.metadata)
-            ):
-                vec = np.array(col._index.space.get(key), dtype=np.float32)
-                found.append(
-                    {"id": ver.doc_id, "born": int(ver.born), "vector": [float(v) for v in vec]}
-                )
-        return found
+        return [
+            {
+                "id": ver.doc_id,
+                "born": number(ver),
+                "vector": bundle_vector(col._index.space.get(key), compact),
+            }
+            # in insertion order, which is the tie rule
+            for key, ver in sorted(items, key=itemgetter(0))
+            if filt.predicate(ver.metadata) and (fence is None or fence.predicate(ver.metadata))
+        ]
 
     rows = read_scope(col, snap, scope)
-    return {"certificate": cert, "query": [float(v) for v in q], "rows": rows}
+    return {"certificate": cert, "query": bundle_vector(q, compact), "rows": rows}
 
 
 def require_certifiable(col: Collection, vector, text) -> None:

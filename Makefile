@@ -44,7 +44,7 @@ bench-backend:  ## NumPy vs Rust, per operation
 	$(PY) benchmarks/backend_compare.py
 
 kernel:  ## Build and install the optional Rust extension
-	$(PIP) install maturin
+	$(PIP) install "maturin>=1.9.4,<2"
 	$(PY) -m maturin build --release -m kernel/Cargo.toml -o dist
 	$(PIP) install --force-reinstall --no-deps dist/annex_kernel-*.whl
 	$(PY) -c "from annex import kernel; print(kernel.info())"

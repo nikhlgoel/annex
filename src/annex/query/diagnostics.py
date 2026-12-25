@@ -14,6 +14,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+import numpy as np
+
 from ..types import Metadata
 
 #: string values tracked per field for case diagnostics; larger vocabularies are not tracked
@@ -21,9 +23,9 @@ MAX_TRACKED_VALUES = 2_000
 
 
 def _kind(v: Any) -> str:
-    if isinstance(v, bool):
+    if isinstance(v, (bool, np.bool_)):
         return "boolean"
-    if isinstance(v, (int, float)):
+    if isinstance(v, (int, float, np.integer, np.floating)):
         return "number"
     if isinstance(v, str):
         return "string"
@@ -36,8 +38,18 @@ def _kind(v: Any) -> str:
     return type(v).__name__
 
 
+def _dotted(meta: Metadata, prefix: str = "") -> Iterator[str]:
+    for k, v in meta.items():
+        if "." in k:
+            yield f"{prefix}{k}"
+        elif isinstance(v, dict):
+            yield from _dotted(v, f"{prefix}{k}.")
+
+
 def _paths(meta: Metadata, prefix: str = "") -> Iterator[tuple[str, Any]]:
     for k, v in meta.items():
+        if "." in k:
+            continue  # a filter reads a dot as nesting, so it can never address this key
         path = f"{prefix}{k}"
         yield path, v
         if isinstance(v, dict):
@@ -51,6 +63,7 @@ class FieldStats:
         self._kinds: dict[str, Counter] = defaultdict(Counter)
         self._strings: dict[str, Counter] = defaultdict(Counter)
         self._untracked: set[str] = set()
+        self._unreachable: Counter = Counter()  # keys with a dot in them
 
     @classmethod
     def build(cls, metadatas: Iterable[Metadata]) -> FieldStats:
@@ -67,6 +80,7 @@ class FieldStats:
             for path, kinds in part._kinds.items():  # noqa: SLF001 - same class
                 out._kinds[path].update(kinds)  # noqa: SLF001
             out._untracked |= part._untracked  # noqa: SLF001
+            out._unreachable.update(part._unreachable)  # noqa: SLF001
             for path, vocab in part._strings.items():  # noqa: SLF001
                 if path not in out._untracked:  # noqa: SLF001
                     out._strings[path].update(vocab)  # noqa: SLF001
@@ -77,6 +91,7 @@ class FieldStats:
         return out
 
     def add(self, meta: Metadata) -> None:
+        self._unreachable.update(_dotted(meta))
         for path, v in _paths(meta):
             self._kinds[path][_kind(v)] += 1
             values = v if isinstance(v, list) else [v]
@@ -89,6 +104,8 @@ class FieldStats:
                         del self._strings[path]
 
     def remove(self, meta: Metadata) -> None:
+        self._unreachable.subtract(_dotted(meta))
+        self._unreachable = +self._unreachable
         for path, v in _paths(meta):
             kinds = self._kinds.get(path)
             if kinds is None:
@@ -113,12 +130,18 @@ class FieldStats:
     # ------------------------------------------------------------------
     def diagnose(self, spec: dict | None) -> list[str]:
         """Problems with ``spec`` that make it match nothing (or less than the caller meant)."""
-        if not spec or not self._kinds:
+        if not spec or not (self._kinds or self._unreachable):
             return []
         out: list[str] = []
         for field, op, rhs in _conditions(spec):
             kinds = self._kinds.get(field)
             if not kinds:
+                if field in self._unreachable:
+                    out.append(
+                        f"field {field!r} cannot be filtered on: a dot in a filter means nesting, and the stored "
+                        "key has the dot in its name"
+                    )
+                    continue
                 if op == "$exists":
                     continue
                 near = difflib.get_close_matches(field, self.fields, n=1, cutoff=0.6)
@@ -128,6 +151,15 @@ class FieldStats:
             for lit in _literals(op, rhs):
                 lk = _kind(lit)
                 if lk in ("null", "list", "object") or lk in kinds:
+                    continue
+                # True == 1 and False == 0 to the predicate, so these match
+                if lk == "boolean" and "number" in kinds:
+                    continue
+                if (
+                    lk == "number"
+                    and "boolean" in kinds
+                    and (op not in ("$eq", "$in", "$ne", "$nin") or lit in (0, 1))
+                ):
                     continue
                 held = " and ".join(sorted(kinds))
                 out.append(

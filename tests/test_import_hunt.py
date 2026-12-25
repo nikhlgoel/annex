@@ -192,7 +192,7 @@ def test_a_crash_in_the_middle_leaves_whole_batches_and_a_rerun_completes_it(tmp
 
     monkeypatch.setattr(Collection, "upsert_many", dying)
     with Database(tmp_path / "db") as db, pytest.raises(RuntimeError, match="killed"):
-        import_jsonl(db, "c", p, metric="l2", index="flat")
+        import_jsonl(db, "c", p, metric="l2", index="flat", atomic=False)
     monkeypatch.setattr(Collection, "upsert_many", real)
     with Database(tmp_path / "db") as db:
         c = db.open_collection("c")
@@ -220,7 +220,7 @@ def test_a_jsonl_file_is_written_as_it_is_read_not_after_all_of_it_is_in_memory(
 
     monkeypatch.setattr(migrate.json, "loads", flaky)
     with Database(tmp_path / "db") as db, pytest.raises(RuntimeError, match="disk"):
-        import_jsonl(db, "c", p, metric="l2", index="flat")
+        import_jsonl(db, "c", p, metric="l2", index="flat", atomic=False)
     monkeypatch.undo()
     with Database(tmp_path / "db") as db:
         assert len(db.open_collection("c")) == 40
@@ -419,7 +419,7 @@ def test_a_missing_faiss_package_is_an_error_not_a_traceback(tmp_path, monkeypat
 def test_an_explicit_cosine_for_a_faiss_file_is_honoured(tmp_path, monkeypatch):
     # before: the default "cosine" was indistinguishable from "not given", so a FAISS file was always l2 or dot
     class Src:
-        metric_type, ntotal = 1, 3
+        metric_type, ntotal, d = 1, 3, 8
 
         def reconstruct(self, i):
             return D[i]
@@ -427,8 +427,16 @@ def test_an_explicit_cosine_for_a_faiss_file_is_honoured(tmp_path, monkeypatch):
         def reconstruct_n(self, i0, n):
             return D[i0 : i0 + n]
 
+    other = type("Other", (), {})  # the classes the importer looks for, none of which this index is
     fake = types.SimpleNamespace(
-        METRIC_INNER_PRODUCT=0, read_index=lambda path: Src(), __name__="faiss"
+        METRIC_INNER_PRODUCT=0,
+        METRIC_L2=1,
+        read_index=lambda path: Src(),
+        downcast_index=lambda index: index,
+        IndexIDMap=other,
+        IndexPreTransform=other,
+        IndexIVF=other,
+        __name__="faiss",
     )
     monkeypatch.setitem(sys.modules, "faiss", fake)
     f = tmp_path / "x.idx"

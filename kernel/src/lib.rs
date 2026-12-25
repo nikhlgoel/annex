@@ -411,12 +411,22 @@ impl PyGraph {
         })
     }
 
-    /// The neighbours of `key` on `level`.
+    /// The neighbours, on `level`, of the node that carries `key`.
     fn neighbors(&self, py: Python<'_>, key: u32, level: usize) -> PyResult<Vec<u32>> {
         Ok(self.read_holding_gil(py)?.neighbors(key, level))
     }
 
-    /// The top level of `key`; `KeyError` if it has no node.
+    /// The node that carries row `key`: `key` itself, unless another node holds the same bytes; `KeyError` if none does.
+    fn node_of(&self, py: Python<'_>, key: u32) -> PyResult<u32> {
+        self.read_holding_gil(py)?.node_of(key).map_err(graph_err)
+    }
+
+    /// The parent, in the spanning tree of layer 0, of the node that carries `key`; `None` for the root.
+    fn parent_of(&self, py: Python<'_>, key: u32) -> PyResult<Option<u32>> {
+        self.read_holding_gil(py)?.parent_of(key).map_err(graph_err)
+    }
+
+    /// The top level of the node that carries `key`; `KeyError` if the row is not in the graph.
     fn level_of(&self, py: Python<'_>, key: u32) -> PyResult<usize> {
         self.read_holding_gil(py)?.level_of(key).map_err(graph_err)
     }
@@ -435,13 +445,19 @@ impl PyGraph {
         Ok(self.read_holding_gil(py)?.max_level())
     }
 
-    /// Live nodes minus deleted ones.
+    /// Rows in the graph minus deleted ones.
     #[getter]
     fn size(&self, py: Python<'_>) -> PyResult<usize> {
         Ok(self.read_holding_gil(py)?.size())
     }
 
-    /// Nodes in the graph, deleted ones included.
+    /// Rows carried by the node of another row with the same bytes.
+    #[getter]
+    fn copies(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read_holding_gil(py)?.copies())
+    }
+
+    /// Nodes in the graph (distinct vectors), deleted ones included.
     #[getter]
     fn nodes(&self, py: Python<'_>) -> PyResult<usize> {
         Ok(self.read_holding_gil(py)?.nodes())
@@ -479,4 +495,25 @@ fn annex_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(available_isa_names, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyo3::wrap_pymodule;
+
+    /// The extension module links no libpython, a test binary does: the crate's tests can start an interpreter and call
+    /// the module through it. With PyO3's `extension-module` feature on, this does not link (issue 49).
+    #[test]
+    fn the_module_answers_inside_an_embedded_interpreter() {
+        Python::initialize();
+        Python::attach(|py| {
+            let module = wrap_pymodule!(annex_kernel)(py);
+            let module = module.bind(py);
+            let plan = module.getattr("batch_plan").unwrap().call0().unwrap();
+            assert_eq!(plan.extract::<(usize, usize)>().unwrap(), batch_plan());
+            let version = module.getattr("__version__").unwrap();
+            assert_eq!(version.extract::<String>().unwrap(), env!("CARGO_PKG_VERSION"));
+        });
+    }
 }

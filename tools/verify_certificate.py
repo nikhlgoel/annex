@@ -15,15 +15,25 @@ a ``for`` loop adds in order, so the standard library computes it bit for bit.
 
 What this checks: the query is the one named; the scope is the one named (a digest of every row's id and birth sequence); every
 returned distance is the canonical value; the hits are distinct, in order, and the right number; and no row outside the answer is
-nearer than the k-th hit. The certificate commits to the scope's vector values too (a digest of every stored float32), so a bundle whose vectors were
-altered, or a row withheld, does not verify. What it takes on trust: that what ANNEX stored is what the application meant to store.
+nearer than the k-th hit, or as near and first by the tie rule: equal distances (and equal text scores) keep insertion order, the
+lower birth sequence first. The certificate commits to the scope's vector values too (a digest of every stored float32), so a bundle whose vectors were
+altered, or a row withheld, does not verify. Every bundle has always carried the birth sequences, under the scope digest, so old bundles get the same check.
+
+What it takes on trust, because only the database can say it: that what ANNEX stored is what the application meant to store; that
+the rows named are the ones the certificate's filter selects (a bundle has no metadata); that no row was already deleted at the
+snapshot; that the snapshot had been reached; and, for a text-only claim, the collection's metric and dimension, which nothing
+in the answer rests on. ``Collection.verify`` checks all but the first; a signature (below) says who vouches for them.
+
+A vector in a bundle is a list of numbers, or a string: base64 of its little-endian float32 bytes (``compact=True``). Either way
+the arithmetic runs on the float32 values the digest covers, never on a number a bundle spells more precisely.
 
 A hybrid (text) claim, ``"claim": "exact_hybrid"``, is checked the same way: the bundle then also carries every document of the corpus
 with its text. This file re-implements the analyzer (``annex-tok-v2``: lowercase and word characters from tables frozen from Unicode 16.0.0, a stop list, a light suffix stripper)
 and BM25 (``annex-bm25-v1``, ``k1 = 1.2``, ``b = 0.75``, ``idf = ln(1 + (N - df + 0.5) / (df + 0.5))``, terms added in query
 order), recomputes the score of every candidate document from its text, and checks the lexical top-F against it: exactly when the
 claimed scores are the recomputed ones bit for bit (the engine computes the same expression in the same order), otherwise within a
-few dozen ulps, since ``math.log`` may differ by an ulp between C libraries. It checks the dense stage as above, and recomputes the fusion
+few dozen ulps, since ``math.log`` may differ by an ulp between C libraries. Even then the claimed scores must be in order, and rows
+that differ in nothing a score depends on must have one score and keep the tie rule. It checks the dense stage as above, and recomputes the fusion
 (reciprocal rank, ``w / (K + rank + 1)``, summed dense first then lexical, stable sort by descending score) exactly. The analyzer does not depend on the Python that runs this file: its word characters and lower-casing are the tables in this file, frozen from Unicode 16.0.0 (spec/TOKENIZER.md).
 
 Signatures. A certificate may carry an Ed25519 signature (``annex-certificate-signature/1``: the canonical JSON of the certificate
@@ -37,6 +47,7 @@ Exit status 0 when every check holds, 1 otherwise.
 # ruff: noqa: SIM905  (the stop list is written as one string on purpose: it is easier to read and to port)
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -45,7 +56,7 @@ import struct
 import sys
 
 
-def canonical(x: list[float], q: list[float], metric: str) -> float:
+def canonical(x: tuple[float, ...], q: tuple[float, ...], metric: str) -> float:
     s = 0.0
     if metric == "l2":
         for a, b in zip(x, q, strict=True):
@@ -79,8 +90,43 @@ def scope_digest(pairs: list[tuple[str, int]]) -> str:
     return h.hexdigest()
 
 
-def f32_bytes(values: list[float]) -> bytes:
-    return struct.pack(f"<{len(values)}f", *values)
+def f32_bytes(vector) -> bytes:
+    """The little-endian float32 bytes of a vector of the bundle: what the digests cover."""
+    if type(vector) is str:
+        return base64.b64decode(vector, validate=True)
+    if type(vector) is not list:
+        raise TypeError(
+            f"a vector must be a list of numbers or base64, not {type(vector).__name__}"
+        )
+    try:
+        return struct.pack(f"<{len(vector)}f", *vector)
+    except struct.error as exc:
+        raise ValueError(f"a vector holds something that is not a number: {exc}") from exc
+
+
+def f32_values(raw: bytes) -> tuple[float, ...]:
+    return struct.unpack(f"<{len(raw) // 4}f", raw)
+
+
+def ids_digest(rows: list[dict]) -> str:
+    """Digest of the ids in the order given, each framed by its length."""
+    h = hashlib.sha256()
+    for r in rows:
+        raw = r["id"].encode("utf-8")
+        h.update(len(raw).to_bytes(8, "little"))
+        h.update(raw)
+    return h.hexdigest()
+
+
+def births(rows: list[dict]) -> dict[str, int]:
+    """Birth sequence of every row by id: the tie rule. One snapshot sees an id once; a bundle that repeats one could hide
+    a row behind it."""
+    found: dict[str, int] = {}
+    for r in rows:
+        if type(r["id"]) is not str or r["id"] in found:
+            raise ValueError(f"row ids must be distinct strings, got {r['id']!r} (again)")
+        found[r["id"]] = count_field(r["born"], "born")
+    return found
 
 
 def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
@@ -90,7 +136,7 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
         checks.append((name, bool(ok), detail))
         return bool(ok)
 
-    cert, q, rows = bundle["certificate"], [float(v) for v in bundle["query"]], bundle["rows"]
+    cert, rows = bundle["certificate"], bundle["rows"]
     metric = cert["metric"]
     if not check(
         "format", cert.get("format") == "annex-certificate/1" and cert.get("claim") == "exact_top_k"
@@ -102,11 +148,12 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
         return checks
     dim = count_field(cert["dim"], "dim", 1)
     k = count_field(cert["k"], "k", 1)
-    count_field(cert["snapshot"], "snapshot")
+    snapshot = count_field(cert["snapshot"], "snapshot")
     certified_rows = count_field(cert["scope"]["rows"], "scope.rows")
-    check(
-        "query is the one named", hashlib.sha256(f32_bytes(q)).hexdigest() == cert["query_sha256"]
-    )
+    check("the filter is stated", "filter" in cert)  # null when there was none, never absent
+    q_raw = f32_bytes(bundle["query"])
+    check("query is the one named", hashlib.sha256(q_raw).hexdigest() == cert["query_sha256"])
+    born = births(rows)
     check(
         "scope is the one named",
         scope_digest([(r["id"], r["born"]) for r in rows]) == cert["scope"]["digest"],
@@ -116,42 +163,56 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
         len(rows) == certified_rows,
         f"{len(rows)} rows, {certified_rows} certified",
     )
+    numbering = cert.get("numbering")
+    if not check("numbering", numbering in (None, "scope")):
+        return checks
+    if numbering is None:
+        # (only a signature pins how a claim is numbered; this catches the field alone being taken out)
+        check("numbering is stated", "order_sha256" not in cert["scope"])
+        check("every row was written by the snapshot", all(b <= snapshot for b in born.values()))
+    else:
+        # a row's number is then its scope's own and the snapshot is a name: neither orders rows. The certificate
+        # signs the insertion order, and the bundle lists the rows in it
+        check("insertion order is the certified one", ids_digest(rows) == cert["scope"]["order_sha256"])
+        born = {r["id"]: i for i, r in enumerate(rows)}
+    stored = {r["id"]: f32_bytes(r["vector"]) for r in rows}
     if not check(
         "every vector has the certified dimension",
-        all(len(r["vector"]) == dim for r in rows) and len(q) == dim,
+        all(len(raw) == 4 * dim for raw in stored.values()) and len(q_raw) == 4 * dim,
     ):
         return checks
     packed = hashlib.sha256()
-    for r in sorted(rows, key=lambda r: (r["id"], r["born"])):
-        packed.update(f32_bytes([float(x) for x in r["vector"]]))
+    for doc_id in sorted(stored):
+        packed.update(stored[doc_id])
     check(
         "the scope's vectors are the certified ones",
         packed.hexdigest() == cert["scope"]["vectors_sha256"],
     )
     hits = cert["hits"]
-    check("count", len(hits) == min(k, len(rows)))
+    check("count", len(hits) == min(k, len(rows)) == count_field(cert["returned"], "returned"))
     if not check("hits are distinct", len({h["id"] for h in hits}) == len(hits)):
         return checks
 
-    dist = {
-        r["id"]: canonical([float(v) for v in r["vector"]], q, metric) for r in rows
-    }  # every row, by the definition
+    q = f32_values(q_raw)
+    dist = {d: canonical(f32_values(raw), q, metric) for d, raw in stored.items()}  # every row
+    if not check("every distance is a number", all(math.isfinite(d) for d in dist.values())):
+        return checks
     if not check("hits are in the scope", all(h["id"] in dist for h in hits)):
         return checks
     check(
         "returned distances are the canonical values",
         all(float(dist[h["id"]]).hex() == h["distance"] for h in hits),
     )
-    ds = [dist[h["id"]] for h in hits]
-    check("order", all(ds[i] <= ds[i + 1] for i in range(len(ds) - 1)))
+    # equal distances keep insertion order: the lower birth sequence first
+    ranked = [(dist[h["id"]], born[h["id"]]) for h in hits]
+    check("order", all(ranked[i] < ranked[i + 1] for i in range(len(ranked) - 1)))
     if hits:
-        kth = ds[-1]
         got = {h["id"] for h in hits}
-        nearer = [i for i, d in dist.items() if i not in got and d < kth]
+        nearer = [i for i, d in dist.items() if i not in got and (d, born[i]) < ranked[-1]]
         check(
             "no row outside the answer is nearer than the k-th hit",
             not nearer,
-            f"{len(nearer)} nearer, first: {nearer[:1]}",
+            f"{len(nearer)} nearer (or as near and first by the tie rule), first: {nearer[:1]}",
         )
     return checks
 
@@ -620,8 +681,16 @@ def stem(token: str) -> str:
     return token
 
 
-def tokenize(text: str) -> list[str]:
-    return [stem(t) for t in WORD.findall(text.translate(LOWER)) if t not in STOP]
+def tokenize(text: str, stems: dict[str, str] | None = None) -> list[str]:
+    """The words of ``text``, stemmed. ``stems`` remembers the stem of each distinct word over many texts."""
+    known = {} if stems is None else stems
+    out = []
+    for t in WORD.findall(text.translate(LOWER)):
+        if t not in STOP:
+            if t not in known:
+                known[t] = stem(t)
+            out.append(known[t])
+    return out
 
 
 def texts_digest(rows: list[dict]) -> str:
@@ -639,18 +708,24 @@ def lexical_slack(score: float, n_terms: int) -> float:
     return 64.0 * (n_terms + 2) * 2.0**-53 * abs(score)
 
 
-def bm25(corpus: list[dict], candidates: set[str], query: str) -> dict[str, float]:
+def bm25(
+    corpus: list[dict], candidates: set[str], query: str
+) -> tuple[dict[str, float], dict[str, tuple]]:
+    """The score of every candidate with a query word, and everything it depends on but the logarithm: two rows equal in
+    that have equal scores on every machine."""
     terms = tokenize(query)
-    toks = {r["id"]: tokenize(r["text"]) for r in corpus}
+    stems: dict[str, str] = {}
+    toks = {r["id"]: tokenize(r["text"], stems) for r in corpus}
     n = len(toks)
     if not terms or n == 0:
-        return {}
+        return {}, {}
     avgdl = (sum(len(t) for t in toks.values()) / n) or 1.0
     df: dict[str, int] = {}
     for t in toks.values():
         for w in set(t):
             df[w] = df.get(w, 0) + 1
     out: dict[str, float] = {}
+    alike: dict[str, tuple] = {}
     for term in terms:
         if df.get(term, 0) == 0:
             continue
@@ -661,7 +736,8 @@ def bm25(corpus: list[dict], candidates: set[str], query: str) -> dict[str, floa
                 out[doc] = out.get(doc, 0.0) + idf * (tf * (K1 + 1.0)) / (
                     tf + K1 * (1.0 - B + B * len(toks[doc]) / avgdl)
                 )
-    return out
+                alike[doc] = (*alike.get(doc, (len(toks[doc]),)), (df[term], tf))
+    return out, alike
 
 
 def verify(bundle: dict) -> list[tuple[str, bool, str]]:
@@ -702,8 +778,19 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
         "fetch depth covers k", fetch_k >= k >= 1
     ):
         return checks
+    check("the filter is stated", "filter" in cert)
+    born = births(rows)
     corpus = [r for r in rows if r["corpus"]]
     cands = [r for r in rows if r["candidate"]]
+    numbering = cert.get("numbering")
+    if not check("numbering", numbering in (None, "scope")):
+        return checks
+    if numbering is None:
+        check("numbering is stated", "order_sha256" not in lex["corpus"])
+        check(
+            "every row was written by the snapshot",
+            all(born[r["id"]] <= snapshot for r in rows if r["corpus"] or r["dense"]),
+        )
     check(
         "corpus is the one named",
         len(corpus) == corpus_rows
@@ -712,6 +799,10 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     check(
         "corpus texts are the certified ones", texts_digest(corpus) == lex["corpus"]["texts_sha256"]
     )
+    ranks = born  # what breaks a tie: the lower, the older
+    if numbering is not None:
+        check("insertion order is the certified one", ids_digest(corpus) == lex["corpus"]["order_sha256"])
+        ranks = {r["id"]: i for i, r in enumerate(corpus)}
     cand_ids = {r["id"] for r in cands}
     check(
         "candidates are the one named, and inside the corpus",
@@ -720,7 +811,7 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
         and cand_ids <= {r["id"] for r in corpus},
     )
 
-    scores = bm25(corpus, cand_ids, cert["text"])  # every candidate, by the definition
+    scores, alike = bm25(corpus, cand_ids, cert["text"])  # every candidate, by the definition
     n_terms = len(tokenize(cert["text"]))
     claimed = [(h["id"], float.fromhex(h["score"])) for h in lex["hits"]]
     ids = [d for d, _ in claimed]
@@ -738,28 +829,32 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
         ),
     ):
         return checks
-    # bit for bit: this machine's arithmetic is the engine's, so nothing is left to rounding. Otherwise two scores
-    # closer than the slack cannot be told apart, and either order is accepted.
+    # bit for bit: this machine's arithmetic is the engine's, so nothing is left to rounding
     same = all(r == s for r, (_, s) in zip(rec, claimed, strict=True))
-
-    def outranks(sa: float, sb: float) -> bool | None:
-        if sa != sb and (
-            same or abs(sa - sb) > lexical_slack(sa, n_terms) + lexical_slack(sb, n_terms)
-        ):
-            return sa > sb
-        return None  # equal (the engine then orders by row key, which a bundle does not carry), or too close to say
-
+    # the claimed scores are all of the machine that searched, whatever its logarithm: their order is exact, and equal
+    # scores keep insertion order, as equal distances do
+    ranked = [(-s, ranks[d]) for d, s in claimed]
+    check("lexical order", all(ranked[i] < ranked[i + 1] for i in range(len(ranked) - 1)))
+    of: dict[tuple, float] = {}  # and what it gave one row it gave every row that scores alike
     check(
-        "lexical order",
-        all(outranks(rec[i], rec[i + 1]) is not False for i in range(len(rec) - 1)),
+        "lexical hits that score alike have one score",
+        all(of.setdefault(alike[d], s) == s for d, s in claimed),
     )
+
+    def outranks_the_last(d: str) -> bool:
+        there = scores[d] if same else of.get(alike[d])
+        if there is not None:
+            return (-there, ranks[d]) < ranked[-1]
+        # not known to the last bit: two scores closer than the slack cannot be told apart
+        s, low = scores[d], min(rec)
+        return s - low > lexical_slack(s, n_terms) + lexical_slack(low, n_terms)
+
     if claimed:
         got = set(ids)
-        low = min(rec)
         if len(claimed) < fetch_k:
             worse = [d for d in scores if d not in got]
         else:
-            worse = [d for d, s in scores.items() if d not in got and outranks(s, low)]
+            worse = [d for d in scores if d not in got and outranks_the_last(d)]
         check(
             "no candidate left out scores above the last lexical hit",
             not worse,
@@ -771,6 +866,7 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     dense_cert = cert.get("dense")
     dense: list[tuple[str, float]] | None = None
     if dense_cert is not None:
+        check("the dense stage is numbered as the claim is", dense_cert.get("numbering") == numbering)
         sub = {
             "certificate": dense_cert,
             "query": bundle["query"],
@@ -788,6 +884,15 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
             and dense_cert["filter"] == cert["filter"]
             and count_field(dense_cert["snapshot"], "dense.snapshot") == snapshot
             and dense_cert["query_sha256"] == cert["query_sha256"],
+        )
+        check(
+            "the dense stage is over the same kind of vectors",
+            dense_cert["metric"] == metric and dense_cert["dim"] == cert["dim"],
+        )
+        # one filter chose both: the corpus rows it passes are the candidates
+        check(
+            "the candidates are the corpus rows in the dense scope",
+            cand_ids == {r["id"] for r in corpus if r["dense"]},
         )
         dense = [(h["id"], float.fromhex(h["distance"])) for h in dense_cert["hits"]]
     else:

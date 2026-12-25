@@ -20,8 +20,8 @@ make kernel           # maturin build + install into .venv
 make kernel-test      # cargo test + clippy + fmt check
 ```
 
-On Python 3.14 the kernel needs `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` (PyO3 0.23 supports up to
-3.13), and `make kernel-test` needs the Rust version in `kernel/Cargo.toml` (1.89). On Windows use WSL2.
+`make kernel-test` needs the Rust version in `kernel/Cargo.toml` (1.89) and Python's shared library, which
+its test binary links (`sudo apt install libpython3-dev` on Debian and Ubuntu). On Windows use WSL2.
 
 Everything works without Rust. `python -c "from annex import kernel; print(kernel.info())"`
 tells you which backend is active.
@@ -36,7 +36,7 @@ make test    # pytest
 make bench   # only if you touched anything on the hot path
 ```
 
-CI runs exactly these on Python 3.10, 3.11 and 3.12, plus `cargo test` and
+CI runs these on Python 3.10 to 3.14, plus `cargo test` and
 `cargo clippy -D warnings`.
 
 ## Rules that are actually enforced

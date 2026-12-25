@@ -25,10 +25,12 @@ and the reason it matters commercially.
 6. **IVF-PQ and hybrid coarse quantisation** for billion-scale collections where
    a graph does not fit in memory.
 7. **Cluster hardening.** The HTTP transport, log compaction with
-   `InstallSnapshot`, and one-at-a-time membership changes are done. What remains
-   is pre-vote (to stop a partitioned node disrupting a healthy term), leadership
-   transfer for clean restarts, and read-index leases so linearizable reads do
-   not have to go through the log.
+   `InstallSnapshot`, one-at-a-time membership changes, pre-vote (a partitioned
+   node does not disrupt a healthy term) and a key per node are done. What remains
+   is a persistent term, vote and log, refusing a membership change while the one
+   before it is uncommitted (today the caller has to wait), leadership transfer for
+   clean restarts, and read-index leases so linearizable reads do not have to go
+   through the log.
 8. **Sharding by key range** with the planner scattering and gathering.
 9. **Late-interaction (ColBERT-style) reranking** as an optional third fusion
    stage.

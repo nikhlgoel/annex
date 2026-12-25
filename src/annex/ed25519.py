@@ -110,6 +110,20 @@ def public_key(seed: bytes) -> bytes:
     return _compress(_mul(a, _G))
 
 
+def shared_secret(seed: bytes, public: bytes) -> bytes | None:
+    """Diffie-Hellman between this key and another's: ``shared_secret(a, public_key(b)) == shared_secret(b, public_key(a))``,
+    and nobody without one of the two seeds can compute it. ``None`` if ``public`` is not a point of the curve or has small
+    order. Hash the result with both public keys before using it as a key.
+
+    The secret scalar is a multiple of the cofactor 8, so a small-order component added to ``public`` drops out."""
+    pt = _decompress(public)
+    if pt is None:
+        return None
+    a, _ = _expand(seed)
+    s = _mul(a, pt)
+    return None if _equal(s, (0, 1, 1, 0)) else _compress(s)
+
+
 def sign(seed: bytes, message: bytes) -> bytes:
     a, prefix = _expand(seed)
     pub = _compress(_mul(a, _G))

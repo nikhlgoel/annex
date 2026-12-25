@@ -16,7 +16,8 @@ import threading
 import time
 from typing import Any
 
-from ..errors import ClusterError
+from ..errors import ClusterError, ConfigError
+from .identity import NodeAuth
 from .raft import Message, RaftNode, Role
 from .transport import Transport
 
@@ -31,6 +32,10 @@ class RaftService:
         *,
         max_pump_rounds: int = 8,
     ) -> None:
+        if transport.auth is not None and transport.auth.node_id != node.id:
+            raise ConfigError(
+                f"the transport holds the key of {transport.auth.node_id!r}, this node is {node.id!r}"
+            )
         self.node = node
         self.transport = transport
         self.max_pump_rounds = max_pump_rounds
@@ -43,6 +48,11 @@ class RaftService:
     @property
     def id(self) -> str:
         return self.node.id
+
+    @property
+    def auth(self) -> NodeAuth | None:
+        """The node keys, for both directions: what the transport signs with is what the server checks with."""
+        return self.transport.auth
 
     @property
     def is_leader(self) -> bool:
@@ -91,6 +101,11 @@ class RaftService:
         return index
 
     def add_server(self, node_id: str) -> int | None:
+        if self.auth is not None and not self.auth.knows(node_id):
+            # it would count towards the quorum and could never be heard
+            raise ClusterError(
+                f"no public key for node {node_id!r}: trust its key on every node first"
+            )
         with self._lock:
             index = self.node.add_server(node_id)
             outbound = self.node._broadcast_append() if index else []  # noqa: SLF001

@@ -13,13 +13,16 @@ rows describe the `Mutex` design as read here.
 | Snapshot registry lock `SnapshotRegistry._lock` | `src/annex/mvcc.py:67` | `threading.Lock` | the open readers and their sequence numbers | nothing: dict operations, and `read()` (an attribute load, `db.py:1295-1296`) inside `acquire_current` (`mvcc.py:86`) |
 | Rewrite epoch `Collection._epoch` | `src/annex/db.py:1274`, `_rewriting` `:1278` | a sequence counter (odd while an erasure or rebuild runs), changed only under the collection lock | readers against versions vanishing (erasure) or keys being renumbered (rebuild) | the erasure or rebuild it brackets |
 | Payload index sequence `_mutations` | `src/annex/query/payload.py:72` | a sequence counter, bumped twice by each `add`/`remove` under the collection lock (`:189-193`, `:210-214`) | lock-free range slices (`range_keys` `:155-166`) | one add or remove |
-| Registry lock `Database._registry_lock` | `src/annex/db.py:2083` | `threading.RLock` | the name -> `Collection` map: create, open, drop, close, and the signing key walk (`:2099`) | building a collection (recovery: replaying the log, rebuilding the index, `:2152` -> `:2197`, `:2209` -> `:2226`), closing collections (`:2253`), `shutil.rmtree` of a dropped one (`:2242`) |
+| Registry lock `Database._registry_lock` | `src/annex/db.py:2083` | `threading.RLock` | the name -> `Collection` map: create, open, drop, close, the staging, publishing and discarding of an atomic import (`_stage_collection`, `_publish_staged`: a flush and the directory rename), and the signing key walk (`:2099`) | building a collection (recovery: replaying the log, rebuilding the index, `:2152` -> `:2197`, `:2209` -> `:2226`), closing collections (`:2253`), `shutil.rmtree` of a dropped one (`:2242`) |
 | Directory lock `annex.lock` | `src/annex/db.py:2008-2039` (`fcntl.flock` / `msvcrt.locking`), released by `_release_lock_fd` `:2042` | OS advisory lock, non-blocking (`_try_lock` `:1972`) | one `Database` object per directory, across processes | the life of the `Database` object; a forked child closes its inherited copies without unlocking (`:1997-2005`) |
 | Activation log lock `ActivationLog._lock` | `src/annex/activation.py:118` | `threading.RLock` | the in-memory use table and `activation.log` | an append with fsync (`:179-188`) and a rewrite with fsync and directory fsync (`:193-223`) |
 | `_LOGS_LOCK` | `src/annex/activation.py:287` | `threading.Lock` | the collection -> `ActivationLog` weak map | creating a log and registering its erase listener (`:293-297`) |
 | Rate limiter lock `RateLimiter._lock` | `src/annex/authority.py:319` | `threading.Lock` | token buckets | arithmetic only (`:327-336`) |
 | `_RECORDERS_LOCK` | `src/annex/authority.py:550` | `threading.Lock` | the collection -> `_Recorder` weak map | a dict lookup (`:554`) |
-| Raft service lock `RaftService._lock` | `src/annex/cluster/service.py:37` | `threading.RLock` | the Raft node | `node.handle`, which applies committed entries to the collection (`raft.py:601-602` -> `state_machine.py:185-202`: collection writes, erasures, fsyncs). Not held while the transport sends (`service.py:66`, `:72`, `:90`) |
+| Raft service lock `RaftService._lock` | `src/annex/cluster/service.py:42` | `threading.RLock` | the Raft node | `node.handle`, which applies committed entries to the collection (`raft.py:753-754` -> `state_machine.py:185-202`: collection writes, erasures, fsyncs). Not held while the transport sends (`service.py:82`) |
+| Node key lock `NodeAuth._lock` | `src/annex/cluster/identity.py:162` | `threading.Lock` | the peers of a cluster node: their keys, the counters sent and received, how each last proved itself | lookups and arithmetic only: no hashing of a message, no I/O and no other lock. A leaf: the transport takes it with no lock held, the server before and after, never inside, `RaftService._lock` |
+| BM25 counters lock `BM25Index._counters` | `src/annex/text/bm25.py` | `threading.RLock` | the running statistics (`N`, lengths, `df`, the same per group), so that `idf` and `statistics` read one state of them | one document's bookkeeping, or a copy of the counters; a caller's `groups` predicate runs outside it |
+| Scope digest lock `ScopeDigests._lock` | `src/annex/certify.py` | `threading.Lock` | the digests and the row order remembered for certificates | dict operations; digests are computed outside it, and stored only if the epoch has not moved |
 | Native graph lock `PyGraph.inner` | `kernel/src/lib.rs:182` | `std::sync::Mutex<Graph>` plus a `writers` counter (`:184`) | the HNSW graph | a search (`:322-350`), including calls back into Python for an `allow` callable with the GIL held (`:330`); every wait for it releases the GIL (`acquire` `:207-216`) |
 
 Lock-like mechanisms that are not locks: snapshot pins (`Snapshot`, `mvcc.py:111`; `Transaction` holds one,
@@ -36,6 +39,7 @@ RaftService._lock
     -> Collection._lock (= payload index lock)
       -> ActivationLog._lock          (mark_used authority.py:887; erase listeners under ScopedCollection.erase authority.py:748)
       -> _LOGS_LOCK, _RECORDERS_LOCK  (authority.py:684 under the write lock; activation.log_for)
+      -> BM25Index._counters, ScopeDigests._lock  (index writes and statistics; `_rewriting` empties the digests)
       -> SnapshotRegistry._lock       (vacuum db.py:1712, erase db.py:1752, Transaction db.py:214)
       -> native graph lock            (index writes; a search in the locked retry path)
         -> (GIL, for an allow callable)
@@ -44,7 +48,7 @@ RaftService._lock
 `RaftService._lock` reaches the collection through the state machine only; nothing in `src` holds a collection or
 registry lock and then calls into the Raft service, so the order is acyclic. `Database._registry_lock` is taken before a
 collection lock by `close` and `drop_collection` (`db.py:2233-2242`, `:2253`); no path holds a collection lock and then
-asks the registry. The activation, limiter, recorder and registry-map locks are leaves: nothing is acquired under them.
+asks the registry. The activation, limiter, recorder, registry-map, BM25 counters and scope digest locks are leaves: nothing is acquired under them.
 Every acquisition is a `with` block or a `try/finally` (`db.py:1346-1361`, `:1370-1375`), so each is released on every
 exception path; the directory lock is released by `close`, a `weakref.finalize` (`db.py:2108`) or process exit.
 
@@ -68,7 +72,7 @@ the lookup and the erasure.
    lock goes): an erasure may run the moment it is released.
 5. A writer never mutates state a lock-free reader iterates. It replaces it (the `_vis` tuple, neighbour lists in
    `index/hnsw.py:133-144`, a payload key array `payload.py:203`), or the reader copies it in one C call (BM25 postings
-   `bm25.py:260`), or the reader is checked by a sequence counter (`_epoch`, `_mutations`).
+   in `BM25Index.search`), or the reader is checked by a sequence counter (`_epoch`, `_mutations`).
 6. Anything that removes versions a reader may hold or renumbers keys is bracketed by `_rewriting()` under the
    collection lock. Vacuum is not: it removes only versions no pinned reader can see (`db.py:1712-1726`).
 7. A pin is released on every path: `with` blocks, `try/finally` (`db.py:1359-1361`), and since this audit a
@@ -88,19 +92,21 @@ the lookup and the erasure.
 | `len(collection)`, `id in collection` | `db.py:395-399` | one dict operation; an approximate answer by contract |
 | the visibility tuple `_vis` | `db.py:824-851`, `_live_view` `:888`, `_live_keys` | published as one tuple; in-place writes only change slots a reader at an older snapshot cannot tell apart (new keys are born after it, a key dies after it) |
 | `_live_cache`, `_range_masks` | `db.py:895`, `:1005-1010` | single stores and `get`/`pop` with defaults; a lost cache entry is recomputed |
+| the last change per scope, `_scope_changed` | `Collection._last_change` | copied in one C call; an entry later than the search's snapshot is not used, the version table is read under the lock instead |
 | the selectivity sample | `db.py:1057-1060` | an estimate for the planner; each key is looked up once with `get` |
 | `PayloadIndex.ensure` fast path, `lookup` | `payload.py:89-91`, `:236-246` | `field in dict` is one operation; `out |= bucket` runs in C under the GIL, so a writer cannot change the bucket mid-union. Not safe on a free-threaded build: revisit before supporting one |
 | `PayloadIndex.range_count` | `payload.py:151` | two bisections that may straddle an insertion: used only to choose a plan and to estimate; correctness comes from `range_keys` |
 | `PayloadIndex.range_keys` | `payload.py:155-166` | sequence lock: lock-free only when `_mutations` was even and unchanged, else repeated under the lock |
-| BM25 postings and group tables | `bm25.py:175`, `:206`, `:215`, `:260` | copied (`dict.copy`, `list(...)`) or intersected in one C call before they are walked |
-| BM25 running counters | `db.py:1347-1354`, `:1370-1375` | read only while the collection lock is free (non-blocking acquire), else statistics are recomputed from the snapshot's keys |
+| BM25 postings | `BM25Index.search`, `BM25Index._stats` | copied (`dict.copy`) or intersected in one C call before they are walked |
+| BM25 running counters | `Collection._read_once`, `Collection._lexical_stats` | read only while the collection lock is free (non-blocking acquire), else statistics are recomputed from the snapshot's keys |
 | filter diagnostics | `db.py:1661-1669` | a writer resizing a table raises `RuntimeError`; the read is repeated under the lock |
 | `_epoch` | `db.py:1312-1323` | sequence lock: a read that overlapped an erasure or rebuild runs again under the lock |
 | `_redactions` | `db.py:1574` | iterating a list another thread appends to is safe in CPython; the count is advisory |
 | `signing_key` | `db.py:1566-1567` | one attribute load; the setter now runs under the registry lock (`:2099`) |
 | `Database._collections.get(name)` | `db.py:2206` | one dict operation; a collection that a concurrent `close` is closing refuses writes (`DatabaseLockedError`) |
 | the vector matrix in a native search | `index/hnsw_native.py:160-177` | read before the graph lock; a key the view lacks is reported by the kernel and the search retries with a fresh view |
-| `compat/hnswlib.py` live ids, `BM25Index.idf` | L23 | not safe: open |
+| `compat/hnswlib.py` live ids | L23 | not safe: open |
+| `BM25Index.idf`, `avg_doc_len` | `src/annex/text/bm25.py` | read under `_counters`, which every change to the counters also takes |
 
 ## Kernel (design remarks, `kernel/src/lib.rs`)
 

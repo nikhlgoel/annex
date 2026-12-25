@@ -14,7 +14,7 @@ Rust is optional. To build the native kernel:
 rustup toolchain install stable
 make kernel         # maturin build --release, installed into .venv
 make kernel-test    # cargo fmt --check, clippy -D warnings, cargo test
-python -c "from annex import kernel; print(kernel.info())"
+annex kernel --bench   # which backend is active, both timed, their answers compared
 ```
 
 ## Platform and toolchain notes
@@ -27,6 +27,9 @@ python -c "from annex import kernel; print(kernel.info())"
   `sudo apt install python3-venv build-essential nodejs default-jre`.
 - **Python 3.14.** The suite passes and the native kernel builds with plain `make kernel` (PyO3 0.30;
   with 0.23 it needed `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`).
+- **Linking.** `cargo test` links libpython (`libpython3-dev` on Debian and Ubuntu, or an interpreter that ships the
+  library, named with `PYO3_PYTHON`). The wheel does not: maturin 1.9.4 or newer tells PyO3 it is building an
+  extension. So do not put PyO3's `extension-module` feature back.
 - **pytest.** `-q` is already in `addopts`; a second `-q` hides the summary line.
 - **Commits.** Commit messages start with a task id (`T000` is housekeeping).
 
@@ -82,7 +85,8 @@ different file?** If yes, it is generated, and it does not belong in git.
 make serve                                   # HTTP API on :8080, docs at /docs
 python examples/rag_pipeline.py              # hybrid retrieval end to end
 python examples/replicated_cluster.py        # simulated 5-node partition + heal
-python examples/http_cluster.py --id n1 --port 9101   # a real cluster node
+# a real cluster node; the top of the file shows how to make cluster.json and the keys
+python examples/http_cluster.py --id n1 --port 9101 --cluster cluster.json --key n1.key
 python -m annex.bench --n 20000 --dim 128    # the benchmark table
 python benchmarks/backend_compare.py         # NumPy vs Rust, per operation
 python -m http.server -d site 8000           # the website, locally

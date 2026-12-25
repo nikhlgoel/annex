@@ -275,6 +275,36 @@ def test_k_over_max_k_is_400(env):
     assert r.status_code == 200
 
 
+def test_the_prior_ranks_no_more_records_than_max_k(env):
+    """``max_k`` was the largest answer, not the largest search: with ``prior_weight`` 50 records were fetched and
+    ranked whatever it said, and one far beyond the caller's reach could come back."""
+    for start in (0, 10):
+        docs = [doc(i, "user:alice", vec(i)) for i in range(start, start + 10)]
+        assert put(env, "alice", *docs).status_code == 200
+        env.clock.t += 60.0
+    used = {"ids": ["9"], "session": "s", "scope": "user:alice"}
+    assert env.post(f"{COLL}/used", json=used, headers=h("alice")).status_code == 200
+    body = {"vector": vec(), "k": 2, "prior_weight": 1.0}
+    r = env.post(f"{COLL}/search", json=body, headers=h("alice")).json()
+    assert r["plan"]["pool"] == 3
+    assert [x["id"] for x in r["hits"]] == ["0", "1"], "record 9 is not among alice's nearest 3"
+
+    db = env.app.state.db
+    served = ScopedCollection(db.open_collection("m"), PRINCIPALS[0])
+    server = mcp(db, PRINCIPALS[0])
+    found = call(server, "memory_search", collection="m", **body)["structuredContent"]["hits"]
+    assert [x["id"] for x in found] == ["0", "1"]
+    for k in (1, 3):
+        res = served.search(vec(), k=k, prior_weight=1.0)
+        assert res.plan["pool"] == 3 and [x.id for x in res.hits] == ["0", "1", "2"][:k]
+    # a use inside the reach still counts, and without the limit the pool is what it was
+    assert served.mark_used(["2"], session="t", scope="user:alice") == 1
+    assert served.search(vec(), k=1, prior_weight=1.0).hits[0].id == "2"
+    free = Principal("alice", write=("user:alice",), read=("user:alice",))
+    wide = ScopedCollection(db.open_collection("m"), free).search(vec(), k=2, prior_weight=1.0)
+    assert wide.plan["pool"] == 50 and "9" in [x.id for x in wide.hits]
+
+
 # -- g. unlimited ------------------------------------------------------------------------------
 def test_principals_without_limits_are_never_throttled(env):
     assert all(ping(env, "free").status_code == 200 for _ in range(500))
@@ -530,7 +560,7 @@ def test_mcp_write_allowance_max_k_and_quota(db):
 
 
 def test_descriptor_digest_unchanged():
-    golden = "bae1900dc1ca212953f7f09b34521cae6e4a0bf82cf1c985f5684eb17852c1b6"
+    golden = "8268c85d6b265523de29bc5a90f8dea092239bdf3d99c5ec8296a7adba21d0fc"
     assert golden == DESCRIPTOR_DIGEST
 
 

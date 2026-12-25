@@ -1,0 +1,546 @@
+{
+ "dense": {
+  "certificate": {
+   "bound": {
+    "a": 2.3665827156630354e-30,
+    "g": 5.960466280541784e-07,
+    "threshold": 0.010000012814998627
+   },
+   "canonical": "annex-canonical-f64-v1",
+   "claim": "exact_top_k",
+   "dim": 3,
+   "filter": null,
+   "format": "annex-certificate/1",
+   "hits": [
+    {
+     "distance": "0x1.47ae151eb8520p-7",
+     "id": "a"
+    },
+    {
+     "distance": "0x1.47ae151eb8520p-7",
+     "id": "c"
+    }
+   ],
+   "k": 2,
+   "kernel": {},
+   "method": "fast_pass_with_bound",
+   "metric": "l2",
+   "query_sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b",
+   "returned": 2,
+   "scope": {
+    "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+    "rows": 5,
+    "vectors_sha256": "9d7c54309df1e45232c6acf0b6087666e57bca81e28435273088f8da5c8c8b7f"
+   },
+   "snapshot": 6,
+   "work": {
+    "canonical_rows": 3,
+    "fast_pass_bytes": 60,
+    "full_scan_bytes": 60,
+    "skipped_by_bound": 2
+   }
+  },
+  "query": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rows": [
+   {
+    "born": 1,
+    "id": "late",
+    "vector": [
+     9.0,
+     9.0,
+     9.0
+    ]
+   },
+   {
+    "born": 3,
+    "id": "a",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 4,
+    "id": "far",
+    "vector": [
+     3.0,
+     3.0,
+     3.0
+    ]
+   },
+   {
+    "born": 5,
+    "id": "c",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 6,
+    "id": "b",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   }
+  ]
+ },
+ "filtered": {
+  "certificate": {
+   "canonical": "annex-canonical-f64-v1",
+   "claim": "exact_hybrid",
+   "dense": {
+    "bound": {
+     "a": 2.3665827156630354e-30,
+     "g": 5.960466280541784e-07,
+     "threshold": 0.010000012814998627
+    },
+    "canonical": "annex-canonical-f64-v1",
+    "claim": "exact_top_k",
+    "dim": 3,
+    "filter": {
+     "g": 1
+    },
+    "format": "annex-certificate/1",
+    "hits": [
+     {
+      "distance": "0x1.47ae151eb8520p-7",
+      "id": "a"
+     },
+     {
+      "distance": "0x1.47ae151eb8520p-7",
+      "id": "c"
+     }
+    ],
+    "k": 2,
+    "kernel": {},
+    "method": "fast_pass_with_bound",
+    "metric": "l2",
+    "query_sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b",
+    "returned": 2,
+    "scope": {
+     "digest": "16912072173c57f9a41507969c8e1915422717b59c9868716d60d21069306af2",
+     "rows": 4,
+     "vectors_sha256": "e905ba9d17a6c3e34f7e1e311ae647d2263d456d15ba555332682eef13d094b7"
+    },
+    "snapshot": 6,
+    "work": {
+     "canonical_rows": 3,
+     "fast_pass_bytes": 48,
+     "full_scan_bytes": 48,
+     "skipped_by_bound": 1
+    }
+   },
+   "dim": 3,
+   "filter": {
+    "g": 1
+   },
+   "format": "annex-certificate/1",
+   "fusion": {
+    "fetch_k": 2,
+    "rrf_k": 60.0,
+    "rule": "annex-rrf-v1",
+    "weights": [
+     1.0,
+     1.0
+    ]
+   },
+   "hits": [
+    {
+     "id": "a",
+     "score": "0x1.0c9714fbcda3bp-5"
+    },
+    {
+     "id": "c",
+     "score": "0x1.0842108421084p-5"
+    }
+   ],
+   "k": 2,
+   "lexical": {
+    "b": 0.75,
+    "candidates": {
+     "digest": "16912072173c57f9a41507969c8e1915422717b59c9868716d60d21069306af2",
+     "rows": 4
+    },
+    "corpus": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5,
+     "texts_sha256": "2aa3a57411f86542fc8617961b88b4fd7c1a0b53456ef54b3a668cd3f0efa026"
+    },
+    "corpus_filter": null,
+    "definition": "annex-bm25-v1",
+    "hits": [
+     {
+      "id": "a",
+      "score": "0x1.f4b8e19bd4647p-2"
+     },
+     {
+      "id": "c",
+      "score": "0x1.f4b8e19bd4647p-2"
+     }
+    ],
+    "k1": 1.2,
+    "tokenizer": "annex-tok-v2"
+   },
+   "metric": "l2",
+   "query_sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b",
+   "snapshot": 6,
+   "text": "apple"
+  },
+  "query": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rows": [
+   {
+    "born": 1,
+    "candidate": false,
+    "corpus": true,
+    "dense": false,
+    "id": "late",
+    "text": "pear",
+    "vector": null
+   },
+   {
+    "born": 3,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "a",
+    "text": "apple pie",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 4,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "far",
+    "text": "plum",
+    "vector": [
+     3.0,
+     3.0,
+     3.0
+    ]
+   },
+   {
+    "born": 5,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "c",
+    "text": "apple tart",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 6,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "b",
+    "text": "apple pie",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   }
+  ]
+ },
+ "hybrid": {
+  "certificate": {
+   "canonical": "annex-canonical-f64-v1",
+   "claim": "exact_hybrid",
+   "dense": {
+    "bound": {
+     "a": 2.3665827156630354e-30,
+     "g": 5.960466280541784e-07,
+     "threshold": 0.010000012814998627
+    },
+    "canonical": "annex-canonical-f64-v1",
+    "claim": "exact_top_k",
+    "dim": 3,
+    "filter": null,
+    "format": "annex-certificate/1",
+    "hits": [
+     {
+      "distance": "0x1.47ae151eb8520p-7",
+      "id": "a"
+     },
+     {
+      "distance": "0x1.47ae151eb8520p-7",
+      "id": "c"
+     }
+    ],
+    "k": 2,
+    "kernel": {},
+    "method": "fast_pass_with_bound",
+    "metric": "l2",
+    "query_sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b",
+    "returned": 2,
+    "scope": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5,
+     "vectors_sha256": "9d7c54309df1e45232c6acf0b6087666e57bca81e28435273088f8da5c8c8b7f"
+    },
+    "snapshot": 6,
+    "work": {
+     "canonical_rows": 3,
+     "fast_pass_bytes": 60,
+     "full_scan_bytes": 60,
+     "skipped_by_bound": 2
+    }
+   },
+   "dim": 3,
+   "filter": null,
+   "format": "annex-certificate/1",
+   "fusion": {
+    "fetch_k": 2,
+    "rrf_k": 60.0,
+    "rule": "annex-rrf-v1",
+    "weights": [
+     1.0,
+     1.0
+    ]
+   },
+   "hits": [
+    {
+     "id": "a",
+     "score": "0x1.0c9714fbcda3bp-5"
+    },
+    {
+     "id": "c",
+     "score": "0x1.0842108421084p-5"
+    }
+   ],
+   "k": 2,
+   "lexical": {
+    "b": 0.75,
+    "candidates": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5
+    },
+    "corpus": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5,
+     "texts_sha256": "2aa3a57411f86542fc8617961b88b4fd7c1a0b53456ef54b3a668cd3f0efa026"
+    },
+    "corpus_filter": null,
+    "definition": "annex-bm25-v1",
+    "hits": [
+     {
+      "id": "a",
+      "score": "0x1.f4b8e19bd4647p-2"
+     },
+     {
+      "id": "c",
+      "score": "0x1.f4b8e19bd4647p-2"
+     }
+    ],
+    "k1": 1.2,
+    "tokenizer": "annex-tok-v2"
+   },
+   "metric": "l2",
+   "query_sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b",
+   "snapshot": 6,
+   "text": "apple"
+  },
+  "query": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rows": [
+   {
+    "born": 1,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "late",
+    "text": "pear",
+    "vector": [
+     9.0,
+     9.0,
+     9.0
+    ]
+   },
+   {
+    "born": 3,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "a",
+    "text": "apple pie",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 4,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "far",
+    "text": "plum",
+    "vector": [
+     3.0,
+     3.0,
+     3.0
+    ]
+   },
+   {
+    "born": 5,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "c",
+    "text": "apple tart",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "born": 6,
+    "candidate": true,
+    "corpus": true,
+    "dense": true,
+    "id": "b",
+    "text": "apple pie",
+    "vector": [
+     0.10000000149011612,
+     0.0,
+     0.0
+    ]
+   }
+  ]
+ },
+ "text": {
+  "certificate": {
+   "canonical": "annex-canonical-f64-v1",
+   "claim": "exact_hybrid",
+   "dense": null,
+   "dim": 3,
+   "filter": null,
+   "format": "annex-certificate/1",
+   "fusion": {
+    "fetch_k": 2,
+    "rrf_k": 60.0,
+    "rule": "annex-rrf-v1",
+    "weights": [
+     1.0,
+     1.0
+    ]
+   },
+   "hits": [
+    {
+     "id": "a",
+     "score": "0x1.4881830e8457dp+0"
+    },
+    {
+     "id": "b",
+     "score": "0x1.4881830e8457dp+0"
+    }
+   ],
+   "k": 2,
+   "lexical": {
+    "b": 0.75,
+    "candidates": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5
+    },
+    "corpus": {
+     "digest": "1531710e795235f504840f7e87e64cbb3fecb4d4364d83e8aa0d71d4f818b8e2",
+     "rows": 5,
+     "texts_sha256": "2aa3a57411f86542fc8617961b88b4fd7c1a0b53456ef54b3a668cd3f0efa026"
+    },
+    "corpus_filter": null,
+    "definition": "annex-bm25-v1",
+    "hits": [
+     {
+      "id": "a",
+      "score": "0x1.4881830e8457dp+0"
+     },
+     {
+      "id": "b",
+      "score": "0x1.4881830e8457dp+0"
+     }
+    ],
+    "k1": 1.2,
+    "tokenizer": "annex-tok-v2"
+   },
+   "metric": "l2",
+   "query_sha256": null,
+   "snapshot": 6,
+   "text": "apple pie"
+  },
+  "query": null,
+  "rows": [
+   {
+    "born": 1,
+    "candidate": true,
+    "corpus": true,
+    "dense": false,
+    "id": "late",
+    "text": "pear",
+    "vector": null
+   },
+   {
+    "born": 3,
+    "candidate": true,
+    "corpus": true,
+    "dense": false,
+    "id": "a",
+    "text": "apple pie",
+    "vector": null
+   },
+   {
+    "born": 4,
+    "candidate": true,
+    "corpus": true,
+    "dense": false,
+    "id": "far",
+    "text": "plum",
+    "vector": null
+   },
+   {
+    "born": 5,
+    "candidate": true,
+    "corpus": true,
+    "dense": false,
+    "id": "c",
+    "text": "apple tart",
+    "vector": null
+   },
+   {
+    "born": 6,
+    "candidate": true,
+    "corpus": true,
+    "dense": false,
+    "id": "b",
+    "text": "apple pie",
+    "vector": null
+   }
+  ]
+ }
+}

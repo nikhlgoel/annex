@@ -57,7 +57,8 @@ annex erase docs d7 -d scratch-db                             # prints the recei
   image remain the safest choice.
 - **The Rust kernel's ARM (NEON) code has never run on an ARM machine.** Results are still exact and canonical there, but the
   fast pass is untested on that hardware. If you have an ARM machine, a run of the test suite would help us a lot.
-- **Clusters** (Raft) have no pre-vote, no leadership transfer, and unencrypted transport. Try them on a private network only.
+- **Clusters** (Raft) have no leadership transfer and unencrypted transport, and a replica keeps its log and its vote in memory only: a restarted one
+  starts empty and catches up from the others. Restart one at a time, and try them on a private network only.
 
 ## Install
 

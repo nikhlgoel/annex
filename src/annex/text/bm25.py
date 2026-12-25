@@ -17,13 +17,16 @@ keys visible there, and gets the statistics of exactly that set.
 
 **Readers take no lock.** A writer (which holds its collection's lock) may add or drop postings while a search runs,
 so no read path iterates a dictionary a writer resizes: a postings list is copied (one C-level copy) before it is
-walked. The running counters are a consistent set of statistics only between writes; the collection reads them under
-its lock (:meth:`statistics`) and passes them to :meth:`search`, or passes ``universe`` instead.
+walked. The running counters (``N``, the lengths, ``df``) change together under a lock of the index's own, held for one
+document's bookkeeping, so :meth:`idf` and :meth:`statistics` never mix the counters of two states. That makes them the
+statistics of *some* moment, not of the caller's: a write of many documents passes through many moments. The collection
+therefore reads them under its own lock (:meth:`statistics`) and passes them to :meth:`search`, or passes ``universe``.
 """
 
 from __future__ import annotations
 
 import math
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection
 
@@ -43,6 +46,9 @@ class BM25Index:
         self.tokenizer = tokenizer or Tokenizer()
         self.k1 = k1
         self.b = b
+        #: guards the counters below against a reader in the middle of one document's bookkeeping. No caller's code runs
+        #: under it, and it is never held while another lock is taken
+        self._counters = threading.RLock()
         self._postings: dict[str, dict[int, int]] = defaultdict(dict)
         self._doc_len: dict[int, int] = {}
         self._doc_terms: dict[int, tuple[str, ...]] = {}
@@ -66,7 +72,8 @@ class BM25Index:
 
     @property
     def avg_doc_len(self) -> float:
-        return self._total_len / self._n if self._n else 0.0
+        with self._counters:
+            return self._total_len / self._n if self._n else 0.0
 
     def __contains__(self, key: object) -> bool:
         return key in self._doc_len
@@ -80,27 +87,26 @@ class BM25Index:
         if key in self._doc_len:
             self.remove(key)
         tokens = self.tokenizer.tokenize(text)
-        self._doc_group[key] = group
-        self._group_docs[group] = self._group_docs.get(group, 0) + 1
-        self._group_len[group] = self._group_len.get(group, 0) + len(tokens)
-        self._n += 1
-        if not tokens:
-            self._doc_len[key] = 0
-            self._doc_terms[key] = ()
-            return
         tf: dict[str, int] = defaultdict(int)
         for tok in tokens:
             tf[tok] += 1
+        # searchable before it is counted, as an uncounted document is
         for term, count in tf.items():
             self._postings[term][key] = count
-        self._doc_len[key] = len(tokens)
+        self._doc_group[key] = group
         self._doc_terms[key] = tuple(tf)
-        self._total_len += len(tokens)
-        self._df.update(tf.keys())
-        self._group_df.setdefault(group, Counter()).update(tf.keys())
+        with self._counters:
+            self._doc_len[key] = len(tokens)
+            self._n += 1
+            self._total_len += len(tokens)
+            self._group_docs[group] = self._group_docs.get(group, 0) + 1
+            self._group_len[group] = self._group_len.get(group, 0) + len(tokens)
+            if tf:
+                self._df.update(tf.keys())
+                self._group_df.setdefault(group, Counter()).update(tf.keys())
 
     def _discount(self, key: int) -> None:
-        """Take a counted document out of every statistic (its postings stay)."""
+        """Take a counted document out of every statistic (its postings stay). Callers hold ``_counters``."""
         length = self._doc_len[key]
         group = self._doc_group.get(key)
         self._n -= 1
@@ -125,17 +131,19 @@ class BM25Index:
         """``key`` is no longer a live document: keep it searchable (an older snapshot may read it) but stop counting it
         in ``N``, ``avgdl`` and ``df``. A no-op for an unknown or already uncounted key."""
         if key in self._doc_len and key not in self._uncounted:
-            self._discount(key)
-            self._uncounted.add(key)
+            with self._counters:
+                self._discount(key)
+                self._uncounted.add(key)
 
     def remove(self, key: int) -> None:
         if key not in self._doc_len:
             return
-        if key in self._uncounted:
-            self._uncounted.discard(key)
-        else:
-            self._discount(key)
-        del self._doc_len[key]
+        with self._counters:
+            if key in self._uncounted:
+                self._uncounted.discard(key)
+            else:
+                self._discount(key)
+            del self._doc_len[key]
         self._doc_group.pop(key, None)
         for term in self._doc_terms.pop(key, ()):
             postings = self._postings.get(term)
@@ -174,11 +182,11 @@ class BM25Index:
             # (intersection walks the postings in C, in one step: a writer cannot resize them mid-walk)
             dfs = {t: len(member_set.intersection(self._postings.get(t, ()))) for t in set(terms)}
         elif groups is None:
-            n, total = self._n, self._total_len
-            dfs = {t: self._df.get(t, 0) for t in set(terms)}
+            with self._counters:
+                n, total = self._n, self._total_len
+                dfs = {t: self._df.get(t, 0) for t in set(terms)}
         else:
-            n, total = self._scoped_totals(groups)
-            dfs = {t: self._scoped_df(t, groups) for t in set(terms)}
+            n, total, dfs = self._scoped_counters(set(terms), groups)
         avgdl = ((total / n) or 1.0) if n else 1.0
         return n, avgdl, dfs
 
@@ -193,27 +201,34 @@ class BM25Index:
         return self._stats(terms, groups, universe)
 
     def idf(self, term: str, groups: Callable[[str], bool] | None = None) -> float:
-        """IDF of ``term``; with ``groups`` over only the groups that predicate accepts."""
+        """IDF of ``term``; with ``groups`` over only the groups that predicate accepts. Safe beside a writer: ``N`` and
+        ``df`` are of one state of the index."""
         n, _, dfs = self._stats([term], groups, None)
         df = dfs[term]
         if df == 0:
             return 0.0
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
-    def _scoped_totals(self, groups: Callable[[str], bool]) -> tuple[int, int]:
-        n = length = 0
-        # (a copy: a writer may add or drop a group)
-        for g, count in list(self._group_docs.items()):
-            if g is not None and groups(g):
-                n += count
-                length += self._group_len.get(g, 0)
-        return n, length
-
-    def _scoped_df(self, term: str, groups: Callable[[str], bool]) -> int:
-        return sum(
-            dfs.get(term, 0)
-            for g, dfs in list(self._group_df.items())
-            if g is not None and term in dfs and groups(g)
+    def _scoped_counters(
+        self, terms: set[str], groups: Callable[[str], bool]
+    ) -> tuple[int, int, dict[str, int]]:
+        """``(N, total length, df per term)`` over the groups ``groups`` accepts."""
+        # one state of the counters, copied: the caller's predicate runs outside the lock
+        with self._counters:
+            sizes = [
+                (g, n, self._group_len.get(g, 0))
+                for g, n in self._group_docs.items()
+                if g is not None
+            ]
+            per_term = {
+                t: [(g, dfs[t]) for g, dfs in self._group_df.items() if g is not None and t in dfs]
+                for t in terms
+            }
+        accepted = {g for g, _, _ in sizes if groups(g)}
+        return (
+            sum(n for g, n, _ in sizes if g in accepted),
+            sum(length for g, _, length in sizes if g in accepted),
+            {t: sum(df for g, df in found if g in accepted) for t, found in per_term.items()},
         )
 
     def search(

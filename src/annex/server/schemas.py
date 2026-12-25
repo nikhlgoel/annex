@@ -46,8 +46,9 @@ class DocumentIn(BaseModel):
     source: str | None = Field(None, max_length=16)
     #: R24 event time, RFC 3339 with an explicit offset or Z (authority mode)
     time: str | None = Field(None, max_length=40)
-    #: R27 (authority mode): the records an inferred or summarised one was made from, as ids in its scope or
-    #: ``{"id", "scope"}`` objects; erasing any of them erases this record
+    #: R27 (authority mode): the records an inferred or summarised one was made from, as ``{"id", "version"}`` objects,
+    #: with the ``"scope"`` if it is another; erasing any of them erases this record. ``version`` is the one a hit
+    #: reported (409 if the record has changed since), or ``"new"`` for a record that the same request writes
     derived_from: list[str | dict[str, str | int]] | None = Field(None, max_length=100)
 
 
@@ -65,6 +66,8 @@ class PromoteRequest(BaseModel):
     id: str = Field(..., min_length=1)
     from_scope: str = Field(..., max_length=128)
     to_scope: str = Field(..., max_length=128)
+    #: the version that was read; 409 if the record has been replaced since
+    version: int | None = Field(None, ge=1, strict=True)
 
 
 class SupersedeRequest(BaseModel):
@@ -105,7 +108,7 @@ class SearchRequest(BaseModel):
     #: R23 (authority mode): also search superseded versions
     include_superseded: bool = False
     #: R25 (authority mode): weight of the caller's own activation prior in the ranking, 0 to 1;
-    #: 0 is the exact similarity ranking
+    #: 0 is the exact similarity ranking; the principal's ``max_k`` bounds the records it reranks
     prior_weight: float = Field(0.0, ge=0.0, le=1.0, allow_inf_nan=False)
     ef: int | None = Field(None, ge=1, le=4096)
     weights: list[FiniteFloat] = Field(

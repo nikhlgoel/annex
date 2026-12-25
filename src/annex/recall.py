@@ -39,14 +39,27 @@ MAX_QUERIES = 10_000
 MIN_RESAMPLES, MAX_RESAMPLES = 200, 20_000
 
 
+def _integer(value: Any) -> int:
+    """``value`` if it is a whole number as JSON wrote one; 1.9 or ``true`` must not be read as a count."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"not an integer: {value!r}")
+    return value
+
+
 def _interval(found: np.ndarray, truth: np.ndarray, level: float, resamples: int, seed: int):
     """Percentile interval of ``sum(found)/sum(truth)`` over queries resampled with replacement. Pure integer sums, so the
     same on every machine; the percentile positions are fixed by the formulas below."""
     n = int(found.size)
     rng = np.random.RandomState(seed)  # noqa: NPY002 - frozen stream, on purpose (see module docstring)
-    idx = rng.randint(0, n, size=(resamples, n))
-    f = found[idx].sum(axis=1, dtype=np.int64)
-    t = truth[idx].sum(axis=1, dtype=np.int64)
+    f = np.empty(resamples, dtype=np.int64)
+    t = np.empty(resamples, dtype=np.int64)
+    step = max(
+        1, (1 << 20) // max(n, 1)
+    )  # blocks draw the same stream as one call, in bounded memory
+    for start in range(0, resamples, step):
+        idx = rng.randint(0, n, size=(min(step, resamples - start), n))
+        f[start : start + len(idx)] = found[idx].sum(axis=1, dtype=np.int64)
+        t[start : start + len(idx)] = truth[idx].sum(axis=1, dtype=np.int64)
     ratio = np.where(t > 0, f / np.maximum(t, 1), 1.0)
     ratio.sort(kind="stable")
     alpha = 1.0 - level
@@ -208,14 +221,14 @@ def verify_recall_report(
         return done()
     add("format", True, FORMAT)
     try:
-        found = [int(x) for x in report["per_query"]["found"]]
-        truth = [int(x) for x in report["per_query"]["truth"]]
-        count = int(report["queries"]["count"])
-        k = int(report["k"])
+        found = [_integer(x) for x in report["per_query"]["found"]]
+        truth = [_integer(x) for x in report["per_query"]["truth"]]
+        count = _integer(report["queries"]["count"])
+        k = _integer(report["k"])
         stated = report["recall"]
         iv = stated["interval"]
-        level, resamples, seed = float(iv["level"]), int(iv["resamples"]), int(iv["seed"])
-    except (KeyError, TypeError, ValueError):
+        level, resamples, seed = float(iv["level"]), _integer(iv["resamples"]), _integer(iv["seed"])
+    except (KeyError, TypeError, ValueError, OverflowError):
         add("shape", False, "a required member is missing or has the wrong type")
         return done()
     sane = (

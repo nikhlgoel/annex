@@ -13,8 +13,13 @@ name = "annex_kernel"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
+# No `extension-module` feature: it stops everything linking libpython, the test binary of `cargo test` included (issue 49).
+# maturin (1.9.4 or newer) sets PYO3_BUILD_EXTENSION_MODULE for the builds that make the wheel.
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
 numpy = "0.30"
+
+[build-dependencies]
+pyo3-build-config = "0.30"
 
 [features]
 # cycle counters inside the graph, for `cargo test --release --features prof -- --ignored profile`

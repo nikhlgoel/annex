@@ -16,6 +16,19 @@ Safety properties implemented here
 * **Leader completeness** - a leader only advances ``commit_index`` to an entry
   *from its own term* that is replicated on a quorum, which is the subtle rule
   that prevents committed-entry loss after a leader change.
+
+Keeping a healthy term (Ongaro's thesis, sections 4.2.3, 6.2 and 9.6)
+---------------------------------------------------------------------
+* **Pre-vote** - a node whose election timer runs out first asks whether it
+  *would* win an election in the next term.  Asking changes nothing on either
+  side; only a quorum of yeses makes it raise its term and stand.  A node that
+  was cut off therefore comes back with the term it left with.
+* **Leader stickiness** - a node that heard from a leader within the shortest
+  election timeout refuses pre-votes and votes, and does not adopt the
+  candidate's term.
+* **Quorum check** - a leader that a quorum has not answered for the longest
+  election timeout steps down.  Without it the two rules above could keep a
+  leader that can send but commit nothing in place for good.
 """
 
 from __future__ import annotations
@@ -43,6 +56,8 @@ def is_config(command: Any) -> bool:
 
 class Role(str, Enum):
     FOLLOWER = "follower"
+    #: the election timer ran out and the node is asking whether it could win; its term is unchanged
+    PRE_CANDIDATE = "pre-candidate"
     CANDIDATE = "candidate"
     LEADER = "leader"
 
@@ -67,6 +82,27 @@ class RequestVoteReply:
     term: int
     vote_granted: bool
     voter: NodeId
+
+
+@dataclass(frozen=True, slots=True)
+class PreVote:
+    """Would you vote for me?  ``term`` is the term the sender would stand in, not the one it is in."""
+
+    term: int
+    candidate_id: NodeId
+    last_log_index: int
+    last_log_term: int
+    #: which of the sender's rounds this is, echoed in the reply: a late yes to an earlier round says nothing about now
+    round: int
+
+
+@dataclass(frozen=True, slots=True)
+class PreVoteReply:
+    #: the voter's own term, so a node that missed terms learns them without an election
+    term: int
+    vote_granted: bool
+    voter: NodeId
+    round: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +205,13 @@ class RaftNode:
         self.next_index: dict[NodeId, int] = {}
         self.match_index: dict[NodeId, int] = {}
         self._votes: set[NodeId] = set()
+        self._pre_vote_round = 0
+        #: when this node last heard from the leader of its term (``None``: not in this term)
+        self._leader_heard: int | None = None
+        #: a leader's own check: who answered it since ``_quorum_since``, and how often it has sent since then
+        self._answered: set[NodeId] = set()
+        self._quorum_since = 0
+        self._broadcasts = 0
 
         self._rng = random.Random(seed if seed is not None else hash(node_id) & 0xFFFF)
         self._election_range = election_timeout
@@ -225,10 +268,40 @@ class RaftNode:
 
     def _become_follower(self, term: int, now: int) -> None:
         self.role = Role.FOLLOWER
-        self.current_term = term
-        self.voted_for = None
+        if term > self.current_term:
+            # the vote belongs to the term: stepping down within a term must not free it to be cast again
+            self.current_term = term
+            self.voted_for = None
+        self.leader_id = None
+        self._leader_heard = None
         self._votes.clear()
         self._election_deadline = self._new_deadline(now)
+
+    def _hears_leader(self, now: int) -> bool:
+        """True while there is a leader this node has no reason to replace: itself, or one it heard from less than the
+        shortest election timeout ago."""
+        if self.role is Role.LEADER:
+            return True
+        heard = self._leader_heard
+        return heard is not None and now - heard < self._election_range[0]
+
+    def _lost_quorum(self, now: int) -> bool:
+        """Leader only: True if a quorum has not answered for the longest election timeout.  A window counts only once
+        two broadcasts went out in it, so a driver that stalled (a send blocked on a dead peer) is not taken for a
+        silent cluster."""
+        if now - self._quorum_since < self._election_range[1] or self._broadcasts < 2:
+            return False
+        reached = len((self._answered | {self.id}) & set(self.members))
+        self._answered = set()
+        self._quorum_since = now
+        self._broadcasts = 0
+        return reached < self.quorum
+
+    def _follows_another(self, src: NodeId, term: int) -> bool:
+        """True if ``src`` speaks as the leader of a term in which this node follows (or is) another one.  A term has one
+        leader, so one of the two lies.  The leader is forgotten when the election timer runs out: were it kept for the
+        whole term, a lie that came first would shut the real one out until the next."""
+        return term == self.current_term and self.leader_id not in (None, src)
 
     # ------------------------------------------------------------------
     # driving the node
@@ -236,13 +309,31 @@ class RaftNode:
     def tick(self, now: int) -> list[Message]:
         """Advance logical time; returns messages to deliver."""
         if self.role is Role.LEADER:
+            if self._lost_quorum(now):
+                self._become_follower(self.current_term, now)
+                return []
             if now >= self._next_heartbeat:
                 self._next_heartbeat = now + self._heartbeat_interval
                 return self._broadcast_append()
             return []
         if now >= self._election_deadline:
-            return self._start_election(now)
+            return self._start_pre_vote(now)
         return []
+
+    def _start_pre_vote(self, now: int) -> list[Message]:
+        """Ask for an election before starting one; the term, the vote and the log stay as they are."""
+        if not self.peers:
+            return self._start_election(now)
+        self.role = Role.PRE_CANDIDATE
+        self.leader_id = None
+        self._leader_heard = None
+        self._votes = {self.id}
+        self._pre_vote_round += 1
+        self._election_deadline = self._new_deadline(now)
+        pv = PreVote(
+            self.current_term + 1, self.id, self.last_index, self.last_term, self._pre_vote_round
+        )
+        return [Message(self.id, p, pv) for p in self.peers]
 
     def _start_election(self, now: int) -> list[Message]:
         self.role = Role.CANDIDATE
@@ -263,6 +354,9 @@ class RaftNode:
         self.next_index = dict.fromkeys(self.peers, self.last_index + 1)
         self.match_index = dict.fromkeys(self.peers, 0)
         self._next_heartbeat = now
+        self._answered = set()
+        self._quorum_since = now
+        self._broadcasts = 0
 
     def propose(self, command: Any) -> int | None:
         """Append a client command.  Returns its log index, or ``None`` if this
@@ -347,7 +441,9 @@ class RaftNode:
         payload, src = msg.payload, msg.src
         if not isinstance(
             payload,
-            RequestVote
+            PreVote
+            | PreVoteReply
+            | RequestVote
             | RequestVoteReply
             | AppendEntries
             | AppendEntriesReply
@@ -357,9 +453,9 @@ class RaftNode:
             return True  # not a protocol message: handle() reports it
         if src not in self.members:
             return False  # a stranger, or a server that was removed, does not lead, ask for votes or vouch for followers
-        if isinstance(payload, RequestVote):
+        if isinstance(payload, PreVote | RequestVote):
             return payload.candidate_id == src and payload.term >= 0
-        if isinstance(payload, RequestVoteReply):
+        if isinstance(payload, PreVoteReply | RequestVoteReply):
             return payload.voter == src
         if isinstance(payload, AppendEntriesReply):
             return payload.follower == src
@@ -383,6 +479,10 @@ class RaftNode:
         if not self._admissible(msg):
             return []
         payload = msg.payload
+        if isinstance(payload, PreVote):
+            return self._on_pre_vote(msg.src, payload, now)
+        if isinstance(payload, PreVoteReply):
+            return self._on_pre_vote_reply(payload, now)
         if isinstance(payload, RequestVote):
             return self._on_request_vote(msg.src, payload, now)
         if isinstance(payload, RequestVoteReply):
@@ -397,17 +497,45 @@ class RaftNode:
             return self._on_install_reply(payload, now)
         raise TypeError(f"unknown payload {type(payload).__name__}")
 
+    def _up_to_date(self, last_term: int, last_index: int) -> bool:
+        """Is a log that ends there at least as up to date as this node's?"""
+        return last_term > self.last_term or (
+            last_term == self.last_term and last_index >= self.last_index
+        )
+
+    def _on_pre_vote(self, src: NodeId, pv: PreVote, now: int) -> list[Message]:
+        """Answer without changing anything: a yes is not a vote and binds nobody."""
+        granted = (
+            pv.term > self.current_term
+            and self._up_to_date(pv.last_log_term, pv.last_log_index)
+            and not self._hears_leader(now)
+        )
+        reply = PreVoteReply(self.current_term, granted, self.id, pv.round)
+        return [Message(self.id, src, reply)]
+
+    def _on_pre_vote_reply(self, reply: PreVoteReply, now: int) -> list[Message]:
+        if self.role is not Role.PRE_CANDIDATE or reply.round != self._pre_vote_round:
+            return []  # not asked for (any more), so its term is no reason to leave a leader either
+        if reply.term > self.current_term:
+            self._become_follower(reply.term, now)
+            return []
+        if reply.vote_granted:
+            self._votes.add(reply.voter)
+            if len(self._votes) >= self.quorum:
+                return self._start_election(now)
+        return []
+
     def _on_request_vote(self, src: NodeId, rv: RequestVote, now: int) -> list[Message]:
+        if self._hears_leader(now):
+            # adopting the candidate's term here would depose a leader that is doing its work
+            return [Message(self.id, src, RequestVoteReply(self.current_term, False, self.id))]
         if rv.term > self.current_term:
             self._become_follower(rv.term, now)
         granted = False
-        up_to_date = rv.last_log_term > self.last_term or (
-            rv.last_log_term == self.last_term and rv.last_log_index >= self.last_index
-        )
         if (
             rv.term == self.current_term
             and self.voted_for in (None, rv.candidate_id)
-            and up_to_date
+            and self._up_to_date(rv.last_log_term, rv.last_log_index)
         ):
             granted = True
             self.voted_for = rv.candidate_id
@@ -416,10 +544,12 @@ class RaftNode:
         return [Message(self.id, src, reply)]
 
     def _on_vote_reply(self, reply: RequestVoteReply, now: int) -> list[Message]:
+        if self.role is not Role.CANDIDATE:
+            return []
         if reply.term > self.current_term:
             self._become_follower(reply.term, now)
             return []
-        if self.role is not Role.CANDIDATE or reply.term != self.current_term:
+        if reply.term != self.current_term:
             return []
         if reply.vote_granted:
             self._votes.add(reply.voter)
@@ -431,17 +561,29 @@ class RaftNode:
     def _on_append(self, src: NodeId, ae: AppendEntries, now: int) -> list[Message]:
         if ae.term < self.current_term:
             return [Message(self.id, src, AppendEntriesReply(self.current_term, False, self.id, 0))]
+        if self._follows_another(src, ae.term):
+            return []
+        for entry in ae.entries:
+            mine = self.entry_at(entry.index) if entry.index <= self.commit_index else None
+            if mine is not None and mine.term != entry.term:
+                return []  # no leader the cluster could have elected lacks an entry committed here
         if ae.term > self.current_term or self.role is not Role.FOLLOWER:
             self._become_follower(ae.term, now)
         self.leader_id = ae.leader_id
+        self._leader_heard = now
         self._election_deadline = self._new_deadline(now)
 
-        if ae.prev_log_index > 0 and self.term_at(ae.prev_log_index) != ae.prev_log_term:
+        # what this replica folded into its snapshot was committed, so every leader holds the same up to there. The term is
+        # gone and cannot be compared; calling that a conflict would have the leader ship a snapshot this one already covers
+        known = ae.prev_log_index < self.snapshot_index
+        # an entry that is not there has no term to compare: only the index can say so
+        missing = ae.prev_log_index > self.last_index
+        if not known and (missing or self.term_at(ae.prev_log_index) != ae.prev_log_term):
             # fast back-off: point the leader at the first index of the conflict
             conflict = min(ae.prev_log_index, self.last_index + 1)
             if conflict <= self.last_index and conflict > 0:
                 bad_term = self.term_at(conflict)
-                while conflict > 1 and self.term_at(conflict - 1) == bad_term:
+                while conflict > self.snapshot_index + 1 and self.term_at(conflict - 1) == bad_term:
                     conflict -= 1
             return [
                 Message(
@@ -484,8 +626,9 @@ class RaftNode:
         if reply.term > self.current_term:
             self._become_follower(reply.term, now)
             return []
-        if self.role is not Role.LEADER:
-            return []
+        if self.role is not Role.LEADER or reply.term != self.current_term:
+            return []  # a reply to an earlier leadership of this node: what it vouched for may have been replaced since
+        self._answered.add(reply.follower)
         if reply.success:
             # a delayed or duplicated reply must not move the match backwards
             match = max(self.match_index.get(reply.follower, 0), reply.match_index)
@@ -500,6 +643,7 @@ class RaftNode:
 
     # ------------------------------------------------------------------
     def _broadcast_append(self) -> list[Message]:
+        self._broadcasts += 1
         out: list[Message] = []
         for peer in self.peers:
             out.extend(self._append_to(peer))
@@ -538,9 +682,12 @@ class RaftNode:
         if snap.term < self.current_term:
             reply = InstallSnapshotReply(self.current_term, self.id, self.snapshot_index)
             return [Message(self.id, src, reply)]
+        if self._follows_another(src, snap.term):
+            return []
         if snap.term > self.current_term or self.role is not Role.FOLLOWER:
             self._become_follower(snap.term, now)
         self.leader_id = snap.leader_id
+        self._leader_heard = now
         self._election_deadline = self._new_deadline(now)
 
         # a snapshot of a state older than what this replica has committed would roll its state machine back
@@ -561,17 +708,22 @@ class RaftNode:
                 self.restore_fn(snap.data)
             # the snapshot supersedes this node's history, which may hold payloads the cluster erased
             self.applied_commands = [_strip(c) for c in self.applied_commands]
-        reply = InstallSnapshotReply(self.current_term, self.id, self.snapshot_index)
+        # installed now, or committed here before: either way this replica holds everything the snapshot covers. Reporting
+        # an older snapshot of its own instead would make the leader send the same one again, for ever
+        held = max(snap.last_included_index, self.snapshot_index)
+        reply = InstallSnapshotReply(self.current_term, self.id, held)
         return [Message(self.id, src, reply)]
 
     def _on_install_reply(self, reply: InstallSnapshotReply, now: int) -> list[Message]:
         if reply.term > self.current_term:
             self._become_follower(reply.term, now)
             return []
-        if self.role is not Role.LEADER:
+        if self.role is not Role.LEADER or reply.term != self.current_term:
             return []
-        self.match_index[reply.follower] = reply.match_index
-        self.next_index[reply.follower] = reply.match_index + 1
+        self._answered.add(reply.follower)
+        match = max(self.match_index.get(reply.follower, 0), reply.match_index)
+        self.match_index[reply.follower] = match
+        self.next_index[reply.follower] = match + 1
         self._advance_commit()
         return self._append_to(reply.follower)
 

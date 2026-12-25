@@ -28,6 +28,7 @@ from ..config import HNSWConfig
 from ..db import Database
 from ..errors import AnnexError
 from ..types import Metric
+from ..util.fsmode import check_plain_tree
 
 METRIC_INNER_PRODUCT = 0
 METRIC_L2 = 1
@@ -81,8 +82,12 @@ class _Index:
         x = np.atleast_2d(np.asarray(x, dtype=np.float32))
         if x.shape[1] != self.d:
             raise ValueError(f"vectors have dimension {x.shape[1]}, the index has {self.d}")
-        self.collection.upsert_many({"id": str(self._n + i), "vector": x[i]} for i in range(len(x)))
-        self._n += len(x)
+        # two adds must not number their vectors from the same place
+        with self.collection.write_lock:
+            self.collection.upsert_many(
+                {"id": str(self._n + i), "vector": x[i]} for i in range(len(x))
+            )
+            self._n += len(x)
 
     def add_with_ids(self, x, ids) -> None:
         raise NotImplementedError("add_with_ids is not supported: ids are the order of adding")
@@ -182,6 +187,7 @@ def read_index(fname: str) -> _Index:
         raise RuntimeError(
             "not an ANNEX-saved index (an index file from the real FAISS is read with annex.migrate.import_faiss)"
         )
+    check_plain_tree(src)
     name, d, metric, n = _read_marker(marker)
     workdir = tempfile.mkdtemp(prefix="annex-faiss-")
     db: Database | None = None

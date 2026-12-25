@@ -433,8 +433,8 @@ print(result.plan)  <span class="c"># which strategy, and why</span></pre>
         Index <em>construction</em> is still the weak spot: 119 seconds for 20,000 inserts,
         because the neighbour-selection heuristic runs per insert in Python. The Rust kernel
         accelerated queries, not builds — moving construction across the FFI boundary is
-        tracked as open work, not quietly omitted. Raft has no pre-vote, no leadership
-        transfer and no read-index leases. There is one writer per collection.
+        tracked as open work, not quietly omitted. Raft has no leadership
+        transfer and no read-index leases, and a replica does not keep its log on disk. There is one writer per collection.
       </p>
     </div>
   </section>
@@ -452,7 +452,8 @@ make bench            <span class="c"># the recall / latency table above</span>
 make kernel           <span class="c"># build the Rust extension, then re-run make bench</span>
 
 python examples/rag_pipeline.py        <span class="c"># hybrid retrieval end to end</span>
-python examples/http_cluster.py --id n1 --port 9101   <span class="c"># one real cluster node</span></pre>
+<span class="c"># one real cluster node; the top of the file shows how to make its key</span>
+python examples/http_cluster.py --id n1 --port 9101 --cluster cluster.json --key n1.key</pre>
   </section>
 
 </div>

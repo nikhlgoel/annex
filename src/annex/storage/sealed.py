@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import CorruptionError
-from ..util.fsmode import private_opener
+from ..util.fsmode import private_opener, require_regular
 from .shred import fsync_dir
 
 PREFIX = b"annex-crc32 "
@@ -36,6 +36,7 @@ def write_sealed(path: Path, payload: dict[str, Any]) -> None:
 
 def read_sealed(path: Path) -> tuple[dict[str, Any], bool]:
     """Return ``(payload, sealed)``; ``sealed`` is False for a legacy file without a checksum."""
+    require_regular(path)
     raw = path.read_bytes()
     sealed = raw.startswith(PREFIX)
     if sealed:

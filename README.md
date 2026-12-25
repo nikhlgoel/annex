@@ -65,7 +65,7 @@ python tools/verify_certificate.py bundle.json   # check a certificate without A
 - Slower than hnswlib and FAISS at building and querying ([comparison](docs/COMPARISON.md)).
 - A collection must fit in memory; not measured at millions of vectors.
 - One writer per collection.
-- Raft has no pre-vote or built-in TLS, and replicas share one credential.
+- Raft has no built-in TLS, and a replica that restarts catches up from the others: its log is not kept on disk.
 
 Open work is tracked in [issues](https://github.com/nikhlgoel/annex/issues).
 

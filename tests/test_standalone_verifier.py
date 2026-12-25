@@ -52,7 +52,8 @@ def test_it_uses_only_the_standard_library():
             imported |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
-    assert imported <= {"__future__", "hashlib", "json", "math", "re", "struct", "sys"}, imported
+    allowed = {"__future__", "base64", "hashlib", "json", "math", "re", "struct", "sys"}
+    assert imported <= allowed, imported
 
 
 def test_it_rejects_what_the_in_library_verifier_rejects(case, tmp_path):

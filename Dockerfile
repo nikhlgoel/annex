@@ -6,7 +6,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/m \
-    && /opt/m/bin/pip install --no-cache-dir "maturin>=1.7,<2"
+    && /opt/m/bin/pip install --no-cache-dir "maturin>=1.9.4,<2"
 COPY kernel /kernel
 RUN /opt/m/bin/maturin build --release -m /kernel/Cargo.toml -o /wheels
 

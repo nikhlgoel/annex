@@ -46,6 +46,10 @@ def _numeric(v: Any) -> bool:
 
 
 def _hashable(v: Any) -> bool:
+    """Whether a dict lookup finds what ``==`` would. numpy's float32 and float16 compare equal to a stored float
+    and hash differently, so the index must leave them to the predicate."""
+    if isinstance(v, np.generic) and not isinstance(v, (float, str, np.integer, np.bool_)):
+        return False
     try:
         hash(v)
     except TypeError:

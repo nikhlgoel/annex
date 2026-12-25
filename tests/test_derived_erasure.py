@@ -11,7 +11,7 @@ import shutil
 import pytest
 
 from annex import Database
-from annex.authority import Principal, compose_id, open_scoped
+from annex.authority import NEW, Principal, ScopedCollection, compose_id
 from annex.errors import AuthorizationError, ConflictError, NotFoundError, SchemaError
 from annex.mcp import McpServer
 from annex.storage.lsm import LSMStore
@@ -35,12 +35,40 @@ def db(tmp_path):
     return d
 
 
-def view(db, principal=WRITER):
-    return open_scoped(db, "m", principal)
-
-
 def raw(db):
     return db.open_collection("m")
+
+
+class Reader(ScopedCollection):
+    """A client that has just read what it derives from: it gives each source the version it finds, or says that its
+    own batch writes it. A source that names a version is left as it is."""
+
+    def upsert_many(self, docs):
+        written = {compose_id(d["scope"], d["id"]) for d in docs}
+        return super().upsert_many([self.told(d, written) for d in docs])
+
+    def supersede(self, old_id, doc, **options):
+        return super().supersede(old_id, self.told(doc, set()), **options)
+
+    def told(self, doc, written):
+        named = doc.get("derived_from")
+        if not isinstance(named, list):
+            return doc
+        return {**doc, "derived_from": [self.version_of(s, doc, written) for s in named]}
+
+    def version_of(self, source, doc, written):
+        source = {"id": source} if isinstance(source, str) else source
+        if "id" not in source or "version" in source:
+            return source
+        parent = compose_id(source.get("scope", doc["scope"]), source["id"])
+        if parent in written and parent != compose_id(doc["scope"], doc["id"]):
+            return {**source, "version": NEW}
+        found = self.collection.get(parent)
+        return {**source, "version": 0 if found is None else found.version}
+
+
+def view(db, principal=WRITER):
+    return Reader(raw(db), principal)
 
 
 def doc(i, text, source="observed", *, scope=ANA, v=0, **extra):
@@ -290,7 +318,7 @@ def test_an_agent_can_declare_the_sources_over_mcp(db):
             "text": FACT,
             "vector": [0.0, 1.0, 0.0, 0.0],
             "source": "summarised",
-            "derived_from": [{"id": "x"}],
+            "derived_from": [{"id": "x", "version": view(db).get("x", scope=ANA).version}],
         },
     )
     assert written["isError"] is False, written
@@ -300,7 +328,7 @@ def test_an_agent_can_declare_the_sources_over_mcp(db):
     assert not exists(db, ANA, "s")
 
 
-def test_a_source_named_with_its_version_brings_only_that_versions_ancestry(db):
+def test_a_source_brings_only_the_ancestry_of_the_version_that_was_read(db):
     view(db).upsert_many([doc("x", SECRET)])
     view(db).upsert_many([summary("s", FACT, ["x"])])
     view(db).upsert_many([summary("before", "digest of the old summary", ["s"])])
@@ -310,15 +338,16 @@ def test_a_source_named_with_its_version_brings_only_that_versions_ancestry(db):
     view(db).upsert_many(
         [summary("after", "digest of the shopping list", [{"id": "s", "version": read}])]
     )
-    view(db).upsert_many([summary("unsaid", "another digest of it", ["s"])])
+    with pytest.raises(
+        SchemaError, match="which version of 's'"
+    ):  # it may have been the old summary
+        ScopedCollection(raw(db), WRITER).upsert_many([summary("unsaid", "a digest of it", ["s"])])
 
     receipt = view(db).erase(["x"], scope=ANA)
 
     assert exists(db, ANA, "s") and exists(db, ANA, "after")
-    assert not exists(db, ANA, "before")
-    # without a version the writer may have read the old summary, so this one goes too
-    assert not exists(db, ANA, "unsaid")
-    assert receipt["derived_records_erased"] == 2
+    assert not exists(db, ANA, "before") and not exists(db, ANA, "unsaid")
+    assert receipt["derived_records_erased"] == 1
     assert files_holding(db, FACT) == []
 
 
@@ -375,17 +404,29 @@ def test_the_record_in_between_need_not_survive(db, change, after):
     assert files_holding(db, FACT) == []
 
 
-def test_a_vacuumed_summary_leaves_no_row_behind(db):
+@pytest.mark.parametrize("change", ["delete", "rewrite"])
+@pytest.mark.parametrize("compacted", [False, True])
+def test_a_vacuumed_summary_leaves_no_row_behind(db, change, compacted):
+    """Once compacted too, only what the collection has seen since the open still says what the row was made from."""
     view(db).upsert_many([doc("x", SECRET)])
     view(db).upsert_many([summary("s", FACT, ["x"])])
-    view(db).delete("s", scope=ANA)
+    if change == "delete":
+        view(db).delete("s", scope=ANA)
+    else:
+        view(db).upsert_many([doc("s", "shopping list", v=2)])
     raw(db).vacuum()
+    if compacted:
+        raw(db)._store.drop_shadowed()  # noqa: SLF001
     rows = raw(db)._retired[compose_id(ANA, "s")]  # noqa: SLF001
     data = raw(db)._index.space.data  # noqa: SLF001
+    assert data[rows].any()
 
     view(db).erase(["x"], scope=ANA)
 
     assert not data[rows].any()
+    assert exists(db, ANA, "s") == (change == "rewrite")
+    left = raw(db)._seen_ancestors.values()  # noqa: SLF001
+    assert not any(compose_id(ANA, "x") in found for found in left)
 
 
 @pytest.mark.parametrize("change", ["delete", "rewrite"])
@@ -467,21 +508,18 @@ def test_a_source_that_changed_since_it_was_read_is_refused(db):
     assert not exists(db, ANA, "t")
 
 
-@pytest.mark.parametrize("batched", [False, True])
-def test_a_source_rewritten_under_the_writer_still_counts(db, batched):
+@pytest.mark.parametrize("late_first", [False, True])
+def test_a_source_rewritten_by_the_batch_that_summarises_it_still_counts(db, late_first):
     view(db).upsert_many([doc("x", SECRET)])
     view(db).upsert_many([summary("s", FACT, ["x"])])
-    late = summary("t", "a digest of the summary: 7-4-2-0-0", ["s"])
-    rewrite = doc("s", "rewritten by another writer", v=2)
-    if batched:
-        view(db).upsert_many([late, rewrite])
-    else:
-        view(db).upsert_many([rewrite])
-        view(db).upsert_many([late])
+    read = view(db).get("s", scope=ANA).version
+    late = summary("t", "a digest of the summary: 7-4-2-0-0", [{"id": "s", "version": read}])
+    batch = [late, doc("s", "rewritten", v=2)]
+    view(db).upsert_many(batch if late_first else batch[::-1])
 
     view(db).erase(["x"], scope=ANA)
 
-    assert not exists(db, ANA, "t")
+    assert not exists(db, ANA, "t") and exists(db, ANA, "s")
 
 
 def test_a_batch_passes_ancestry_on_in_any_order(db):
@@ -629,7 +667,9 @@ def test_a_crash_during_a_restore_still_erases_on_the_next_try(tmp_path, db, mon
 def test_a_batch_that_writes_a_source_twice_is_refused(db):
     view(db).upsert_many([doc("x", SECRET), doc("t", "stored", v=2)])
     with pytest.raises(SchemaError, match="twice"):
-        view(db).upsert_many([summary("t", FACT, ["x"]), summary("t", FACT + " more", ["t"])])
+        view(db).upsert_many(
+            [summary("t", FACT, ["x"]), summary("t", FACT + " more", [{"id": "t", "version": NEW}])]
+        )
     assert raw(db).get(compose_id(ANA, "t")).text == "stored"
 
 

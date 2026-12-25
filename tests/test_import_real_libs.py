@@ -107,13 +107,28 @@ def test_a_damaged_faiss_file_is_a_value_error(tmp_path):
         assert db.list_collections() == []
 
 
-def test_a_faiss_index_that_cannot_give_vectors_back_is_refused_not_a_process_abort(tmp_path):
-    # before: reconstruct_n on an IndexIDMap threw inside FAISS, and the whole Python process was killed (SIGABRT);
-    # it runs in a child process so that a regression fails this test instead of killing the test run
+@pytest.mark.parametrize("which", ["fast-scan", "deduplicated", "not reversible"])
+def test_a_faiss_index_that_cannot_give_vectors_back_is_refused_not_a_process_abort(
+    tmp_path, which
+):
+    # some index types kill the process when asked for their vectors (IVF with fast-scan codes: a segmentation
+    # fault), one keeps repeated vectors out of its lists; it runs in a child process so that a regression fails this
+    # test instead of killing the test run
     faiss = pytest.importorskip("faiss")
-    index = faiss.IndexIDMap(faiss.IndexFlatL2(8))
-    index.add_with_ids(D[:20], np.arange(100, 120))
-    faiss.write_index(index, str(tmp_path / "idmap.idx"))
+    x = np.random.default_rng(0).standard_normal((300, 8)).astype(np.float32)
+    if which == "fast-scan":
+        index = faiss.index_factory(8, "IVF4,PQ2x4fs")
+        index.train(x)
+        index.add(x)
+    elif which == "deduplicated":
+        index = faiss.IndexIVFFlatDedup(faiss.IndexFlatL2(8), 8, 4)
+        index.train(x)
+        index.add(np.vstack([x[:20], x[:5]]))
+    else:
+        index = faiss.index_factory(8, "ITQ4,LSH")
+        index.train(x)
+        index.add(x[:20])
+    faiss.write_index(index, str(tmp_path / "x.idx"))
     code = textwrap.dedent(
         f"""
         import sys
@@ -121,10 +136,11 @@ def test_a_faiss_index_that_cannot_give_vectors_back_is_refused_not_a_process_ab
         from annex.migrate import import_faiss
         with Database({str(tmp_path / "db")!r}) as db:
             try:
-                import_faiss(db, "c", {str(tmp_path / "idmap.idx")!r}, index="flat")
+                import_faiss(db, "c", {str(tmp_path / "x.idx")!r}, index="flat")
             except ValueError as exc:
-                print("refused:", exc)
-                sys.exit(0)
+                if db.list_collections() == [] and "cannot give its vectors back" in str(exc):
+                    print("refused:", exc)
+                    sys.exit(0)
         sys.exit(3)
         """
     )
@@ -149,3 +165,23 @@ def test_a_faiss_index_that_compresses_its_vectors_says_so(tmp_path):
         exact = migrate.import_faiss(db, "f", tmp_path / "flat.idx", index="flat")
         assert any("compressed" in n for n in lossy.notes)
         assert not any("compressed" in n for n in exact.notes)
+
+
+@pytest.mark.parametrize("factory", ["IVF4,PQ4+2", "IVF4,RaBitQ", "IVF4,FlatPanorama"])
+@pytest.mark.parametrize("direct_map", [False, True])
+def test_ivf_indexes_whose_lists_can_be_read_are_imported(tmp_path, factory, direct_map):
+    faiss = pytest.importorskip("faiss")
+    rows = np.random.default_rng(3).normal(size=(700, 8)).astype(np.float32)
+    try:
+        index = faiss.index_factory(8, factory)
+    except RuntimeError:
+        pytest.skip(f"this FAISS has no {factory}")
+    index.train(rows)
+    index.add(rows)
+    if direct_map:
+        index.make_direct_map()
+    faiss.write_index(index, str(tmp_path / "ivf.faiss"))
+    db = Database(tmp_path / "db")
+    report = migrate.import_faiss(db, "c", tmp_path / "ivf.faiss")
+    assert report.written == 700 and len(db.open_collection("c")) == 700
+    db.close()

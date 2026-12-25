@@ -78,6 +78,17 @@ class NativeHNSWIndex(VectorIndex):
     def max_level(self) -> int:
         return int(self._graph.max_level)
 
+    def node_of(self, key: int) -> int:
+        """The node that carries row ``key``: ``key`` itself, unless the row is a copy (``KeyError`` if there is none)."""
+        if not kernel.HAS_SPANNING_TREE:  # every row is a node
+            self._graph.level_of(key)
+            return key
+        return int(self._graph.node_of(key))
+
+    def parent_of(self, key: int) -> int | None:
+        """The parent, in the layer-0 tree, of the node that carries ``key``; ``None`` for the root."""
+        return self._graph.parent_of(key)
+
     def levels_of(self, key: int) -> int:
         return int(self._graph.level_of(key))  # KeyError for an unknown key, as the dict lookup did
 
@@ -187,7 +198,7 @@ class NativeHNSWIndex(VectorIndex):
             self._graph.purge(self.space.data, key)
         except KeyError:  # no node; the kernel has wiped the key's code all the same
             raise IndexError_(f"unknown key {key}") from None
-        except BaseException:  # the caller still wipes the row, so no code of it may stay
+        except BaseException:  # the graph may still hold the key, so no code of it may stay
             self._drop_codes()
             raise
         self.space.wipe(key)
@@ -271,6 +282,7 @@ class NativeHNSWIndex(VectorIndex):
             "type": "hnsw",
             "size": self.size,
             "nodes": int(self._graph.nodes),
+            "copies": int(self._graph.copies) if kernel.HAS_SPANNING_TREE else 0,
             "deleted": int(self._graph.deleted),
             "levels": self.max_level + 1,
             "avg_degree_l0": (total / nodes) if nodes else 0.0,

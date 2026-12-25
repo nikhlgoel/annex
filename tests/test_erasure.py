@@ -139,7 +139,9 @@ def test_a_re_add_after_erasure_is_kept_across_restarts(coll, tmp_path):
     assert c2.get(VICTIM).metadata == {"v": 2}
     erased_version = v.tobytes()  # the id and text legitimately belong to the re-added version too
     assert not any(
-        erased_version in f.read_bytes() for f in (tmp_path / "db").rglob("*") if f.is_file()
+        erased_version in f.read_bytes()
+        for f in (tmp_path / "db").rglob("*")
+        if f.is_file() and f.name != "annex.lock"  # locked against readers on Windows while open
     )
 
 
@@ -264,7 +266,7 @@ CHILD = textwrap.dedent(
         lsm.LSMStore._purge = die
     elif point == "before_wal_shred":
         real = lsm.WriteAheadLog.rotate
-        lsm.WriteAheadLog.rotate = lambda self, shred=False: die() if shred else real(self, shred=shred)
+        lsm.WriteAheadLog.rotate = lambda self, shred=False, **kw: die() if shred else real(self, shred=shred, **kw)
     elif point == "before_old_segments_shredded":
         lsm.free = die
     c.erase("VICTIM_ID")

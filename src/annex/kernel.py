@@ -27,7 +27,7 @@ Error bounds (``u = 2**-24``, ``gamma_n = n u / (1 - n u)``, and the same with `
   Cosine adds ``2**-23 |dist|`` for the f32 rounding of ``1 - p``.
 * A non-finite fast value makes its row a candidate unconditionally.
 
-``python -m annex.kernel`` prints the active backend.
+``annex kernel`` (or ``python -m annex.kernel``) prints the active backend.
 """
 
 from __future__ import annotations
@@ -42,6 +42,9 @@ from .types import Metric
 MIN_NATIVE_VERSION = (0, 2, 0)
 
 _NATIVE_REASON: str | None = None
+#: the text of the error when an installed extension would not import; kept out of :func:`info`, which ``stats()`` reports,
+#: because it can name paths on this machine
+NATIVE_ERROR: str | None = None
 try:  # pragma: no cover - import path depends on whether the wheel is installed
     import annex_kernel as _native
 
@@ -57,10 +60,17 @@ try:  # pragma: no cover - import path depends on whether the wheel is installed
         )
         _native = None
     HAS_NATIVE = _native is not None
-except ImportError:  # pragma: no cover - the pure-Python path
+except ImportError as exc:  # pragma: no cover - the pure-Python path
     _native = None
     HAS_NATIVE = False
     NATIVE_VERSION = None
+    if isinstance(exc, ModuleNotFoundError) and exc.name == "annex_kernel":
+        _NATIVE_REASON = "annex-kernel is not installed; using NumPy"
+    else:
+        _NATIVE_REASON = (
+            f"annex-kernel is installed but did not load ({type(exc).__name__}); using NumPy"
+        )
+        NATIVE_ERROR = str(exc)
 
 #: The native HNSW graph (ADR 0009): annex-kernel 0.3.0 and later. ``None`` when the extension is
 #: missing or older, in which case the Python graph is used.
@@ -71,6 +81,9 @@ HAS_BULK_BUILD = HnswGraph is not None and hasattr(HnswGraph, "add_batch")
 #: Many searches in one call on the kernel's threads (``search_batch``: one lock, one release of the GIL): the kernel
 #: of L30/S2 and later.
 HAS_BATCH_SEARCH = HnswGraph is not None and hasattr(HnswGraph, "search_batch")
+#: A graph whose layer 0 is always connected and that has one node per distinct vector: the kernel of L44/L53 and later.
+#: An older one still works, without that promise; its graph is then not the one the Python index builds.
+HAS_SPANNING_TREE = HnswGraph is not None and hasattr(HnswGraph, "parent_of")
 
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"

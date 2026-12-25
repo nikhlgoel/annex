@@ -15,11 +15,16 @@
 //! * a removed entry point is replaced by the first-inserted key of the highest level, which is what
 //!   iterating a Python dict in insertion order gives.
 //!
+//! Two rules keep every row within reach (the Python class documents them in full). Layer 0 holds a spanning tree whose
+//! links are in both lists and are never pruned, so it is strongly connected. And rows with the same bytes share one
+//! node, so copies cannot fill each other's lists.
+//!
 //! The vectors are not stored here: every call is given the row-major matrix of the space, and a
 //! key is a row index. No Python types appear in this module, so it is tested with plain `cargo test`.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{self, AtomicU64, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
@@ -205,6 +210,191 @@ impl Allow<'_> {
     }
 }
 
+/// The parent of a key that has no node.
+const NO_NODE: u32 = u32::MAX;
+/// The parent of the one node of the layer-0 tree that has none.
+const ROOT: u32 = u32::MAX - 1;
+/// No group, and the end of a chain.
+const NONE: u32 = u32::MAX;
+
+/// Children given out but not yet in the lists of layer 0, by parent.
+type Given = HashMap<u32, Vec<u32>>;
+
+/// The layer-0 tree as its rules read it. Every node but one has a parent, the links between the two are in both lists,
+/// and no re-selection drops them. The children of a node are the nodes of its list whose parent it is.
+#[derive(Clone, Copy)]
+struct Tree<'a> {
+    parent: &'a [u32],
+    layer: &'a [Vec<u32>],
+    /// The most children a node may have.
+    fan: usize,
+}
+
+impl Tree<'_> {
+    /// The children of `node`: those in its list, then those in `given`.
+    fn children(&self, node: u32, given: &Given) -> Vec<u32> {
+        let mut kids: Vec<u32> = self.layer[node as usize]
+            .iter()
+            .copied()
+            .filter(|&n| self.parent[n as usize] == node)
+            .collect();
+        for &n in given.get(&node).into_iter().flatten() {
+            if !kids.contains(&n) {
+                kids.push(n);
+            }
+        }
+        kids
+    }
+
+    /// A parent for `key`: the first of `near` with room for a child, else a node with room below `near[0]` (a leaf has
+    /// room, so the way down ends; the digits of `key` choose the branches).
+    fn room(&self, near: &[u32], given: &Given, key: u32) -> u32 {
+        for &node in near {
+            if self.children(node, given).len() < self.fan {
+                return node;
+            }
+        }
+        let (mut node, mut turn) = (near[0], key as usize);
+        loop {
+            let kids = self.children(node, given);
+            if kids.len() < self.fan {
+                return node;
+            }
+            node = kids[turn % kids.len()];
+            turn /= kids.len();
+        }
+    }
+}
+
+/// The rows of one node that carries more than one: `rows` ascending, `node` the one the graph knows it by.
+struct Group {
+    node: u32,
+    rows: Vec<u32>,
+}
+
+/// Which rows share a node because their bytes are the same.
+#[derive(Default)]
+struct Shared {
+    /// The group of each row, `NONE` for a row that has a node to itself (or is not in the graph).
+    of: Vec<u32>,
+    groups: Vec<Group>,
+    /// Places in `groups` that are free again.
+    free: Vec<u32>,
+    /// Rows that are carried by another row's node.
+    copies: usize,
+}
+
+impl Shared {
+    #[inline]
+    fn group(&self, row: u32) -> Option<&Group> {
+        match self.of.get(row as usize) {
+            None | Some(&NONE) => None,
+            Some(&g) => Some(&self.groups[g as usize]),
+        }
+    }
+
+    /// Let `node` carry `row`.
+    fn join(&mut self, node: u32, row: u32) {
+        let mut g = self.of[node as usize];
+        if g == NONE {
+            let group = Group { node, rows: vec![node] };
+            g = match self.free.pop() {
+                Some(g) => {
+                    self.groups[g as usize] = group;
+                    g
+                }
+                None => {
+                    self.groups.push(group);
+                    (self.groups.len() - 1) as u32
+                }
+            };
+            self.of[node as usize] = g;
+        }
+        let rows = &mut self.groups[g as usize].rows;
+        let at = rows.partition_point(|&r| r < row);
+        rows.insert(at, row);
+        self.of[row as usize] = g;
+        self.copies += 1;
+    }
+
+    /// Take `row` out of its group. If it gave the node its key, the lowest row that stays does now, and is returned.
+    fn leave(&mut self, row: u32) -> Option<u32> {
+        let g = self.of[row as usize];
+        self.of[row as usize] = NONE;
+        self.copies -= 1;
+        let group = &mut self.groups[g as usize];
+        if let Ok(at) = group.rows.binary_search(&row) {
+            group.rows.remove(at);
+        }
+        let heir = (group.node == row).then(|| group.rows[0]);
+        if let Some(heir) = heir {
+            group.node = heir;
+        }
+        if let [last] = group.rows[..] {
+            self.of[last as usize] = NONE;
+            group.rows = Vec::new();
+            self.free.push(g);
+        }
+        heir
+    }
+}
+
+/// What a search asks before it returns a node: the rows the node carries, and which rows are deleted.
+#[derive(Clone, Copy)]
+struct Carried<'a> {
+    deleted: &'a [bool],
+    shared: &'a Shared,
+}
+
+impl Carried<'_> {
+    /// Whether `node` carries a row that may be returned.
+    #[inline]
+    fn ok(&self, node: u32, allow: &mut Allow<'_>, skip_deleted: bool) -> bool {
+        match self.shared.group(node) {
+            None => self.row_ok(node, allow, skip_deleted),
+            Some(group) => group.rows.iter().any(|&r| self.row_ok(r, allow, skip_deleted)),
+        }
+    }
+
+    #[inline]
+    fn row_ok(&self, row: u32, allow: &mut Allow<'_>, skip_deleted: bool) -> bool {
+        !(skip_deleted && self.deleted[row as usize]) && allow.ok(row)
+    }
+
+    /// The `k` nearest rows that may be returned on the nodes `found`, ascending by `(distance, key)`. The beam holds
+    /// nodes, so `ef` counts distinct vectors and copies of one cannot push the others out of it; their rows are listed
+    /// here, at most `k` for each node.
+    fn rows_near(
+        &self,
+        mut found: Vec<(f64, u32)>,
+        k: usize,
+        allow: &mut Allow<'_>,
+    ) -> Vec<(u32, f64)> {
+        let nearest =
+            |a: &(f64, u32), b: &(f64, u32)| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1));
+        found.sort_by(nearest);
+        if self.shared.copies > 0 {
+            let mut near: Vec<(f64, u32)> = Vec::with_capacity(k.min(found.len()));
+            for (d, node) in found {
+                if near.len() >= k && d > near[k - 1].0 {
+                    break;
+                }
+                match self.shared.group(node) {
+                    None => near.push((d, node)),
+                    Some(group) => {
+                        let rows = group.rows.iter().filter(|&&r| self.row_ok(r, allow, true));
+                        near.extend(rows.take(k).map(|&r| (d, r)));
+                    }
+                }
+            }
+            near.sort_by(nearest);
+            found = near;
+        }
+        found.truncate(k);
+        found.into_iter().map(|(d, key)| (key, d)).collect()
+    }
+}
+
 /// The graph: levels, adjacency lists, deleted flags and the entry point.
 pub struct Graph {
     dim: usize,
@@ -219,7 +409,19 @@ pub struct Graph {
     next_seq: u64,
     /// `links[level][key]`; a key has a node on a level iff `levels[key] >= level`.
     links: Vec<Vec<Vec<u32>>>,
+    /// The layer-0 tree ([`Tree`]): the parent of each node, `ROOT` for one, `NO_NODE` where the key has no node.
+    parent: Vec<u32>,
+    /// The rows that share a node.
+    shared: Shared,
+    /// Hash of each node's row, taken when the row was written: an overwrite replaces the row before the graph is told.
+    /// The key of the hash is drawn for each graph, and a match is settled by the bytes, so no answer depends on it.
+    print: Vec<u32>,
+    hasher: RandomState,
+    /// First node with a hash, and the next one after each: the nodes whose rows may equal a new row.
+    by_print: HashMap<u32, u32>,
+    next_print: Vec<u32>,
     deleted: Vec<bool>,
+    /// Nodes (a row carried by another row's node is not one).
     live: usize,
     n_deleted: usize,
     entry: Option<u32>,
@@ -342,7 +544,7 @@ fn greedy_descend_core(
 fn search_layer_core(
     rows: Rows<'_>,
     layer: &[Vec<u32>],
-    deleted: &[bool],
+    carried: Carried<'_>,
     visits: &mut Visits,
     calls: &mut u64,
     q: &[f32],
@@ -354,12 +556,7 @@ fn search_layer_core(
     let gen = visits.begin(layer.len());
     let (data, dim, metric) = (rows.data, rows.dim, rows.metric);
     let visit = &mut visits.mark;
-    let acceptable = |k: u32, allow: &mut Allow<'_>| -> bool {
-        if skip_deleted && deleted[k as usize] {
-            return false;
-        }
-        allow.ok(k)
-    };
+    let acceptable = |k: u32, allow: &mut Allow<'_>| carried.ok(k, allow, skip_deleted);
 
     for &(_, k) in entries {
         visit[k as usize] = gen;
@@ -517,6 +714,29 @@ fn select_neighbors_core(
     selected
 }
 
+/// Choose `node`'s list again from `links`. On layer 0 (`parent` given) the tree's links stay: those the heuristic did not
+/// choose are kept on top of the cap, so they never cost the list a link it did choose.
+fn reselect_core(
+    rows: Rows<'_>,
+    calls: &mut u64,
+    parent: Option<&[u32]>,
+    node: u32,
+    links: &[u32],
+    cap: usize,
+) -> Vec<u32> {
+    let pool = dists_from_core(rows, calls, node, links);
+    let mut chosen = select_neighbors_core(rows, calls, node, pool, cap);
+    if let Some(parent) = parent {
+        for &n in links {
+            let tree = parent[node as usize] == n || parent[n as usize] == node;
+            if tree && !chosen.contains(&n) {
+                chosen.push(n);
+            }
+        }
+    }
+    chosen
+}
+
 /// How a batch build groups its inserts: a batch holds at most `1 / share` of the nodes already in the graph, and at most
 /// `max` points. Small graphs are built one point at a time, as `add` does; a point in a batch does not see the other
 /// points of its batch through the graph, so the batch is kept a small part of it (the points do measure themselves
@@ -544,7 +764,7 @@ impl BatchPlan {
 struct BatchView<'a> {
     rows: Rows<'a>,
     links: &'a [Vec<Vec<u32>>],
-    deleted: &'a [bool],
+    carried: Carried<'a>,
     keys: &'a [u32],
     levels: &'a [usize],
     entry: u32,
@@ -572,7 +792,7 @@ fn plan_point(v: &BatchView<'_>, visits: &mut Visits, calls: &mut u64, i: usize)
         let found = search_layer_core(
             v.rows,
             &v.links[lv],
-            v.deleted,
+            v.carried,
             visits,
             calls,
             q,
@@ -737,6 +957,12 @@ impl Graph {
             seq: Vec::new(),
             next_seq: 0,
             links: Vec::new(),
+            parent: Vec::new(),
+            shared: Shared::default(),
+            print: Vec::new(),
+            hasher: RandomState::new(),
+            by_print: HashMap::new(),
+            next_print: Vec::new(),
             deleted: Vec::new(),
             live: 0,
             n_deleted: 0,
@@ -823,13 +1049,17 @@ impl Graph {
     pub fn dim(&self) -> usize {
         self.dim
     }
-    /// Live nodes minus deleted ones (`len(_levels) - len(_deleted)`).
+    /// Rows in the graph minus deleted ones.
     pub fn size(&self) -> usize {
-        self.live - self.n_deleted
+        self.live + self.shared.copies - self.n_deleted
     }
-    /// Nodes in the graph, deleted ones included.
+    /// Nodes in the graph (distinct vectors), deleted ones included.
     pub fn nodes(&self) -> usize {
         self.live
+    }
+    /// Rows carried by the node of another row with the same bytes.
+    pub fn copies(&self) -> usize {
+        self.shared.copies
     }
     /// Keys flagged deleted (still in the graph).
     pub fn deleted_count(&self) -> usize {
@@ -847,24 +1077,34 @@ impl Graph {
     pub fn distance_calls(&self) -> u64 {
         self.distance_calls.load(atomic::Ordering::Relaxed)
     }
-    /// Whether `key` has a node.
+    /// Whether row `key` is in the graph.
     pub fn contains(&self, key: u32) -> bool {
-        self.levels.get(key as usize).is_some_and(|&l| l >= 0)
+        self.node_of(key).is_ok()
     }
-    /// The top level of `key`.
+    /// The node that carries row `key`: `key` itself, unless another node holds the same bytes.
+    pub fn node_of(&self, key: u32) -> Result<u32, GraphError> {
+        match self.shared.group(key) {
+            Some(group) => Ok(group.node),
+            None if self.levels.get(key as usize).is_some_and(|&l| l >= 0) => Ok(key),
+            None => Err(GraphError::UnknownKey(key)),
+        }
+    }
+    /// The parent, in the layer-0 tree, of the node that carries `key`; `None` for the root.
+    pub fn parent_of(&self, key: u32) -> Result<Option<u32>, GraphError> {
+        let parent = self.parent[self.node_of(key)? as usize];
+        Ok((parent != ROOT).then_some(parent))
+    }
+    /// The top level of the node that carries `key`.
     pub fn level_of(&self, key: u32) -> Result<usize, GraphError> {
-        match self.levels.get(key as usize) {
-            Some(&l) if l >= 0 => Ok(l as usize),
-            _ => Err(GraphError::UnknownKey(key)),
-        }
+        Ok(self.levels[self.node_of(key)? as usize] as usize)
     }
-    /// The neighbours of `key` on `level` (empty if there are none or no such node). A list above the key's level is
-    /// returned as it is, not hidden: it would be a broken graph, and the tests look for it.
+    /// The neighbours, on `level`, of the node that carries `key` (empty if there are none or no such node). A list above
+    /// the node's level is returned as it is, not hidden: it would be a broken graph, and the tests look for it.
     pub fn neighbors(&self, key: u32, level: usize) -> Vec<u32> {
-        if level >= self.links.len() || !self.contains(key) {
-            return Vec::new();
+        match self.node_of(key) {
+            Ok(node) if level < self.links.len() => self.links[level][node as usize].clone(),
+            _ => Vec::new(),
         }
-        self.links[level].get(key as usize).cloned().unwrap_or_default()
     }
     /// Sum of the degrees on level 0, and the number of nodes there (for the average degree).
     pub fn degree_sum_l0(&self) -> (u64, usize) {
@@ -914,6 +1154,10 @@ impl Graph {
         if self.levels.len() <= key {
             self.levels.resize(key + 1, -1);
             self.seq.resize(key + 1, 0);
+            self.parent.resize(key + 1, NO_NODE);
+            self.shared.of.resize(key + 1, NONE);
+            self.print.resize(key + 1, 0);
+            self.next_print.resize(key + 1, NONE);
             self.deleted.resize(key + 1, false);
             for layer in &mut self.links {
                 layer.resize_with(key + 1, Vec::new);
@@ -929,21 +1173,94 @@ impl Graph {
 
     // ------------------------------------------------------------------ construction
     /// Insert `key` (whose row of `data` is already written) at `level`. A key that is already in
-    /// the graph is unlinked first, as the Python index does on an overwrite.
+    /// the graph is unlinked first, as the Python index does on an overwrite. A row whose bytes a node already holds
+    /// joins that node; the level is then not used.
     pub fn add(&mut self, data: &[f32], key: u32, level: usize) -> Result<(), GraphError> {
         self.check(data, Some(key))?;
         prof!(ADD, 1);
         self.refresh_code(data, key);
-        if self.contains(key) {
-            self.detach(data, key);
+        self.detach(data, key);
+        self.arrive(key);
+        let node = self.claim(data, key);
+        if node == key {
+            self.insert(data, key, level);
+        } else {
+            self.shared.join(node, key);
         }
-        self.ensure_key(key as usize);
-        self.high = self.high.max(key as usize + 1);
+        Ok(())
+    }
+
+    /// Room for row `key`, which is not deleted (any more).
+    fn arrive(&mut self, key: u32) {
         let k = key as usize;
+        self.ensure_key(k);
+        self.high = self.high.max(k + 1);
         if self.deleted[k] {
             self.deleted[k] = false;
             self.n_deleted -= 1;
         }
+    }
+
+    /// The node whose row has the bytes of row `key`; if there is none, `key`, which is registered as that node.
+    fn claim(&mut self, data: &[f32], key: u32) -> u32 {
+        let row = self.row(data, key);
+        let mut hash = self.hasher.build_hasher();
+        for x in row {
+            hash.write_u32(x.to_bits());
+        }
+        let print = hash.finish() as u32;
+        let first = self.by_print.get(&print).copied().unwrap_or(NONE);
+        let mut at = first;
+        while at != NONE {
+            let same = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits();
+            if self.row(data, at).iter().zip(row).all(same) {
+                return at;
+            }
+            at = self.next_print[at as usize];
+        }
+        self.print[key as usize] = print;
+        self.next_print[key as usize] = first;
+        self.by_print.insert(print, key);
+        key
+    }
+
+    /// Put `heir` in the place of node `key` among the hashes, or nothing: the hash is derived from the row, so erasing
+    /// the row erases it.
+    fn unclaim(&mut self, key: u32, heir: Option<u32>) {
+        let print = std::mem::take(&mut self.print[key as usize]);
+        let after = std::mem::replace(&mut self.next_print[key as usize], NONE);
+        let instead = match heir {
+            Some(heir) => {
+                self.print[heir as usize] = print;
+                self.next_print[heir as usize] = after;
+                heir
+            }
+            None => after,
+        };
+        let Some(first) = self.by_print.get_mut(&print) else { return };
+        if *first == key {
+            if instead == NONE {
+                self.by_print.remove(&print);
+            } else {
+                *first = instead;
+            }
+            return;
+        }
+        let mut at = *first;
+        while at != NONE {
+            let next = &mut self.next_print[at as usize];
+            if *next == key {
+                *next = instead;
+                return;
+            }
+            at = *next;
+        }
+    }
+
+    /// A node for `key` on levels 0 to `level`, with no links yet.
+    fn make_node(&mut self, key: u32, level: usize) {
+        self.arrive(key);
+        let k = key as usize;
         self.levels[k] = level as i32;
         self.seq[k] = self.next_seq;
         self.next_seq += 1;
@@ -952,11 +1269,17 @@ impl Graph {
         for layer in self.links.iter_mut().take(level + 1) {
             layer[k].clear();
         }
+    }
 
+    /// Insert a node for `key`, which has none.
+    fn insert(&mut self, data: &[f32], key: u32, level: usize) {
+        self.make_node(key, level);
+        let k = key as usize;
         let Some(first_ep) = self.entry else {
             self.entry = Some(key);
             self.max_level = level as i32;
-            return Ok(());
+            self.parent[k] = ROOT;
+            return;
         };
         let q = self.row(data, key);
         let mut ep = first_ep;
@@ -993,11 +1316,18 @@ impl Graph {
                 .iter()
                 .min_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)))
                 .copied();
-            let selected = {
+            let mut selected = {
                 prof!(SELECT_NEW, 1);
                 self.select_neighbors(data, key, candidates, self.m)
             };
-            self.links[lv][k] = selected.clone();
+            if lv == 0 {
+                let parent = self.tree().room(&selected, &Given::new(), key);
+                if !selected.contains(&parent) {
+                    selected.push(parent);
+                }
+                self.parent[k] = parent; // before the links back: they must not be pruned again
+            }
+            self.links[lv][k].clone_from(&selected);
             let cap = if lv == 0 { self.m_max0 } else { self.m };
             for &nb in &selected {
                 let nbi = nb as usize;
@@ -1006,10 +1336,8 @@ impl Graph {
                 }
                 if self.links[lv][nbi].len() > cap {
                     prof!(PRUNE, 1);
-                    let list = self.links[lv][nbi].clone();
-                    let pool = self.dists_from(data, nb, &list);
-                    let pruned = self.select_neighbors(data, nb, pool, cap);
-                    self.links[lv][nbi] = pruned;
+                    let list = std::mem::take(&mut self.links[lv][nbi]);
+                    self.links[lv][nbi] = self.reselect(data, nb, &list, cap, lv);
                 }
             }
             if let Some((d, kk)) = nearest {
@@ -1021,7 +1349,6 @@ impl Graph {
             self.max_level = level as i32;
             self.entry = Some(key);
         }
-        Ok(())
     }
 
     /// Add `keys` (their rows of `data` already written, none of them in the graph) at `levels`, in batches built on
@@ -1032,7 +1359,8 @@ impl Graph {
     /// points of its own batch), and then committed in key order, which is what lets the plans be made on every core.
     /// What it keeps: it is a pure function of the graph before the call, the keys, their levels and the [`BatchPlan`],
     /// so the graph is identical for every number of threads and every run, bit for bit; and a batch of one point is
-    /// `add`. The graph is as good as `add`'s at equal `ef` (RESULTS R51).
+    /// `add`. The graph is as good as `add`'s at equal `ef` (RESULTS R51). A batch is counted in nodes: a row that is a
+    /// copy (of a node, or of an earlier point) is met on the way and joins its node when the batch is in.
     pub fn add_batch(
         &mut self,
         data: &[f32],
@@ -1057,18 +1385,32 @@ impl Graph {
         }
         for &k in keys {
             self.refresh_code(data, k);
+            self.arrive(k);
         }
         let threads = resolve_threads(threads);
         let mut scratch: Vec<Visits> = (0..threads).map(|_| Visits::new()).collect();
         let mut i = 0;
         while i < keys.len() {
-            let b = if self.entry.is_none() { 1 } else { plan.size(self.live, keys.len() - i) };
-            if b == 1 {
-                self.add(data, keys[i], levels[i])?;
-            } else {
-                self.commit_batch(data, &keys[i..i + b], &levels[i..i + b], &mut scratch);
+            let size = if self.entry.is_none() { 1 } else { plan.size(self.live, keys.len() - i) };
+            let (mut own, mut own_levels, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+            while i < keys.len() && own.len() < size {
+                let node = self.claim(data, keys[i]);
+                if node == keys[i] {
+                    own.push(node);
+                    own_levels.push(levels[i]);
+                } else {
+                    copies.push((node, keys[i]));
+                }
+                i += 1;
             }
-            i += b;
+            match own[..] {
+                [] => (),
+                [key] => self.insert(data, key, own_levels[0]),
+                _ => self.commit_batch(data, &own, &own_levels, &mut scratch),
+            }
+            for (node, key) in copies {
+                self.shared.join(node, key);
+            }
         }
         Ok(())
     }
@@ -1087,28 +1429,14 @@ impl Graph {
         let (entry, max_level) = (self.entry.expect("a batch needs a graph"), self.max_level);
         // the nodes, as `add` makes them, before anything is planned (a node with no links cannot be reached)
         for (&key, &level) in keys.iter().zip(levels) {
-            let k = key as usize;
-            self.ensure_key(k);
-            self.high = self.high.max(k + 1);
-            if self.deleted[k] {
-                self.deleted[k] = false;
-                self.n_deleted -= 1;
-            }
-            self.levels[k] = level as i32;
-            self.seq[k] = self.next_seq;
-            self.next_seq += 1;
-            self.live += 1;
-            self.ensure_levels(level);
-            for layer in self.links.iter_mut().take(level + 1) {
-                layer[k].clear();
-            }
+            self.make_node(key, level);
         }
         // 1. every point chooses its neighbours: read-only, so on every thread
-        let (plans, calls) = {
+        let (mut plans, calls) = {
             let view = BatchView {
                 rows,
                 links: &self.links,
-                deleted: &self.deleted,
+                carried: self.carried(),
                 keys,
                 levels,
                 entry,
@@ -1119,6 +1447,16 @@ impl Graph {
             run_parallel(nb, scratch, |i, visits, calls| plan_point(&view, visits, calls, i))
         };
         *self.distance_calls.get_mut() += calls;
+        // a parent for each, in key order: an older node or an earlier point, which is in the tree already
+        let mut given = Given::new();
+        for (&key, plan) in keys.iter().zip(&mut plans) {
+            let parent = self.tree().room(&plan[0], &given, key);
+            if !plan[0].contains(&parent) {
+                plan[0].push(parent);
+            }
+            self.parent[key as usize] = parent;
+            given.entry(parent).or_default().push(key);
+        }
         // 2. the points' own links
         for (i, plan) in plans.iter().enumerate() {
             for (lv, list) in plan.iter().enumerate() {
@@ -1145,6 +1483,7 @@ impl Graph {
                 }
             }
             let layer = &self.links[lv];
+            let parent = (lv == 0).then_some(&self.parent[..]);
             let (lists, calls) = run_parallel(groups.len(), scratch, |g, _visits, calls| {
                 let (t, members) = &groups[g];
                 let mut list = layer[*t as usize].clone();
@@ -1154,8 +1493,7 @@ impl Graph {
                     }
                 }
                 if list.len() > cap {
-                    let pool = dists_from_core(rows, calls, *t, &list);
-                    list = select_neighbors_core(rows, calls, *t, pool, cap);
+                    list = reselect_core(rows, calls, parent, *t, &list, cap);
                 }
                 list
             });
@@ -1201,18 +1539,104 @@ impl Graph {
         }
     }
 
-    /// Take `key`'s node out of the graph and reconnect every node that linked to it (a purge, and an overwrite), a port
-    /// of `_detach`. Links are not symmetric, so every list on the node's levels is checked; a node that lost the link is
-    /// re-linked from its remaining neighbours plus the detached node's, with the same diversity heuristic as insertion.
+    fn tree(&self) -> Tree<'_> {
+        Tree { parent: &self.parent, layer: &self.links[0], fan: self.m }
+    }
+
+    fn carried(&self) -> Carried<'_> {
+        Carried { deleted: &self.deleted, shared: &self.shared }
+    }
+
+    fn reselect(
+        &mut self,
+        data: &[f32],
+        node: u32,
+        links: &[u32],
+        cap: usize,
+        level: usize,
+    ) -> Vec<u32> {
+        let rows = self.rows(data);
+        let parent = (level == 0).then_some(&self.parent[..]);
+        reselect_core(rows, self.distance_calls.get_mut(), parent, node, links, cap)
+    }
+
+    /// Take node `key` out of the tree and hang its children on what stays. Returns the new `(parent, child)` links; they
+    /// are not in the lists yet. Each child brings its own subtree, and is hung on the part that is already whole.
+    fn uproot(&mut self, data: &[f32], key: u32) -> Vec<(u32, u32)> {
+        let mut kids = self.tree().children(key, &Given::new());
+        let mut above = std::mem::replace(&mut self.parent[key as usize], NO_NODE);
+        if above == ROOT {
+            if kids.is_empty() {
+                return Vec::new();
+            }
+            above = kids.remove(0);
+            self.parent[above as usize] = ROOT;
+        }
+        let (mut whole, mut given, mut links) = (vec![above], Given::new(), Vec::new());
+        for kid in kids {
+            let mut near = self.dists_from(data, kid, &whole);
+            near.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
+            let near: Vec<u32> = near.into_iter().map(|(_, n)| n).collect();
+            let parent = self.tree().room(&near, &given, kid);
+            self.parent[kid as usize] = parent;
+            given.entry(parent).or_default().push(kid);
+            links.push((parent, kid));
+            whole.push(kid);
+        }
+        links
+    }
+
+    /// Row `node`, which gives a node its key, has left, and copies of it stay: `heir` takes the node over. The vector is
+    /// the same, so every link and every distance stays right; only the name changes, everywhere.
+    fn hand_over(&mut self, node: u32, heir: u32) {
+        let (n, h) = (node as usize, heir as usize);
+        self.unclaim(node, Some(heir));
+        let top = std::mem::replace(&mut self.levels[n], -1);
+        self.levels[h] = top;
+        self.seq[h] = self.next_seq;
+        self.next_seq += 1;
+        for lv in 0..=top as usize {
+            self.links[lv][h] = std::mem::take(&mut self.links[lv][n]);
+            for (list, &level) in self.links[lv].iter_mut().zip(&self.levels) {
+                if level >= lv as i32 {
+                    for x in list.iter_mut().filter(|x| **x == node) {
+                        *x = heir;
+                    }
+                }
+            }
+        }
+        self.parent[h] = std::mem::replace(&mut self.parent[n], NO_NODE);
+        for &x in &self.links[0][h] {
+            if self.parent[x as usize] == node {
+                self.parent[x as usize] = heir;
+            }
+        }
+        if self.entry == Some(node) {
+            self.entry = Some(heir);
+        }
+    }
+
+    /// Take row `key` out of the graph, if it is there (a purge, and an overwrite), a port of `_detach`. A copy leaves its
+    /// node, and a node with copies goes to one of them; a node of its own is unlinked. Links are not symmetric, so every
+    /// list on the node's levels is checked; a node that lost the link is re-linked from its remaining neighbours plus the
+    /// detached node's, with the same diversity heuristic as insertion.
     /// Dropping only the links back from the node's own neighbours, as an overwrite once did, left links to it from the
     /// nodes it had not chosen, on levels it no longer had once it came back lower. Does not touch the deleted flag, and
     /// does not read the node's own row (every distance below is between two other nodes).
     fn detach(&mut self, data: &[f32], key: u32) {
+        if self.shared.group(key).is_some() {
+            if let Some(heir) = self.shared.leave(key) {
+                self.hand_over(key, heir);
+            }
+            return;
+        }
         let k = key as usize;
-        let top = self.levels[k];
+        let top = self.levels.get(k).copied().unwrap_or(-1);
         if top < 0 {
             return;
         }
+        self.unclaim(key, None);
+        let bonds = self.uproot(data, key);
         let top = (top as usize).min(self.links.len().saturating_sub(1));
         for lv in 0..=top {
             let via: Vec<u32> =
@@ -1235,8 +1659,14 @@ impl Graph {
                     .collect();
                 pool.sort_unstable();
                 pool.dedup();
-                let pairs = self.dists_from(data, node as u32, &pool);
-                self.links[lv][node] = self.select_neighbors(data, node as u32, pairs, limit);
+                self.links[lv][node] = self.reselect(data, node as u32, &pool, limit, lv);
+            }
+        }
+        for (parent, kid) in bonds {
+            for (a, b) in [(parent, kid), (kid, parent)] {
+                if !self.links[0][a as usize].contains(&b) {
+                    self.links[0][a as usize].push(b);
+                }
             }
         }
         for layer in &mut self.links {
@@ -1318,7 +1748,7 @@ impl Graph {
         search_layer_core(
             rows,
             &self.links[level],
-            &self.deleted,
+            Carried { deleted: &self.deleted, shared: &self.shared },
             &mut self.visits,
             self.distance_calls.get_mut(),
             q,
@@ -1343,10 +1773,10 @@ impl Graph {
     ) -> Vec<(f64, u32)> {
         let (dim, metric, want, budget) = (self.dim, self.metric, self.m, self.m_max0);
         let layer = &self.links[0];
-        let deleted = &self.deleted;
+        let carried = self.carried();
         let mut verdict: HashMap<u32, bool> = HashMap::new();
         let mut ok = |n: u32, allow: &mut Allow<'_>| -> bool {
-            *verdict.entry(n).or_insert_with(|| !deleted[n as usize] && allow.ok(n))
+            *verdict.entry(n).or_insert_with(|| carried.ok(n, allow, true))
         };
 
         let mut visited: HashSet<u32> = entries.iter().map(|&(_, k)| k).collect();
@@ -1493,14 +1923,14 @@ impl Graph {
                 greedy_descend_core(rows, &self.links[lv as usize], &mut calls, q, ep, ep_dist);
             lv -= 1;
         }
-        let mut found = if acorn && !matches!(allow, Allow::All) {
+        let found = if acorn && !matches!(allow, Allow::All) {
             self.search_layer_filtered(data, q, &[(ep_dist, ep)], ef, allow, &mut calls)
         } else {
             let mut visits = self.lend_visits();
             let found = search_layer_core(
                 rows,
                 &self.links[0],
-                &self.deleted,
+                self.carried(),
                 &mut visits,
                 &mut calls,
                 q,
@@ -1513,9 +1943,7 @@ impl Graph {
             found
         };
         self.distance_calls.fetch_add(calls, atomic::Ordering::Relaxed);
-        found.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
-        found.truncate(k);
-        Ok(found.into_iter().map(|(d, key)| (key, d)).collect())
+        Ok(self.carried().rows_near(found, k, allow))
     }
 
     /// `search` for each row of `queries` (row-major, `dim` wide), on `threads` threads (0: the machine's, never more
@@ -2009,28 +2437,183 @@ mod tests {
         }
     }
 
-    /// Every list within its cap, on a level its node has, with no self link and no link to a node not on that level.
+    /// Every list within its cap, on a level its node has, with no self link, no link twice and no link to a node not on
+    /// that level; the layer-0 tree whole; and every row carried by the one node that holds its bytes.
     fn assert_layers_sound(g: &Graph) {
         for lv in 0..g.links.len() {
-            let cap = if lv == 0 { 16 } else { 8 };
             for (k, list) in g.links[lv].iter().enumerate() {
                 if g.levels[k] < lv as i32 {
                     assert!(list.is_empty());
                     continue;
                 }
-                assert!(
-                    list.len() <= cap,
-                    "degree {} over cap {} at level {}",
-                    list.len(),
-                    cap,
-                    lv
-                );
+                let tree = |&&n: &&u32| g.parent[k] == n || g.parent[n as usize] == k as u32;
+                let kept = list.iter().filter(tree).count();
+                assert!(kept <= g.m + 1, "{k} has {kept} tree links");
+                let cap = if lv == 0 { g.m_max0 + kept } else { g.m };
+                assert!(list.len() <= cap, "degree {} over cap {cap} at level {lv}", list.len());
+                assert_eq!(list.iter().collect::<HashSet<_>>().len(), list.len(), "a link twice");
                 assert!(!list.contains(&(k as u32)), "self link");
                 for &n in list {
                     assert!(g.levels[n as usize] >= lv as i32, "link leaves the layer");
                 }
             }
         }
+        let nodes: Vec<u32> =
+            (0..g.levels.len() as u32).filter(|&k| g.levels[k as usize] >= 0).collect();
+        assert_eq!(nodes.len(), g.live);
+        for k in 0..g.levels.len() as u32 {
+            assert_eq!(g.parent[k as usize] == NO_NODE, !nodes.contains(&k), "{k} in the tree");
+        }
+        for &k in &nodes {
+            let (mut at, mut steps) = (k, 0);
+            while g.parent[at as usize] != ROOT {
+                let up = g.parent[at as usize];
+                assert!(
+                    g.links[0][at as usize].contains(&up) && g.links[0][up as usize].contains(&at)
+                );
+                at = up;
+                steps += 1;
+                assert!(steps < nodes.len(), "a circle");
+            }
+        }
+        let roots = nodes.iter().filter(|&&k| g.parent[k as usize] == ROOT).count();
+        assert_eq!(roots, usize::from(!nodes.is_empty()), "one tree");
+        let mut copies = 0;
+        for (row, &group) in g.shared.of.iter().enumerate().filter(|(_, &group)| group != NONE) {
+            let group = &g.shared.groups[group as usize];
+            assert!(group.rows.len() > 1 && group.rows.is_sorted());
+            assert!(group.rows.contains(&(row as u32)) && group.rows.contains(&group.node));
+            assert!(g.levels[group.node as usize] >= 0);
+            copies += usize::from(group.node != row as u32);
+        }
+        assert_eq!(copies, g.shared.copies);
+        let mut hashed: Vec<u32> = Vec::new();
+        for &first in g.by_print.values() {
+            let mut at = first;
+            while at != NONE {
+                hashed.push(at);
+                at = g.next_print[at as usize];
+            }
+        }
+        hashed.sort_unstable();
+        assert_eq!(hashed, nodes, "a hash for every node and for nothing else");
+    }
+
+    /// Random writes at a small `m`, where pruning cuts nodes off most readily: `rows` distinct vectors over `n` keys.
+    fn churn(
+        seed: u64,
+        m: usize,
+        metric: Metric,
+        rows: usize,
+        threads: usize,
+    ) -> (Graph, Vec<f32>) {
+        let (n, dim) = (60usize, 3usize);
+        let pool = matrix(rows, dim, seed + 1);
+        let mut data = vec![0.0f32; n * dim];
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut draw = |below: usize| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as usize % below
+        };
+        let mut g = Graph::new(dim, metric, m, 2 * m, 12);
+        for _ in 0..90 {
+            let key = draw(n) as u32;
+            let mut write = |key: u32, from: usize| {
+                let at = key as usize * dim;
+                data[at..at + dim].copy_from_slice(&pool[from * dim..(from + 1) * dim]);
+            };
+            match draw(5) {
+                0 | 1 => {
+                    write(key, draw(rows));
+                    g.add(&data, key, level_for(draw(16) as u32)).unwrap();
+                }
+                2 => {
+                    let free: Vec<u32> =
+                        (0..n as u32).filter(|&k| !g.contains(k)).take(20).collect();
+                    free.iter().for_each(|&k| write(k, draw(rows)));
+                    let levels: Vec<usize> =
+                        free.iter().map(|_| level_for(draw(16) as u32)).collect();
+                    let plan = BatchPlan { share: 2, max: 8 };
+                    g.add_batch(&data, &free, &levels, threads, plan).unwrap();
+                }
+                3 if g.contains(key) => g.remove(key).unwrap(),
+                _ if g.contains(key) => {
+                    g.purge(&data, key).unwrap();
+                    data[key as usize * dim..(key as usize + 1) * dim].fill(0.0);
+                }
+                _ => (),
+            }
+            assert_layers_sound(&g);
+            let live: Vec<u32> =
+                (0..n as u32).filter(|&k| g.contains(k) && !g.deleted[k as usize]).collect();
+            assert_eq!(live.len(), g.size());
+            let mut found: Vec<u32> = g
+                .search(&data, &pool[..dim], n, n, &mut Allow::All, false)
+                .unwrap()
+                .iter()
+                .map(|x| x.0)
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, live, "seed {seed} m {m}: a walk of full width finds every row");
+        }
+        (g, data)
+    }
+
+    #[test]
+    fn every_row_stays_within_reach_whatever_is_written() {
+        for seed in 0..60 {
+            let metric = [Metric::L2, Metric::Cosine, Metric::Dot][seed as usize % 3];
+            // from nearly all distinct to nearly all equal
+            let rows = [1000, 12, 2][seed as usize / 3 % 3];
+            let (mut g, data) = churn(seed, 2 + seed as usize % 4, metric, rows, 1);
+            let (other, _) = churn(seed, 2 + seed as usize % 4, metric, rows, 5);
+            assert_eq!(digest(&g, 60), digest(&other, 60), "one thread and five");
+            assert_eq!(g.parent, other.parent);
+            for key in 0..60 {
+                if g.contains(key) {
+                    g.purge(&data, key).unwrap();
+                    assert_layers_sound(&g);
+                }
+            }
+            assert_eq!((g.nodes(), g.size(), g.entry_point()), (0, 0, None));
+            assert!(g.by_print.is_empty() && g.print.iter().all(|&p| p == 0));
+        }
+    }
+
+    #[test]
+    fn copies_of_one_vector_share_a_node_and_do_not_hide_what_is_near_them() {
+        let (n, dim) = (1200usize, 8usize);
+        let mut data = matrix(n, dim, 17);
+        let clump: Vec<f32> = data[..dim].to_vec();
+        for key in 200..1000 {
+            data[key * dim..(key + 1) * dim].copy_from_slice(&clump);
+        }
+        let mut g = Graph::new(dim, Metric::L2, 8, 16, 40);
+        let keys: Vec<u32> = (0..n as u32).collect();
+        g.add_batch(&data, &keys, &levels_for(n), 3, BatchPlan::default()).unwrap();
+        assert_layers_sound(&g);
+        assert_eq!((g.nodes(), g.copies(), g.size()), (n - 800, 800, n));
+        // every copy visible: the lowest keys, as an exact scan orders equal distances
+        let found = g.search(&data, &clump, 5, 32, &mut Allow::All, false).unwrap();
+        assert_eq!(found.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 200, 201, 202, 203]);
+        // none of them visible: a full answer all the same, at the default width
+        let mask: Vec<bool> = (0..n).map(|k| (1..200).contains(&k) || k >= 1000).collect();
+        let near = g.search(&data, &clump, 10, 64, &mut Allow::Mask(&mask), false).unwrap();
+        assert_eq!(near.len(), 10);
+        assert!(near.iter().all(|x| mask[x.0 as usize]));
+        // the row that named the node goes: a copy names it, and no distance is computed
+        let before = g.distance_calls();
+        g.purge(&data, 0).unwrap();
+        assert_eq!(g.distance_calls(), before);
+        assert_eq!(g.node_of(700), Ok(200));
+        assert_layers_sound(&g);
+        for key in 200..1000 {
+            g.purge(&data, key).unwrap();
+        }
+        assert_layers_sound(&g);
+        assert_eq!((g.nodes(), g.copies()), (n - 801, 0));
     }
 
     #[test]

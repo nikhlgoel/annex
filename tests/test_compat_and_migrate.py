@@ -137,8 +137,9 @@ def test_import_arrays_keeps_ids_metadata_and_reports_what_it_skips(tmp_path):
             index="flat",
         )
         assert rep.read == 5 and rep.written == 3 and len(rep.skipped) == 2
+        assert rep.skipped[0] == "row 0: duplicate id 'a'; replaced by row 2"
         c = db.open_collection("c")
-        assert c.get("a").text == "t0" and c.get("a").metadata == {"year": 1}
+        assert c.get("a").text is None and c.get("a").metadata == {}  # the later row of the two
         assert "imported_scope" in c.get("b").metadata and "_scope" not in c.get("b").metadata, (
             "a foreign field must not become a reserved one"
         )

@@ -1,14 +1,19 @@
 """Run a real three-node Annex cluster over HTTP, in three processes.
 
 Each node serves the ordinary Annex API *plus* ``/v1/raft/message``, and the
-nodes talk to each other with :class:`~annex.cluster.HttpTransport`.
+nodes talk to each other with :class:`~annex.cluster.HttpTransport`. Every node
+has a key of its own, so none can speak in the name of another. Make the keys
+and the file that lists the public ones first::
 
-    # terminal 1
-    python examples/http_cluster.py --id n1 --port 9101
-    # terminal 2
-    python examples/http_cluster.py --id n2 --port 9102
-    # terminal 3
-    python examples/http_cluster.py --id n3 --port 9103
+    for n in n1 n2 n3; do
+        annex cluster trust $n $(annex cluster key --key-file $n.key) --file cluster.json
+    done
+
+then start the nodes, each in a terminal::
+
+    python examples/http_cluster.py --id n1 --port 9101 --cluster cluster.json --key n1.key
+    python examples/http_cluster.py --id n2 --port 9102 --cluster cluster.json --key n2.key
+    python examples/http_cluster.py --id n3 --port 9103 --cluster cluster.json --key n3.key
 
 Then watch an election and replicate a write::
 
@@ -29,7 +34,13 @@ import logging
 import uvicorn
 
 from annex import Database
-from annex.cluster import CollectionStateMachine, HttpTransport, RaftNode, RaftService
+from annex.cluster import (
+    CollectionStateMachine,
+    HttpTransport,
+    NodeAuth,
+    RaftNode,
+    RaftService,
+)
 from annex.server.app import create_app
 
 DEFAULT_CLUSTER = {"n1": "http://127.0.0.1:9101", "n2": "http://127.0.0.1:9102",
@@ -37,7 +48,7 @@ DEFAULT_CLUSTER = {"n1": "http://127.0.0.1:9101", "n2": "http://127.0.0.1:9102",
 DIM = 8
 
 
-def build(node_id: str, port: int, cluster: dict[str, str], data_dir: str):
+def build(node_id: str, port: int, cluster: dict[str, str], data_dir: str, auth: NodeAuth):
     db = Database(f"{data_dir}/{node_id}")
     collection = db.create_collection("kb", dim=DIM)
     machine = CollectionStateMachine(collection)
@@ -51,7 +62,7 @@ def build(node_id: str, port: int, cluster: dict[str, str], data_dir: str):
         heartbeat_interval=200,
     )
     peers = {nid: url for nid, url in cluster.items() if nid != node_id}
-    service = RaftService(node, HttpTransport(peers, timeout=0.4))
+    service = RaftService(node, HttpTransport(peers, timeout=0.4, auth=auth))
     app = create_app(db, raft=service)
 
     @app.on_event("startup")
@@ -71,10 +82,13 @@ def main() -> None:
     parser.add_argument("--id", required=True, choices=sorted(DEFAULT_CLUSTER))
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--data", default="./cluster-data")
+    parser.add_argument("--cluster", required=True, help="ids and public keys of all nodes")
+    parser.add_argument("--key", required=True, help="this node's private key file")
     args = parser.parse_args()
 
     logging.basicConfig(level="INFO", format="%(asctime)s %(name)s %(message)s")
-    app, port = build(args.id, args.port, DEFAULT_CLUSTER, args.data)
+    auth = NodeAuth.load(args.id, args.cluster, args.key)
+    app, port = build(args.id, args.port, DEFAULT_CLUSTER, args.data, auth)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 

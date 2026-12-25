@@ -20,9 +20,10 @@ covered by `cargo test`. `src/lib.rs` is only marshalling.
 
 ```bash
 maturin develop --release -m kernel/Cargo.toml   # build into the active venv
-cargo test  -p annex-kernel                      # kernel unit tests
+cargo test  -p annex-kernel                      # kernel unit tests; links libpython (libpython3-dev)
 cargo clippy -p annex-kernel -- -D warnings
 ```
 
-Annex detects the module at import time; `python -m annex.kernel` prints which
-backend is active.
+Annex detects the module at import time. `annex kernel` says which backend is
+active and, if it is not this one, why; `annex kernel --bench` times both and
+compares their answers bit for bit.

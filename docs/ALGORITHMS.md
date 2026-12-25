@@ -30,6 +30,22 @@ back up to `M` (`keepPrunedConnections`).
 **Pruning.** Layer 0 allows `M_max0 = 2M` links, upper layers `M`. When a
 neighbour exceeds its budget its list is re-selected with the same heuristic.
 
+**Reachability.** Pruning alone can take away a node's last inbound link, and no
+search finds the node again. So layer 0 also holds a spanning tree: each node has
+a parent with room for it (at most `M` children), the link between the two is in
+both lists, and re-selection keeps such links on top of the budget. An insert
+adds a leaf; a purge hangs the children of the node on what stays. Every node can
+therefore be reached from every other one, and a search returns fewer than `k`
+rows only when fewer than `k` pass its filter (the two-hop `acorn` walk, which
+only steps on passing nodes, is the exception). Reachable is not the same as
+found: at a small `ef` the search is still approximate.
+
+**Equal vectors.** Rows whose vectors are the same bit for bit share one node, so
+copies cannot fill each other's lists and trap a search among themselves. `ef`
+counts nodes; the rows of a node are listed at the end, each one checked against
+the filter, in key order. When the row that names a node is purged, its lowest
+copy takes the node over.
+
 **Deletes.** Tombstoned: the node stays in the graph (so connectivity is
 preserved) but is excluded from the result heap. `rebuild_index()` compacts.
 
@@ -134,7 +150,8 @@ result, which makes the planner debuggable rather than magical.
 
 ## 6. Raft
 
-Implemented per figure 2 of Ongaro & Ousterhout (2014):
+Implemented per figure 2 of Ongaro & Ousterhout (2014), with pre-vote, leader stickiness and the quorum check of Ongaro's
+thesis (sections 9.6, 4.2.3 and 6.2):
 
 * **Election safety** — one vote per term, granted only to a candidate whose log
   is at least as up-to-date (`lastTerm`, then `lastIndex`).
@@ -142,6 +159,17 @@ Implemented per figure 2 of Ongaro & Ousterhout (2014):
   rejects anything that would leave a hole and truncates a conflicting suffix
   before appending. Rejections carry a `conflict_index` back-off hint so a lagging
   follower converges in a couple of round trips rather than one entry per RPC.
+* **Pre-vote** — when its timer runs out a node asks "would you vote for me in
+  `term + 1`?" and changes nothing. A peer says yes only if the log is up to date
+  and it has not heard from a leader within the shortest election timeout; a yes
+  binds nobody. Only a quorum of yeses starts a real election. Each round has a
+  number that the replies echo, so a late yes to an earlier round does not count.
+* **Leader stickiness** — a node that hears a leader also refuses real vote
+  requests, without adopting their term, and entries or snapshots from anybody
+  else who claims to lead the same term.
+* **Quorum check** — a leader that a quorum has not answered for the longest
+  election timeout steps down. Without it, one follower that still hears a
+  crippled leader could refuse everybody else for good.
 * **Leader completeness** — the leader advances `commitIndex` only to an entry
   **from its own term** replicated on a quorum. Skipping that rule is the classic
   way to lose a committed entry after a leader change.

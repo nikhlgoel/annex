@@ -12,6 +12,9 @@ product``; asking for more neighbours than exist raises ``RuntimeError``.
 ``num_threads`` of ``knn_query`` is the number of kernel threads of the batch (-1 or 0: every core); elsewhere it is
 accepted and ignored.
 
+An index may be written from several threads: a call that lists or adds labels takes the collection's lock, so two
+``add_items`` without ids cannot hand out the same labels and a listing is of one moment.
+
 Not covered (raise ``NotImplementedError``):
 ``replace_deleted`` and ``allow_replace_deleted``, ``get_ef_construction`` and ``get_M`` beyond the values given to
 ``init_index``, and loading an index file written by the real hnswlib (use ``annex.migrate.import_hnswlib``).
@@ -32,6 +35,7 @@ from ..config import HNSWConfig
 from ..db import Database
 from ..errors import AnnexError
 from ..types import Metric
+from ..util.fsmode import check_plain_tree
 
 MARKER = "ANNEX-HNSWLIB-FACADE"
 _SPACES = {"l2": Metric.L2, "ip": Metric.DOT, "cosine": Metric.COSINE}
@@ -120,33 +124,36 @@ class Index:
         x = np.atleast_2d(np.asarray(data, dtype=np.float32))
         if x.shape[1] != self.dim:
             raise ValueError(f"data has dimension {x.shape[1]}, the index has {self.dim}")
-        n0 = self.get_current_count()
-        labels = list(range(n0, n0 + len(x))) if ids is None else _labels(ids)
-        if len(labels) != len(x):
-            raise ValueError("ids and data have different lengths")
-        fresh = sum(1 for lb in set(labels) if str(lb) not in self._coll)
-        if self.get_current_count() + fresh > self._max:
-            raise RuntimeError("The number of elements exceeds the specified limit")
-        self._deleted.difference_update(
-            labels
-        )  # adding a deleted label brings it back, as in hnswlib
-        self._coll.upsert_many(
-            {"id": str(lb), "vector": x[i], "metadata": {"label": lb}}
-            for i, lb in enumerate(labels)
-        )
+        # the labels handed out and the limit checked must still hold at the write
+        with self._coll.write_lock:
+            n0 = self.get_current_count()
+            labels = list(range(n0, n0 + len(x))) if ids is None else _labels(ids)
+            if len(labels) != len(x):
+                raise ValueError("ids and data have different lengths")
+            fresh = sum(1 for lb in set(labels) if str(lb) not in self._coll)
+            if n0 + fresh > self._max:
+                raise RuntimeError("The number of elements exceeds the specified limit")
+            self._deleted.difference_update(
+                labels
+            )  # adding a deleted label brings it back, as in hnswlib
+            self._coll.upsert_many(
+                {"id": str(lb), "vector": x[i], "metadata": {"label": lb}}
+                for i, lb in enumerate(labels)
+            )
 
     def get_ids_list(self) -> list[int]:
         self._need()
         return sorted(int(i) for i in self._labels())
 
     def _labels(self) -> list[int]:
-        return [int(d) for d in self._coll._current]  # noqa: SLF001 - the live ids, as strings of integers
+        with self._coll.write_lock:  # a writer resizes the table being walked
+            return [int(d) for d in self._coll._current]  # noqa: SLF001 - the live ids, as strings of integers
 
     def get_current_count(self) -> int:
         self._need()
-        return len(self._coll) + len(
-            self._deleted
-        )  # hnswlib counts a deleted element until it is replaced
+        with self._coll.write_lock:  # a delete moves a label from one of the two to the other
+            # hnswlib counts a deleted element until it is replaced
+            return len(self._coll) + len(self._deleted)
 
     def get_max_elements(self) -> int:
         return self._max
@@ -175,21 +182,23 @@ class Index:
 
     def get_items(self, ids: Sequence[int] | None = None, return_type: str = "numpy"):
         self._need()
-        want = self.get_ids_list() if ids is None else [int(i) for i in ids]
         out = []
-        for lb in want:
-            hit = self._coll.get(str(lb), include_vector=True)
-            if hit is None:
-                raise RuntimeError("Label not found")
-            out.append(np.asarray(hit.vector, dtype=np.float32))
+        with self._coll.write_lock:  # a label listed here is still there when it is read
+            want = self.get_ids_list() if ids is None else [int(i) for i in ids]
+            for lb in want:
+                hit = self._coll.get(str(lb), include_vector=True)
+                if hit is None:
+                    raise RuntimeError("Label not found")
+                out.append(np.asarray(hit.vector, dtype=np.float32))
         arr = np.stack(out) if out else np.empty((0, self.dim), dtype=np.float32)
         return arr if return_type == "numpy" else arr.tolist()
 
     def mark_deleted(self, label: int) -> None:
         self._need()
-        if not self._coll.delete(str(int(label))):
-            raise RuntimeError("Label not found")
-        self._deleted.add(int(label))
+        with self._coll.write_lock:
+            if not self._coll.delete(str(int(label))):
+                raise RuntimeError("Label not found")
+            self._deleted.add(int(label))
 
     def unmark_deleted(self, label: int) -> None:
         raise NotImplementedError(
@@ -259,6 +268,7 @@ class Index:
             raise RuntimeError(
                 "not an ANNEX-saved index (an index file from the real hnswlib is read with annex.migrate.import_hnswlib)"
             )
+        check_plain_tree(src)
         fields = marker.read_text(errors="replace").split()
         if len(fields) != 2 or fields[0] not in _SPACES or not fields[1].isdigit():
             raise RuntimeError(f"{marker} is damaged: expected 'space dimension'")

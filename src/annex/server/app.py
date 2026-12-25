@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -31,12 +32,13 @@ import anyio.to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import __version__
 from ..authority import Authority, Principal, RateLimiter, open_scoped
+from ..cluster.identity import HEADER as NODE_AUTH_HEADER
 from ..cluster.service import RaftService
 from ..cluster.wire import decode_message, encode_message
 from ..db import Database
@@ -128,6 +130,14 @@ def _local_refusal(request: Request) -> str | None:
         if not _is_loopback(_hostname(authority)):
             return "Origin is a foreign site (cross-site browser request)"
     return None
+
+
+def _envelope(body: bytes) -> Any:
+    """The JSON of a Raft message, parsed only once its sender is known."""
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise ClusterError("a Raft message must be a JSON object") from exc
 
 
 class BodyLimit:
@@ -257,7 +267,9 @@ def create_app(
 
     Passing ``raft`` mounts the replication endpoint, turning this process into a
     cluster member: peers POST Raft envelopes to ``/v1/raft/message`` and the
-    replies ride back in the response body.
+    replies ride back in the response body. If the service's transport has node keys
+    (``HttpTransport(auth=...)``) that endpoint accepts a message only from the node it
+    names, proved by that node's key; no other credential opens it.
 
     Without an API key the app runs in *protected mode*: it answers only clients on
     the loopback interface, unless ``allow_unauthenticated`` says otherwise.
@@ -303,24 +315,24 @@ def create_app(
             )
         )
 
+    def retry_later(exc: RateLimited) -> HTTPException:
+        return HTTPException(
+            status_code=429,
+            detail=str(exc),
+            headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))},
+        )
+
     def throttle(principal: Principal, kind: str, n: int = 1) -> None:
         try:
             limiter.charge(principal, kind, n)
         except RateLimited as exc:
-            raise HTTPException(
-                status_code=429,
-                detail=str(exc),
-                headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))},
-            ) from exc
+            raise retry_later(exc) from exc
 
     def charge_batch(principal: Principal, queries: int) -> None:
-        """A batch of ``queries`` costs the request budget ``queries``: the one charged on arrival and the rest here.
-        A batch bigger than the allowance can never fit (a quota, no Retry-After), whatever the bucket holds."""
-        rate = principal.limits.requests_per_minute
-        if rate is not None and queries > rate:
-            raise QuotaExceeded(f"{queries} exceeds the allowance of {rate} per minute (requests)")
-        if queries > 1:
-            throttle(principal, "requests", queries - 1)
+        try:
+            limiter.charge_batch(principal, queries)  # the same account as the MCP batch tool
+        except RateLimited as exc:
+            raise retry_later(exc) from exc
 
     def require_auth(
         request: Request, authorization: str | None = Header(default=None)
@@ -662,7 +674,9 @@ def create_app(
             raise HTTPException(status_code=400, detail="promotion needs a principals file")
         view = scoped(name, principal)
         throttle(principal, "writes", 1)  # a promotion writes a record, like an upsert
-        return view.promote(body.id, from_scope=body.from_scope, to_scope=body.to_scope).as_dict()
+        return view.promote(
+            body.id, from_scope=body.from_scope, to_scope=body.to_scope, version=body.version
+        ).as_dict()
 
     @app.post("/v1/collections/{name}/used", tags=["documents"], dependencies=auth)
     def used(
@@ -885,24 +899,77 @@ def create_app(
     # -- replication ---------------------------------------------------
     if raft is not None:
         app.state.raft = raft
+        node_auth = raft.auth
 
-        @app.post("/v1/raft/message", tags=["cluster"], dependencies=auth)
-        def raft_message(
-            envelope: dict[str, Any], principal: Principal | None = Depends(require_auth)
-        ) -> dict[str, Any]:
-            """Accept one Raft envelope and return the replies it produced."""
-            cluster_only(principal)
+        def deliver(envelope: Any, sender: str | None) -> dict[str, Any]:
+            """Hand one envelope to the node. ``sender`` is the node that proved it sent it, if one did."""
             message = decode_message(envelope)
+            if sender is not None and message.src != sender:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"node {sender} sent an envelope in the name of {message.src}",
+                )
             if message.dst != raft.id:
                 raise HTTPException(
                     status_code=421, detail=f"envelope addressed to {message.dst}, not {raft.id}"
                 )
+            if node_auth is not None and sender is None:
+                node_auth.note_shared(message.src)
             return {"replies": [encode_message(m) for m in raft.receive(message)]}
+
+        if node_auth is None:
+            log.warning(
+                "the replicas share one credential, so whoever holds it can speak as any of them; "
+                "give each node its own key (annex cluster key)"
+            )
+
+            @app.post("/v1/raft/message", tags=["cluster"], dependencies=auth)
+            def raft_message(
+                envelope: dict[str, Any], principal: Principal | None = Depends(require_auth)
+            ) -> dict[str, Any]:
+                """Accept one Raft envelope and return the replies it produced."""
+                cluster_only(principal)
+                return deliver(envelope, None)
+
+        else:
+
+            async def raw_body(request: Request) -> bytes:
+                return await request.body()
+
+            @app.post("/v1/raft/message", tags=["cluster"])
+            def raft_message_from_node(
+                request: Request,
+                body: bytes = Depends(raw_body),
+                authorization: str | None = Header(default=None),
+            ) -> Response:
+                """Accept one Raft envelope from the node whose key authenticates it; the answer is authenticated too."""
+                code = request.headers.get(NODE_AUTH_HEADER)
+                if code is None:
+                    if not node_auth.accept_shared:
+                        raise HTTPException(
+                            status_code=401,
+                            detail="nodes of this cluster authenticate with their own keys",
+                        )
+                    cluster_only(require_auth(request, authorization))
+                    return JSONResponse(deliver(_envelope(body), None))
+                try:
+                    admitted = node_auth.admit(code, body)
+                except AuthorizationError as exc:
+                    raise HTTPException(status_code=401, detail=str(exc)) from exc
+                answer: dict[str, Any] = {}
+                if admitted.fresh:
+                    answer = deliver(_envelope(body), admitted.node)
+                response = JSONResponse(answer, status_code=200 if admitted.fresh else 409)
+                response.headers[NODE_AUTH_HEADER] = node_auth.answer(
+                    admitted, bytes(response.body)
+                )
+                return response
 
         @app.get("/v1/raft/status", tags=["cluster"], dependencies=auth)
         def raft_status(principal: Principal | None = Depends(require_auth)) -> dict[str, Any]:
             cluster_only(principal)
-            return raft.state()
+            how = {"mode": "shared"} if node_auth is None else node_auth.status()
+            return {**raft.state(), "auth": how}
 
         @app.post("/v1/raft/members/{node_id}", tags=["cluster"], dependencies=auth)
         def raft_add(

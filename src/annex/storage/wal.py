@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..errors import CorruptionError
 from ..util.fsmode import private_opener
-from .codec import MAGIC, Frame, decode_frame, encode_frame
+from .codec import HEADER_SIZE, MAGIC, Frame, decode_frame, encode_frame
 from .shred import fsync_dir
 from .shred import shred as shred_file
 
@@ -71,7 +71,9 @@ class WriteAheadLog:
 
     def withdraw(self, offset: int) -> None:
         """Remove every frame appended since ``offset`` (an earlier :attr:`size_bytes`)."""
-        if offset < self._bytes_written:
+        if (
+            offset < os.fstat(self._fh.fileno()).st_size
+        ):  # an interrupt can strike before the counter moves
             self._cut_back(offset, RuntimeError("the write was withdrawn"))
             if not self.failed:
                 self._bytes_written = offset
@@ -79,8 +81,7 @@ class WriteAheadLog:
     def _cut_back(self, offset: int, cause: BaseException) -> None:
         """Remove whatever part of a failed append reached the file."""
         try:
-            os.ftruncate(self._fh.fileno(), offset)
-            os.fsync(self._fh.fileno())
+            self._truncate(offset)
         except (OSError, ValueError) as exc:
             self.failed = (
                 f"{self.path}: an append failed ({cause!r}) and could not be removed from the log "
@@ -97,6 +98,9 @@ class WriteAheadLog:
         data = self.path.read_bytes()
         offset = 0
         while offset < len(data):
+            self.frame_start = (
+                offset  # of the frame yielded below: a caller may :meth:`cut` the log there
+            )
             try:
                 frame, offset = decode_frame(data, offset)
             except CorruptionError as exc:
@@ -114,16 +118,49 @@ class WriteAheadLog:
                 return
             yield frame
 
+    def cut(self, offset: int) -> None:
+        """Drop everything from ``offset``. Needs no new space, so it works on a full disk."""
+        self._truncate(offset)
+
     def _truncate(self, offset: int) -> None:
+        """Cut the log to ``offset`` and zero what is cut: a plain truncate hands the filesystem blocks that still hold
+        records. A copy of the kept frames takes the log's place and the old file is shredded. The old file keeps its
+        bytes until the copy has its name, so a crash at any point leaves a log that replays."""
         self._fh.close()
-        with open(self.path, "r+b") as fh:
-            fh.truncate(offset)
-            fh.flush()
-            os.fsync(fh.fileno())
-        self._fh = _open_log(self.path)
+        try:
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            aside = self.path.with_name(self.path.name + ".shred.tmp")
+            try:
+                with open(self.path, "rb") as fh:
+                    kept = fh.read(offset)
+                with open(tmp, "wb", opener=private_opener) as fh:
+                    fh.write(kept)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                aside.unlink(missing_ok=True)
+                os.link(self.path, aside)
+                os.replace(tmp, self.path)
+                fsync_dir(self.path.parent)
+            except (
+                OSError
+            ):  # a full disk, or a filesystem without hard links: cutting matters more than zeroing
+                tmp.unlink(missing_ok=True)
+                aside.unlink(missing_ok=True)
+                if os.stat(self.path).st_nlink > 1:
+                    raise CorruptionError(
+                        f"{self.path} has another name (a hard link) and cannot be replaced by a copy: not cut in place"
+                    ) from None
+                with open(self.path, "r+b", opener=private_opener) as fh:
+                    fh.truncate(offset)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            else:
+                shred_file(aside, keep_shared=True)  # a backup that shares the log keeps its copy
+        finally:
+            self._fh = _open_log(self.path)
         self._bytes_written = offset
 
-    def rotate(self, *, shred: bool = False) -> None:
+    def rotate(self, *, shred: bool = False, keep_shared: bool = False) -> None:
         """Discard the log (called after a successful memtable flush).
 
         With ``shred`` the old frames are overwritten with zeros before the file is freed, so the
@@ -137,7 +174,7 @@ class WriteAheadLog:
             aside = self.path.with_name(self.path.name + ".shred.tmp")
             os.replace(self.path, aside)
             _create_empty(self.path, new_entry=True)
-            shred_file(aside)
+            shred_file(aside, keep_shared=keep_shared)
         else:
             _create_empty(self.path)
         self._fh = _open_log(self.path)
@@ -150,6 +187,12 @@ class WriteAheadLog:
             if self.sync:
                 os.fsync(self._fh.fileno())
             self._fh.close()
+
+    def reopen(self, path: str | os.PathLike[str]) -> None:
+        """Open the log again after :meth:`close`, as ``path``: the same file, its directory renamed."""
+        self.path = Path(path)
+        self._fh = _open_log(self.path)
+        self._bytes_written = self.path.stat().st_size
 
     def __enter__(self) -> WriteAheadLog:
         return self
@@ -175,7 +218,19 @@ def _create_empty(path: Path, *, new_entry: bool = False) -> None:
 def _next_intact_frame(data: bytes, start: int) -> int | None:
     """Offset of the first frame after ``start`` that decodes with a valid CRC, if any."""
     pos = data.find(MAGIC, start)
+    budget = 4 * len(data) + (1 << 24)
     while pos >= 0:
+        if pos + HEADER_SIZE <= len(
+            data
+        ):  # what checksumming this candidate would cost: its claimed length
+            budget -= min(
+                int.from_bytes(data[pos + HEADER_SIZE - 8 : pos + HEADER_SIZE - 4], "little"),
+                len(data) - pos,
+            )
+        if budget < 0:
+            raise CorruptionError(
+                "the log is damaged in too many places to search; it was left as it is"
+            )
         try:
             decode_frame(data, pos)
             return pos

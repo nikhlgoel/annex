@@ -9,8 +9,12 @@ loss and reordering - inside a unit test.
 :mod:`annex.cluster.state_machine` binds the replicated log to an Annex
 :class:`~annex.db.Collection`, making the collection the state machine that Raft
 keeps identical across replicas.
+
+:mod:`annex.cluster.identity` gives every node a key of its own, so a message is
+accepted only from the node it claims to come from.
 """
 
+from .identity import NodeAuth
 from .raft import (
     AppendEntries,
     AppendEntriesReply,
@@ -18,6 +22,8 @@ from .raft import (
     InstallSnapshotReply,
     LogEntry,
     Message,
+    PreVote,
+    PreVoteReply,
     RaftNode,
     RequestVote,
     RequestVoteReply,
@@ -42,6 +48,9 @@ __all__ = [
     "InstallSnapshotReply",
     "LogEntry",
     "Message",
+    "NodeAuth",
+    "PreVote",
+    "PreVoteReply",
     "RaftNode",
     "RaftService",
     "RequestVote",

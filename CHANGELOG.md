@@ -8,16 +8,68 @@ do.
 
 ## [Unreleased]
 
+### Security
+- A database directory or saved index received from someone else (a backup, a copy, an archive) can no longer make ANNEX
+  destroy files outside it, publish your files with it, or hang it. A link or junction inside it is never written
+  through; a linked collection is refused unless `ANNEX_ALLOW_LINKED_COLLECTIONS=1` (a linked database root still
+  works); named pipes are refused; files are never cut in place; a manifest may only name its own segments.
+- Cluster: each node can have its own Ed25519 key, so a message is accepted only from the node it names and cannot be
+  replayed (see "Node keys" in SECURITY.md). A node that was cut off no longer deposes a healthy leader (pre-vote).
+- **A derived record is tied only to what its writer read.** Every `derived_from` entry names the `version` that was
+  read, or `"new"` for a record the same request writes: an entry without a version is refused (400), a version that is
+  no longer current is a conflict (409), and `promote` takes an optional `version` too. Before, a tenant who could rewrite
+  a shared note could tie someone else's later summary to a record of its own, or make a summary outlive the erasure of
+  its real source. A hit's provenance has a new field, `hidden_sources`.
+- A certificate, proof bundle and verify report no longer show a scoped caller how much other scopes write: rows are
+  numbered by record version and `snapshot` is an opaque number (`"numbering": "scope"`), with the insertion order, which
+  breaks ties, signed beside them. Scoped callers can no longer verify certificates issued to them before this change.
+
+### Changed
+- Import: a new collection is imported all or nothing (`--no-atomic` keeps the batch-by-batch behaviour, `--atomic`
+  makes an import into an existing collection one transaction). For an id the source gives twice the last row wins
+  (`--on-duplicate last|first|error`).
+- A log or erasure journal that was damaged or shortened after a clean close is now refused instead of being read as a
+  torn write (`ANNEX_ACCEPT_LOG_LOSS=1` opens a damaged log with what is still readable).
+- An erasure during which the vector graph fails raises and gives no receipt; the documents are still removed.
+- Certifying a scope again no longer reads and hashes it again (about 4 ms instead of 135 ms for a hybrid query over
+  20,000 rows); certificates are byte for byte the same.
+
 ### Fixed
+- A range filter's cached mask could be built across an index rebuild and silently hide rows until the next write.
+- `strict` scoped searches with `as_of` or `time_from` are no longer refused because of the engine's own clauses.
+- A use whose disk write failed is not counted; `history` follows a correction link only when the other record points back.
+- numpy `float32` filter values no longer miss rows; `$nin` with a set no longer rejects list values; `strict` accepts
+  boolean-number and numpy comparisons that match; a metadata key containing a dot is now named as unfilterable.
+- A closed or foreign snapshot, a filter that is not an object, and malformed `ef`, `oversample`, `rrf_k` or `weights`
+  raise `QueryError`; the recall report checker rejects non-integer counts instead of crashing or truncating them.
+- **Every row stays within reach of the graph search**: layer 0 holds a spanning tree that pruning never cuts, and rows
+  with identical vectors share one node, so copies no longer trap a search. Needs the matching `annex-kernel`.
+- Durability: keeping only a collection object no longer drops the database lock; a missing manifest is refused instead
+  of destroying the segments; an interrupted write or index rebuild leaves nothing half done; a close that fails closes
+  every collection before releasing the lock; dropping a collection is one rename and cannot come back half deleted.
+- A batch cut off by a crash before it committed could be committed by the next batch and reappear after a restart.
+- Routine flush and compaction no longer zero a file that a hard-link backup still names; dropping a collection and
+  cutting the log now zero what they discard.
+- The standalone verifier checks the order of equal distances and text scores as `Collection.verify` does, and both
+  refuse a certificate that does not state its filter or whose `returned` count is wrong.
+- FAISS import keeps an `IndexIDMap`'s and an IVF index's own ids; a metric other than L2 or inner product is no longer
+  read as L2.
+- `cargo test` no longer fails to link; building the kernel wheel needs maturin 1.9.4 or newer.
 - HTTP: a request body nested too deeply to parse is refused with `{"error": "ValidationError"}` like other
   bad requests (Python 3.10 and 3.11 reach that limit after a few hundred levels of filter).
+- `max_k` bounds the records a search with `prior_weight` ranks, not only those it returns.
+- In a scope with records older than per-scope version numbers, a new version can no longer show the number of an old one.
 
 ### Repository
 - The repository holds the project only: code, tests, user documentation and the legal files. Research notes, raw
   benchmark outputs and working records are kept outside it; record numbers such as R22 or L17 refer to those.
 
 ### Added
-- **Erasure reaches derived records.** An `inferred` or `summarised` record can name what it was made from (`derived_from`, over the library, HTTP and MCP; tool descriptor version 5), and the version it read of each. It stores the ids of everything behind it, so erasing a source erases it even after the records in between were deleted, rewritten or compacted away, in any scope, and again when an older backup is restored. Copies of promoted copies go too, and the use log forgets erased records after a restart. These ids cannot be used in a filter. The receipt says how many records went (`derived_records_erased`). Only declared links are followed. A record may be made from at most 1,000 others, one batch stores at most 100,000 such links, and a batch may not derive from a record it writes twice.
+- `annex kernel` says which backend is active and why; `--bench` compares it with the pure-Python path (#9).
+- MCP tool `memory_search_many`: up to 100 searches on one snapshot, scoped like single searches (#50).
+- `export_proof_bundle(..., compact=True)`: vectors as base64 float32, about a quarter of the size.
+- CI tests Python 3.14.
+- **Erasure reaches derived records.** An `inferred` or `summarised` record can name what it was made from (`derived_from`, over the library, HTTP and MCP; tool descriptor version 6), and the version it read of each. It stores the ids of everything behind it, so erasing a source erases it even after the records in between were deleted, rewritten or compacted away, in any scope, and again when an older backup is restored. Copies of promoted copies go too, and the use log forgets erased records after a restart. These ids cannot be used in a filter. The receipt says how many records went (`derived_records_erased`). Only declared links are followed. A record may be made from at most 1,000 others, one batch stores at most 100,000 such links, and a batch may not derive from a record it writes twice.
 - Fixed: a crash while a backup was being restored with `erasures=` could leave the erased records in place on the next open (T127).
 - Fixed, native index used directly: NaN rows no longer panic the kernel; a search during an overwrite no longer follows the row's old 8-bit code; a vector of the wrong shape is refused instead of being broadcast across the row (T126).
 - **Closed preview.** `docs/PREVIEW.md` says what ANNEX is for, what it lacks and how to try it in a sandbox;

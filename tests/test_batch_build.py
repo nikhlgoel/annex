@@ -207,11 +207,15 @@ def test_the_bulk_graph_is_as_good_as_the_sequential_one(kind):
     for ef in (16, 32, 64, 128):
         a, b = _recall(seq, data, queries, truth, ef), _recall(bulk, data, queries, truth, ef)
         assert b >= a - 0.01, f"ef {ef}: bulk {b:.4f} against sequential {a:.4f}"
-    # structure: every degree inside its cap, every node reachable (no node without any link)
+    # structure: every degree inside its cap (on layer 0 the links of the spanning tree may come on top of it: at most
+    # one parent and M children), no node without any link
+    parent = [bulk.parent_of(k) for k in range(n)]
     for key in range(n):
         for lv in range(bulk.levels_of(key) + 1):
-            cap = CFG.m_max0 if lv == 0 else CFG.m
-            assert len(bulk.neighbors(key, lv)) <= cap
+            links = bulk.neighbors(key, lv)
+            tree = sum(parent[key] == x or parent[x] == key for x in links)
+            assert tree <= CFG.m + 1
+            assert len(links) <= (CFG.m_max0 + tree if lv == 0 else CFG.m)
     assert all(bulk.neighbors(k, 0) for k in range(n))
 
 

@@ -21,6 +21,8 @@ from .raft import (
     InstallSnapshotReply,
     LogEntry,
     Message,
+    PreVote,
+    PreVoteReply,
     RequestVote,
     RequestVoteReply,
 )
@@ -29,6 +31,8 @@ from .state_machine import CommandError, check_command, check_snapshot
 _TYPES = {
     cls.__name__: cls
     for cls in (
+        PreVote,
+        PreVoteReply,
         RequestVote,
         RequestVoteReply,
         AppendEntries,

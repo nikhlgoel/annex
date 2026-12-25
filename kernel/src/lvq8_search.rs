@@ -17,7 +17,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use super::{greedy_descend_core, Allow, Dist, Graph, GraphError, Rows, Visits, KEYS_OK};
+use super::{greedy_descend_core, Allow, Carried, Dist, Graph, GraphError, Rows, Visits, KEYS_OK};
 use crate::core::canon_gather;
 use crate::lvq8::{Lvq8, QueryPrep, SkipStats};
 
@@ -31,7 +31,7 @@ pub(super) fn search_layer_core_lvq8(
     lvq: &Lvq8,
     prep: &QueryPrep,
     layer: &[Vec<u32>],
-    deleted: &[bool],
+    carried: Carried<'_>,
     visits: &mut Visits,
     calls: &mut u64,
     stats: &mut SkipStats,
@@ -46,7 +46,7 @@ pub(super) fn search_layer_core_lvq8(
         lvq,
         prep,
         layer,
-        deleted,
+        carried,
         visits,
         calls,
         stats,
@@ -75,7 +75,7 @@ fn search_layer_core_lvq8_with<const MODE: u8>(
     lvq: &Lvq8,
     prep: &QueryPrep,
     layer: &[Vec<u32>],
-    deleted: &[bool],
+    carried: Carried<'_>,
     visits: &mut Visits,
     calls: &mut u64,
     stats: &mut SkipStats,
@@ -88,12 +88,7 @@ fn search_layer_core_lvq8_with<const MODE: u8>(
     let gen = visits.begin(layer.len());
     let (data, dim, metric) = (rows.data, rows.dim, rows.metric);
     let visit = &mut visits.mark;
-    let acceptable = |k: u32, allow: &mut Allow<'_>| -> bool {
-        if skip_deleted && deleted[k as usize] {
-            return false;
-        }
-        allow.ok(k)
-    };
+    let acceptable = |k: u32, allow: &mut Allow<'_>| carried.ok(k, allow, skip_deleted);
 
     for &(_, k) in entries {
         visit[k as usize] = gen;
@@ -279,12 +274,12 @@ impl Graph {
         }
         let prep = QueryPrep::new(q, self.metric);
         let mut visits = self.lend_visits();
-        let mut found = search_layer_core_lvq8_with::<MODE>(
+        let found = search_layer_core_lvq8_with::<MODE>(
             rows,
             lvq,
             &prep,
             &self.links[0],
-            &self.deleted,
+            self.carried(),
             &mut visits,
             &mut calls,
             stats,
@@ -296,15 +291,13 @@ impl Graph {
         );
         self.take_back(visits);
         self.distance_calls.fetch_add(calls, std::sync::atomic::Ordering::Relaxed);
-        found.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
-        found.truncate(k);
-        Ok(found.into_iter().map(|(d, key)| (key, d)).collect())
+        Ok(self.carried().rows_near(found, k, allow))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::search_layer_core;
+    use super::super::{search_layer_core, Shared};
     use super::*;
     use crate::core::Metric;
 
@@ -348,7 +341,7 @@ mod tests {
         let a = search_layer_core(
             rows,
             &layer,
-            &deleted,
+            Carried { deleted: &deleted, shared: &Shared::default() },
             &mut va,
             &mut ca,
             q,
@@ -362,7 +355,7 @@ mod tests {
             &lvq,
             &prep,
             &layer,
-            &deleted,
+            Carried { deleted: &deleted, shared: &Shared::default() },
             &mut vb,
             &mut cb,
             &mut st,
@@ -420,7 +413,7 @@ mod tests {
             let a = search_layer_core(
                 rows,
                 &layer,
-                &deleted,
+                Carried { deleted: &deleted, shared: &Shared::default() },
                 &mut va,
                 &mut ca,
                 &q,
@@ -434,7 +427,7 @@ mod tests {
                 &lvq,
                 &prep,
                 &layer,
-                &deleted,
+                Carried { deleted: &deleted, shared: &Shared::default() },
                 &mut vb,
                 &mut cb,
                 &mut st,
@@ -561,7 +554,7 @@ mod tests {
                 let a = search_layer_core(
                     rows,
                     &g.links[0],
-                    &g.deleted,
+                    g.carried(),
                     &mut va,
                     &mut ca,
                     q,
@@ -575,7 +568,7 @@ mod tests {
                     &lvq,
                     &prep,
                     &g.links[0],
-                    &g.deleted,
+                    g.carried(),
                     &mut vb,
                     &mut cb,
                     &mut st,
