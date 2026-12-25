@@ -25,7 +25,7 @@ jobs:
           - { name: macos-arm64, os: macos-latest, manylinux: "off" }
           - { name: windows-x86_64, os: windows-latest, manylinux: "off" }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # One stable-ABI wheel per platform serves Python 3.10 and every later version; the Linux wheels are built in
       # the manylinux container, so they load on older distributions than the runner's own.
       - uses: PyO3/maturin-action@v1
@@ -33,7 +33,7 @@ jobs:
           command: build
           args: --release -m kernel/Cargo.toml -o dist
           manylinux: ${{ matrix.manylinux }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel-${{ matrix.name }}
           path: dist/*.whl
@@ -42,12 +42,12 @@ jobs:
     name: python wheel and sdist
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install build
       - run: python -m build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-dist
           path: dist/*
@@ -62,10 +62,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.10", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "${{ matrix.python-version }}" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: artifacts }
       - name: Install the built wheels into a clean environment
         run: |
@@ -89,8 +89,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { path: artifacts }
       - name: Collect and checksum
         run: |
