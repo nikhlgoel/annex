@@ -135,7 +135,12 @@ def test_a_wrong_returned_count_fails_both(coll, tmp_path, who):
 @pytest.mark.parametrize("strict", [True, False])
 def test_a_bundle_does_not_change_what_is_diagnosed(coll, strict):
     """The scope and time clauses the engine adds are not the caller's filter, with a proof bundle as without one."""
-    args = {"filter": {"color": "red"}, "time_from": "2030-01-01T00:00:00Z", "k": 1, "certify": True}
+    args = {
+        "filter": {"color": "red"},
+        "time_from": "2030-01-01T00:00:00Z",
+        "k": 1,
+        "certify": True,
+    }
 
     def run(**more):
         try:
