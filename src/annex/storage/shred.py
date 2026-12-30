@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from ..util.fsmode import private_opener
+from .durable import fsync
 
 _CHUNK = b"\0" * (1 << 20)
 
@@ -28,7 +29,7 @@ def zero_fill(fh, size: int) -> None:
             fh.write(_CHUNK[:n])
             start += n
     fh.flush()
-    os.fsync(fh.fileno())
+    fsync(fh.fileno())
 
 
 def _data_ranges(fd: int, size: int) -> list[tuple[int, int]]:
@@ -61,7 +62,7 @@ def fsync_dir(directory: Path) -> None:
         return
     fd = os.open(directory, os.O_RDONLY)
     try:
-        os.fsync(fd)
+        fsync(fd)
     finally:
         os.close(fd)
 

@@ -18,6 +18,7 @@ from typing import Any
 
 from ..errors import CorruptionError
 from ..util.fsmode import private_opener, require_regular
+from .durable import fsync
 from .shred import fsync_dir
 
 PREFIX = b"annex-crc32 "
@@ -29,7 +30,7 @@ def write_sealed(path: Path, payload: dict[str, Any]) -> None:
     with open(tmp, "wb", opener=private_opener) as fh:
         fh.write(PREFIX + b"%08x\n" % (zlib.crc32(body) & 0xFFFFFFFF) + body)
         fh.flush()
-        os.fsync(fh.fileno())
+        fsync(fh.fileno())
     os.replace(tmp, path)
     fsync_dir(path.parent)
 

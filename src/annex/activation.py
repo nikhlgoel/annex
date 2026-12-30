@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .errors import CorruptionError, SchemaError
+from .storage.durable import fsync
 from .storage.shred import fsync_dir, shred
 from .util.fsmode import private_opener, require_regular
 
@@ -192,14 +193,14 @@ class ActivationLog:
                 with open(tmp, "wb", opener=private_opener) as fh:
                     fh.write(raw[: raw.rfind(b"\n") + 1])
                     fh.flush()
-                    os.fsync(fh.fileno())
+                    fsync(fh.fileno())
                 self._swap_in(
                     tmp, keep_shared=True
                 )  # never cut in place: the file may have other names
         with open(self.path, "ab", opener=private_opener) as fh:
             fh.write(b"".join(self._encode(*e) for e in entries))
             fh.flush()
-            os.fsync(fh.fileno())
+            fsync(fh.fileno())
         for principal, eid, session, t in entries:  # only now: a failed write must not count
             items = self._uses.setdefault((principal, eid), [])
             items.append((t, session))
@@ -242,7 +243,7 @@ class ActivationLog:
                     fh.write(self._encode(p, r, s, t))
                     count += 1
             fh.flush()
-            os.fsync(fh.fileno())
+            fsync(fh.fileno())
         self._swap_in(tmp, keep_shared=keep_shared)
         self._lines = count
 

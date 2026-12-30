@@ -77,6 +77,11 @@ when the collection is closed or has grown by another quarter. Product-quantised
 | A crash during flush never loses data | The WAL is only rotated *after* the segment is `fsync`-ed and renamed |
 | Segment bit-rot is detected | Vector-block CRC verified at open |
 
+On macOS `fsync` leaves data in the drive's volatile cache, so every `fsync` here, directory syncs included, is
+followed by `fcntl(F_FULLFSYNC)` (`src/annex/storage/durable.py`). On an Apple M2's internal drive that takes a synced
+upsert from 0.07 ms to 2.7 ms and a one-write transaction from 0.4 ms to 9.6 ms; unsynced upserts are unchanged. A
+filesystem that does not support the call gets `fsync` alone.
+
 Default is `wal_sync=False`: durable against process crash, not against power
 loss. That is the correct default for an embedded engine and the wrong one for a
 system of record — flip it in `StorageConfig`.

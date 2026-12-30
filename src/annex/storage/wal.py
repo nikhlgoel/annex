@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..errors import CorruptionError
 from ..util.fsmode import private_opener
+from . import durable
 from .codec import HEADER_SIZE, MAGIC, Frame, decode_frame, encode_frame
 from .shred import fsync_dir
 from .shred import shred as shred_file
@@ -62,7 +63,7 @@ class WriteAheadLog:
                     raise OSError(f"{self.path}: the log accepted no bytes")
                 view = view[n:]
             if fsync or self.sync:
-                os.fsync(self._fh.fileno())
+                durable.fsync(self._fh.fileno())
         except BaseException as exc:
             self._cut_back(offset, exc)
             raise
@@ -91,7 +92,7 @@ class WriteAheadLog:
     def flush(self, *, fsync: bool = True) -> None:
         self._fh.flush()
         if fsync:
-            os.fsync(self._fh.fileno())
+            durable.fsync(self._fh.fileno())
 
     def replay(self, *, truncate_corrupt: bool = True) -> Iterator[Frame]:
         """Yield every intact frame, truncating a torn tail if present."""
@@ -136,7 +137,7 @@ class WriteAheadLog:
                 with open(tmp, "wb", opener=private_opener) as fh:
                     fh.write(kept)
                     fh.flush()
-                    os.fsync(fh.fileno())
+                    durable.fsync(fh.fileno())
                 aside.unlink(missing_ok=True)
                 os.link(self.path, aside)
                 os.replace(tmp, self.path)
@@ -153,7 +154,7 @@ class WriteAheadLog:
                 with open(self.path, "r+b", opener=private_opener) as fh:
                     fh.truncate(offset)
                     fh.flush()
-                    os.fsync(fh.fileno())
+                    durable.fsync(fh.fileno())
             else:
                 shred_file(aside, keep_shared=True)  # a backup that shares the log keeps its copy
         finally:
@@ -185,7 +186,7 @@ class WriteAheadLog:
         if not self._fh.closed:
             self._fh.flush()
             if self.sync:
-                os.fsync(self._fh.fileno())
+                durable.fsync(self._fh.fileno())
             self._fh.close()
 
     def reopen(self, path: str | os.PathLike[str]) -> None:
@@ -210,7 +211,7 @@ def _create_empty(path: Path, *, new_entry: bool = False) -> None:
     """Make ``path`` an empty file, durably; ``new_entry``: its directory entry is new, sync that too."""
     with open(path, "wb", opener=private_opener) as fh:
         fh.flush()
-        os.fsync(fh.fileno())
+        durable.fsync(fh.fileno())
     if new_entry and os.name != "nt":  # Windows cannot open a directory to sync it
         fsync_dir(path.parent)
 

@@ -32,6 +32,7 @@ from .codec import (
     encode_erase,
     encode_put,
 )
+from .durable import fsync
 from .sealed import read_sealed, write_sealed
 from .segment import Segment, SegmentWriter
 from .shred import free, fsync_dir
@@ -760,13 +761,13 @@ class LSMStore:
                 with open(tmp, "wb", opener=private_opener) as fh:
                     fh.write(raw[: raw.rfind(b"\n") + 1])  # nothing when the only line is torn
                     fh.flush()
-                    os.fsync(fh.fileno())
+                    fsync(fh.fileno())
                 os.replace(tmp, path)  # never cut in place: the old file may have other names
                 fsync_dir(self.dir)
         with open(path, "ab", opener=private_opener) as fh:
             fh.write("".join(f"{d} {s}\n" for d, s in entries.items()).encode("ascii"))
             fh.flush()
-            os.fsync(fh.fileno())
+            fsync(fh.fileno())
         self._journal_mark = self._journal_state()
 
     def ids_erased_by(self, journal: dict[str, Seq]) -> list[str]:

@@ -23,6 +23,7 @@ import numpy as np
 
 from ..errors import CorruptionError
 from ..util.fsmode import private_opener
+from .durable import fsync
 
 _MAGIC = b"ASEG"
 _HDR_LEN = struct.Struct("<4sI")
@@ -99,7 +100,7 @@ class SegmentWriter:
             fh.write(content)
             fh.write(_CRC.pack(zlib.crc32(content) & 0xFFFFFFFF))
             fh.flush()
-            os.fsync(fh.fileno())
+            fsync(fh.fileno())
         os.replace(tmp, self.path)
         return self.path
 
