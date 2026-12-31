@@ -286,7 +286,18 @@ impl Lvq8 {
                 unsafe { _mm_prefetch::<_MM_HINT_T0>((&raw const self.params[k]).cast::<i8>()) };
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        {
+            let k = key as usize;
+            if k < self.params.len() {
+                let code = self.codes[k * self.dim..].as_ptr();
+                for off in (0..self.dim).step_by(64) {
+                    prefetch_line(code.wrapping_add(off));
+                }
+                prefetch_line(&raw const self.params[k]);
+            }
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = key;
     }
 
@@ -560,6 +571,17 @@ impl QueryPrep {
                 Threshold { live: worst.is_finite(), worst, w: f64::INFINITY }
             }
         }
+    }
+}
+
+/// Ask for the cache line at `p` to be fetched: a hint, with no effect on any result. The x86-64 call sites use
+/// `_mm_prefetch`; AArch64 has no stable intrinsic for it.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn prefetch_line<T>(p: *const T) {
+    // SAFETY: `prfm` is a hint: it reads nothing the program can see and never faults, whatever the address is.
+    unsafe {
+        std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
     }
 }
 
@@ -845,6 +867,16 @@ mod tests {
             let bad = QueryPrep::new(&[f32::NAN, 0.0, 0.0, 0.0], metric);
             assert!(!lvq.skip(&bad, 2, &bad.threshold(-1e300)));
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_prefetch_hint_never_faults_whatever_the_address() {
+        let row = [1.0f32; 4];
+        prefetch_line(std::ptr::null::<u8>());
+        prefetch_line(std::ptr::dangling::<u64>());
+        prefetch_line(row.as_ptr().wrapping_add(1 << 30));
+        assert_eq!(row, [1.0; 4]);
     }
 
     #[test]

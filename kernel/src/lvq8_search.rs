@@ -131,6 +131,11 @@ fn search_layer_core_lvq8_with<const MODE: u8>(
                 visit[n as usize] = gen;
             }
         }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(&Reverse((_, next))) = candidates.peek() {
+            let list = &layer[next as usize];
+            crate::lvq8::prefetch_line(list.as_ptr());
+        }
         #[cfg(target_arch = "x86_64")]
         if let Some(&Reverse((_, next))) = candidates.peek() {
             use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
