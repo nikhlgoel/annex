@@ -84,7 +84,7 @@ class CountingGraph:
 
     def __init__(self, graph):
         self._graph = graph
-        self.calls = {"search": 0, "search_batch": 0}
+        self.calls = {"search": 0, "search_batch": 0, "search_batch_flat": 0}
 
     def __getattr__(self, name):
         attr = getattr(self._graph, name)
@@ -122,7 +122,7 @@ def test_search_many_is_one_kernel_call_and_equals_the_single_searches_on_a_grap
             assert batch.scores[i] == [h.score for h in res.hits]  # the same floats, not close ones
             assert batch.versions[i] == [h.version for h in res.hits]
         assert not deleted.intersection(i for row in batch.ids for i in row)
-    assert spy.calls == {"search": 0, "search_batch": 3}
+    assert spy.calls == {"search": 0, "search_batch": 0, "search_batch_flat": 3}
     db.close()
 
 

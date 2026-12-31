@@ -53,6 +53,8 @@ without changing the answer: the libraries that do it take per-node locks and gi
 - **Hard:** two graphs exist for the same data: the one `add` makes and the one `add_many` makes. Both are valid, both deterministic, and
   the second depends on how a caller splits its writes (the batch plan is a function of the nodes already present and the size of each
   call). A database reopened after being built by single upserts gets the bulk graph. Recall is the same; the neighbour lists are not.
+  (Since 2026-12-31 a reopened database loads the graph it saved, whichever of the two that is, and builds only when it cannot:
+  `docs/STORAGE.md`.)
 - **Cost accepted:** bulk-built graphs answered queries 2% to 6% slower in alternating runs, with the same degree and the same number of distances
   per query (RESULTS R51); the cause (memory layout of the neighbour lists) is not proven. Registered as L16.
 - **If reversed:** `add_many` on a kernel without `add_batch` adds one by one; `ANNEX_BUILD_THREADS=1` still plans in batches (the graph is the

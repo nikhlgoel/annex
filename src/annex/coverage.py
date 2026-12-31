@@ -20,12 +20,12 @@ construction. A graph is too, as long as its writes finish: layer 0 holds a span
 memory that was damaged.
 
 A write or an erasure that fails part-way is not repaired here: the collection then refuses writes, this one included, and
-reopening it builds a new graph from the store.
+reopening it makes a whole graph: the last one saved, brought up to date, or one built from the store.
 
 :func:`repair_graph` is the maintenance call for a collection that still takes writes: after a repair that was itself
 interrupted, or damage the check found. It joins the parts of the graph and inserts the rows that have no node. It is
 explicit and never automatic, because it changes links and draws new levels, so later inserts build a
-different graph than they would have. It lasts as long as the process: reopening rebuilds the graph from the store.
+different graph than they would have. A graph saved after it keeps them.
 """
 
 from __future__ import annotations
@@ -35,12 +35,13 @@ from collections import deque
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from .certify import FORMAT as CERTIFICATE_FORMAT
 from .certify import read_scope, scope_digest
 
 if TYPE_CHECKING:
     from .db import Collection
 
-FORMAT = "annex-coverage/1"
+FORMAT = "annex-coverage/2"  # 2: the digests of an annex-certificate/2 scope
 _SHOWN = 20
 
 
@@ -71,12 +72,12 @@ def _nodes(index: Any, keys: Iterable[int]) -> dict[int, int]:
     return out
 
 
-def _scan(col: Collection, items: list[tuple[int, Any]]) -> dict[str, Any]:
+def _scan(col: Collection, items: list[tuple[int, Any]], fmt: str) -> dict[str, Any]:
     index: Any = (
         col._index
     )  # a graph index has levels_of/neighbors/entry_point; the base class does not name them
     pairs = {key: (ver.doc_id, int(ver.born)) for key, ver in items}
-    visible_digest = scope_digest(list(pairs.values()))
+    visible_digest = scope_digest(list(pairs.values()), fmt)
     if not hasattr(
         index, "levels_of"
     ):  # flat or quantised scan: every row is read, there is no graph to miss
@@ -105,7 +106,7 @@ def _scan(col: Collection, items: list[tuple[int, Any]]) -> dict[str, Any]:
         "missing": [doc for doc, _ in missing[:_SHOWN]],
         "unreachable": [doc for doc, _ in unreachable[:_SHOWN]],
         "entry_point": entry,
-        "digest": scope_digest([pairs[key] for key in reached]),
+        "digest": scope_digest([pairs[key] for key in reached], fmt),
         "scope_digest": visible_digest,
     }
 
@@ -182,12 +183,16 @@ def repair_graph(col: Collection, max_rounds: int = 5) -> dict[str, Any]:
         }
 
 
-def graph_coverage(col: Collection, snapshot: int | None = None) -> dict[str, Any]:
+def graph_coverage(
+    col: Collection, snapshot: int | None = None, *, certificate_format: str = CERTIFICATE_FORMAT
+) -> dict[str, Any]:
     """Check that the graph covers every row visible now (see the module docstring).
 
     The walk over the graph runs without the collection lock. If it finds anything wrong, the check is repeated under the
     lock, where no write can be half done, and only that second answer is reported: a healthy collection never holds the
     lock for the walk, and an unhealthy one is not reported on a race.
+
+    ``certificate_format`` picks whose definition of the scope digest the two digests follow.
 
     ``snapshot`` names a sequence the caller already pins (a recall report measures and checks coverage on one snapshot);
     without it the check pins the current one."""
@@ -195,13 +200,13 @@ def graph_coverage(col: Collection, snapshot: int | None = None) -> dict[str, An
         seq = (
             int(snapshot) if snapshot is not None else int(stack.enter_context(col.snapshot()).seq)
         )
-        found = read_scope(col, seq, lambda items: _scan(col, items))
+        found = read_scope(col, seq, lambda items: _scan(col, items, certificate_format))
         if found["reachable"] != found["rows"]:
             with col._lock:
                 items = [
                     (key, ver) for key, ver in col._versions.items() if ver.born <= seq < ver.dead
                 ]
-                found = _scan(col, items)
+                found = _scan(col, items, certificate_format)
     ok = found["reachable"] == found["rows"] and found["digest"] == found["scope_digest"]
     return {
         "format": FORMAT,

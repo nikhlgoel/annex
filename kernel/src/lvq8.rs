@@ -149,6 +149,9 @@ pub struct RowParams {
     pub eps: f64,
     /// L2: `<= ||x_hat||^2`. Cosine and dot: `>= ||x||_2`.
     pub aux: f64,
+    /// Cosine: `(||x_hat||^2 - ||x||^2) / 2`, for the code walk's estimate only; 0 otherwise. Without it the error of
+    /// `1 - q . x_hat` grows with `eps`, not with `eps` times the distance, and reorders near rows.
+    pub tilt: f64,
 }
 
 /// Counters of a search with the skip.
@@ -160,6 +163,18 @@ pub struct SkipStats {
     pub skipped: u64,
     /// Evaluations made while the result set was not yet full, where no skip is allowed.
     pub not_full: u64,
+}
+
+/// A code whose squared error is above this share of the squared distance is not walked by.
+const COARSE: f64 = 0.01;
+
+/// `eps * eps` for the walk's guard, never a subnormal. A row that is stored exactly has an `eps` of about 2e-162, not
+/// zero (`next_up` of zero, then of its root), and an x86 core spends over a hundred cycles producing its square: on
+/// whole-number data, where every row is exact, that was a quarter of the walk. The floor is below any real error.
+#[inline(always)]
+fn squared_error(eps: f64) -> f64 {
+    let e = eps.max(1e-150);
+    e * e
 }
 
 /// The 8-bit copy of a matrix, for one metric.
@@ -275,6 +290,48 @@ impl Lvq8 {
         let _ = key;
     }
 
+    /// Whether [`Lvq8::estimate`] means anything: every row and the query are finite.
+    pub fn can_estimate(&self, prep: &QueryPrep) -> bool {
+        self.all_finite && prep.ok
+    }
+
+    /// An estimate of the canonical distance from the codes alone, for ordering a walk. An exact integer dot product
+    /// and a few f64 operations in a fixed order, so every CPU gets the same bits; the answers are rescored.
+    #[inline]
+    pub fn estimate(&self, prep: &QueryPrep, key: u32) -> f64 {
+        let p = &self.params[key as usize];
+        let dot = p.a * prep.sq + (p.step * prep.s) * f64::from(dot_codes(&prep.k, self.code(key)));
+        match prep.metric {
+            Metric::L2 => prep.q2_lo + p.aux - 2.0 * dot,
+            Metric::Cosine => 1.0 - dot + p.tilt,
+            Metric::Dot => -dot,
+        }
+    }
+
+    /// What a walk goes by for row `key`: the estimate, or `None` when the code is too coarse beside the distance it
+    /// stands for (a row whose values span far more than what sets it apart, such as a latitude beside a longitude, or
+    /// a forgotten row, `eps = inf`). The walk then computes that one distance exactly.
+    #[inline]
+    pub fn walk_estimate(&self, prep: &QueryPrep, key: u32) -> Option<f64> {
+        let (est, fine) = self.walk_value(prep, key);
+        fine.then_some(est)
+    }
+
+    /// [`Lvq8::walk_estimate`] without the branch: the estimate, and whether the walk may go by it.
+    #[inline]
+    pub fn walk_value(&self, prep: &QueryPrep, key: u32) -> (f64, bool) {
+        let p = &self.params[key as usize];
+        let est = self.estimate(prep, key);
+        // the estimate takes q . x_hat as `a sum q + step s (k . code)`: it leaves out step (r . code), about step * `off`
+        let (rows, query) = (squared_error(p.eps), p.step * prep.off);
+        let (err, scale) = match prep.metric {
+            Metric::L2 => (rows + 2.0 * query, est),
+            Metric::Cosine => (rows + 2.0 * query, 2.0 * est), // the squared distance of the unit vectors
+            Metric::Dot => (rows + query, p.aux * p.aux),
+        };
+        (est, err < COARSE * scale) // false for a NaN, a negative estimate and a forgotten row (inf < inf)
+    }
+
     /// Whether the canonical distance from the prepared query to row `key` is certainly `>= thr.worst`, so that the
     /// beam search, which rejects a neighbour when its distance is `>= worst`, would reject it. Never true on a NaN.
     #[inline]
@@ -326,6 +383,7 @@ fn encode_row(x: &[f32], code: &mut [u8], metric: Metric, m: Margins) -> RowPara
         step: 1.0,
         eps: f64::INFINITY,
         aux: if metric == Metric::L2 { 0.0 } else { f64::INFINITY },
+        tilt: 0.0,
     };
     code.fill(0);
     if x.iter().any(|v| !v.is_finite()) {
@@ -374,7 +432,8 @@ fn encode_row(x: &[f32], code: &mut [u8], metric: Metric, m: Margins) -> RowPara
         // B4: ||x||^2 <= x2 / (1 - u)^(d - 1) (squares of f32 are exact in f64).
         Metric::Cosine | Metric::Dot => up(inflate(x2, d, m).sqrt(), m),
     };
-    RowParams { a, step, eps, aux }
+    let tilt = if metric == Metric::Cosine { 0.5 * (r0 - x2) } else { 0.0 };
+    RowParams { a, step, eps, aux, tilt }
 }
 
 /// The largest `|k_i|` for `d` dimensions: `d * K * 255 < 2^31`, so the exact sum of `k_i c_i` fits an i32.
@@ -398,6 +457,9 @@ pub struct QueryPrep {
     esq: f64,
     /// `>= 255 * sum max(r_i, 0)`.
     c3: f64,
+    /// The most `|r . code|` can be, codes being 0 to 255: for the code walk's guard only. No typical-case estimate:
+    /// on data in whole steps the rounding errors line up with the codes of the near rows, so they do not cancel.
+    off: f64,
     /// L2: `<= ||q||^2`.
     q2_lo: f64,
     /// Cosine, dot: `>= ||q||_2`.
@@ -435,6 +497,7 @@ impl QueryPrep {
             sq: 0.0,
             esq: 0.0,
             c3: 0.0,
+            off: 0.0,
             q2_lo: 0.0,
             nq: 0.0,
             gnq: 0.0,
@@ -452,6 +515,7 @@ impl QueryPrep {
             s *= 2.0;
         }
         let (mut sq, mut a1, mut q2, mut rp) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut rs = 0.0f64;
         for (ki, &v) in p.k.iter_mut().zip(q) {
             let qv = f64::from(v);
             let kv = (qv / s).round().clamp(-kf, kf);
@@ -459,6 +523,7 @@ impl QueryPrep {
             // Q3: r_i = q_i - s k_i, with s k_i exact; the subtraction is rounded at most once.
             let r = qv - s * kv;
             rp += r.max(0.0);
+            rs += r;
             sq += qv;
             a1 += qv.abs();
             q2 += qv * qv;
@@ -469,6 +534,8 @@ impl QueryPrep {
         p.esq = if m.gamma { up(inflate(a1, d, m) * (d as f64 * ULP1), m) } else { 0.0 };
         // Q3: sum max(r_i, 0) <= rp / (1 - u)^d (one rounding per r_i, d - 1 additions of non-negative terms).
         p.c3 = up(255.0 * inflate(rp, d, m), m);
+        // codes are not negative: at most the positive part of r, or the negative one, adds up
+        p.off = 255.0 * rp.max(rp - rs);
         // Q5: ||q||^2 between q2 (1 - u)^(d-1) and q2 / (1 - u)^(d-1) (squares of f32 are exact in f64).
         p.q2_lo = deflate(q2, d, m);
         p.nq = up(inflate(q2, d, m).sqrt(), m);
@@ -526,7 +593,11 @@ pub fn dot_codes_scalar(k: &[i16], c: &[u8]) -> i32 {
 #[cfg(target_arch = "x86_64")]
 fn use_avx2() -> bool {
     static CHOICE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CHOICE.get_or_init(|| is_x86_feature_detected!("avx2"))
+    *CHOICE.get_or_init(|| {
+        // ``ANNEX_KERNEL_ISA=scalar`` asks for the reference: these codes decide answers in the code walk
+        use crate::simd::{selected_isa, Isa};
+        matches!(selected_isa(), Isa::Avx2 | Isa::Avx512) && is_x86_feature_detected!("avx2")
+    })
 }
 
 /// AVX2 form of [`dot_codes`]: 16 codes widened to i16, `vpmaddwd` (pairs summed to i32, at most
@@ -725,6 +796,24 @@ mod tests {
     }
 
     #[test]
+    fn the_guard_of_an_exactly_stored_row_is_not_subnormal_arithmetic() {
+        let grid: Vec<f32> = vec![0.0, 212.0, 7.0, 3.0];
+        let codes = Lvq8::build(&grid, 4, Metric::L2);
+        assert!(codes.params[0].eps < 1e-100, "the row is stored exactly");
+        assert!(squared_error(codes.params[0].eps).is_normal());
+    }
+
+    #[test]
+    fn a_walk_never_goes_by_the_code_of_an_unusable_row() {
+        let rows: Vec<f32> = vec![1.0, 2.0, f32::INFINITY, 4.0];
+        let prep_of = |m| QueryPrep::new(&[1.0_f32, 2.0], m);
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let codes = Lvq8::build(&rows, 2, metric);
+            assert!(codes.walk_estimate(&prep_of(metric), 1).is_none());
+        }
+    }
+
+    #[test]
     fn grid_rows_are_encoded_exactly_and_constant_rows_have_no_error() {
         let dim = 16;
         let mut rows: Vec<f32> = (0..dim).map(|j| (8_388_608 + 3 * j) as f32).collect();
@@ -794,6 +883,65 @@ mod tests {
         for v in [0.0, 1e-310, 1.0, 3.7e200] {
             assert!(inflate(v, 10, m) >= v * (1.0 + 10.0 * U));
             assert!(deflate(v, 10, m) <= v * (1.0 - 10.0 * U));
+        }
+    }
+
+    #[test]
+    fn a_walk_computes_exactly_what_the_code_is_too_coarse_for() {
+        // row 0 is plain, row 1 carries one value that dwarfs the rest, row 2 is about to be overwritten
+        let data: Vec<f32> = vec![0.1, 0.9, 0.3, 0.7, 1000.0, 0.9, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6];
+        let mut codes = Lvq8::build(&data, 4, Metric::L2);
+        codes.forget_row(2);
+        let q = [0.9f32, 0.1, 0.7, 0.3];
+        let prep = QueryPrep::new(&q, Metric::L2);
+        assert!(codes.walk_estimate(&prep, 0).is_some());
+        assert!(codes.walk_estimate(&prep, 2).is_none(), "a forgotten row has no estimate");
+        let near = [999.0f32, 0.9, 0.3, 0.7];
+        let prep = QueryPrep::new(&near, Metric::L2);
+        assert!(codes.walk_estimate(&prep, 1).is_none(), "a step of 4 cannot tell rows 1 apart");
+
+        // a row that sits on its code grid is stored exactly, but the query's own rounding still moves its estimate
+        let grid: Vec<f32> = vec![49.0, 2.5, 48.9, 2.4];
+        let codes = Lvq8::build(&grid, 2, Metric::L2);
+        let prep = QueryPrep::new(&[48.901_f32, 2.401], Metric::L2);
+        assert!(
+            codes.walk_estimate(&prep, 0).is_none(),
+            "the query's rounding is larger than the distance"
+        );
+    }
+
+    #[test]
+    fn what_a_walk_goes_by_is_within_a_quarter_of_the_distance() {
+        let mut seed = 7u64;
+        let mut unit = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for (dim, step, offset) in
+            [(48usize, 1.0f32, 1000.0f32), (32, 0.01, 100.0), (96, 0.1, 1000.0), (64, 1e-3, 0.0)]
+        {
+            for metric in [Metric::L2, Metric::Cosine] {
+                let mut data: Vec<f32> =
+                    (0..400 * dim).map(|_| (unit() * 12.0 - 6.0).floor() * step + offset).collect();
+                if metric == Metric::Cosine {
+                    for row in data.chunks_mut(dim) {
+                        let norm = row.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>().sqrt();
+                        row.iter_mut().for_each(|v| *v = (f64::from(*v) / norm) as f32);
+                    }
+                }
+                let codes = Lvq8::build(&data, dim, metric);
+                for q in data.chunks(dim).take(20) {
+                    let prep = QueryPrep::new(q, metric);
+                    for (key, row) in data.chunks(dim).enumerate() {
+                        let Some(est) = codes.walk_estimate(&prep, key as u32) else { continue };
+                        let true_dist = canon_distance(q, row, metric);
+                        assert!(
+                            (est - true_dist).abs() <= 0.25 * true_dist.abs() + 2e-7,
+                            "{metric:?} dim {dim} step {step} row {key}: {est} for {true_dist}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

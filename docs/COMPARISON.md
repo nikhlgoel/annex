@@ -87,9 +87,10 @@ scores whose last bits depend on the CPU.
 The speed of a bare graph index is not the project's goal; the comparison above is the price paid for the following, none of
 which those two index libraries set out to do (each item points to where it is specified or measured):
 
-- **Identical results everywhere.** One canonical score definition; the graph built from it is the same graph on every backend and CPU
-  (a graph digest equal under the AVX2 and the scalar kernel, RESULTS R25); the Python graph is the specification the native graph must
-  match neighbour list for neighbour list (ADR 0009, 22 differential tests).
+- **Identical scores everywhere.** One canonical score definition; the same writes in the same order build the same graph on every backend
+  and CPU (a graph digest equal under the AVX2 and the scalar kernel, RESULTS R25); the Python graph is the specification the native graph
+  must match neighbour list for neighbour list (ADR 0009, 22 differential tests). The graph of a reopened database depends on its history
+  (`docs/STORAGE.md`), so two copies can differ in an approximate answer, never in a score or in an exact or certified answer.
 - **A planner that explains itself.** Each search chooses between an exact scan and a graph walk from measured selectivity, and returns
   the plan and the reason (`SearchResult.plan`); it was refitted on a measured grid and is right in 20 of 20 probed cases
   (RESULTS R30).

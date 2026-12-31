@@ -37,6 +37,7 @@ import numpy as np
 from .certify import (
     CANONICAL,
     FORMAT,
+    FORMATS,
     CertifiedRows,
     _verify,
     bundle_vector,
@@ -333,7 +334,7 @@ def verify_hybrid(
         checks.append((name, bool(ok), detail))
         return bool(ok)
 
-    if not check("format", cert.get("format") == FORMAT and cert.get("claim") == "exact_hybrid"):
+    if not check("format", cert.get("format") in FORMATS and cert.get("claim") == "exact_hybrid"):
         return report
     if not check("canonical definition", cert.get("canonical") == CANONICAL):
         return report
@@ -373,7 +374,7 @@ def verify_hybrid(
     check(
         "corpus size and digest",
         len(corpus) == corpus_rows
-        and scope_digest([(d, b) for d, b, _ in corpus]) == lex["corpus"]["digest"],
+        and scope_digest([(d, b) for d, b, _ in corpus], cert["format"]) == lex["corpus"]["digest"],
         f"{len(corpus)} rows now, {corpus_rows} certified",
     )
     check(
@@ -390,7 +391,8 @@ def verify_hybrid(
         )
     check(
         "candidates are the corpus rows that pass the filter",
-        len(cands) == cand_rows and scope_digest(cands) == lex["candidates"]["digest"],
+        len(cands) == cand_rows
+        and scope_digest(cands, cert["format"]) == lex["candidates"]["digest"],
     )
 
     # the lexical stage, from the texts alone
@@ -425,6 +427,9 @@ def verify_hybrid(
         return report
     if dense_cert is not None and dense_cert.get("numbering") != cert.get("numbering"):
         check("the dense stage is numbered as the claim is", False)
+        return report
+    if dense_cert is not None and dense_cert.get("format") != cert["format"]:
+        check("the dense stage has the claim's format", False)
         return report
     if dense_cert is not None:
         sub: list[tuple[str, bool, str]] = []

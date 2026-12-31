@@ -15,9 +15,10 @@ result can never differ from an unindexed scan.
 from __future__ import annotations
 
 import bisect
+import operator
 import threading
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -37,12 +38,39 @@ def _value(meta: Metadata, path: str) -> Any:
 
 
 _KEY_MAX = 1 << 62
+_KEY_OF_PAIR = operator.itemgetter(1)
+_R = TypeVar("_R")
 
 
 def _numeric(v: Any) -> bool:
     return (
         isinstance(v, (int, float)) and v == v
     )  # bool counts: ``True < 2`` is true in the predicate
+
+
+def intersect_sorted(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The keys in both of two ascending arrays of distinct keys, ascending."""
+    if a.size > b.size:
+        a, b = b, a
+    if not a.size:
+        return a
+    at = b.searchsorted(a)
+    at[at == b.size] = 0
+    return a[b[at] == a]
+
+
+def _with_key(arr: np.ndarray, key: int) -> np.ndarray:
+    """Ascending ``arr`` with ``key``. A new key is above every other, so it goes into spare room behind the array
+    (doubled when used up) instead of into a copy of it; a reader's shorter view of the buffer stays as it was."""
+    size = arr.size
+    if size and key < arr[size - 1]:
+        return np.insert(arr, arr.searchsorted(key), key)
+    buf = arr.base
+    if buf is None or buf.size == size:
+        buf = np.empty(max(8, 2 * size), dtype=np.int64)
+        buf[:size] = arr
+    buf[size] = key
+    return buf[: size + 1]
 
 
 def _hashable(v: Any) -> bool:
@@ -80,6 +108,10 @@ class PayloadIndex:
         # the keys of ``_sorted[field]`` in the same order, as an array, for the fields a broad range filter has asked
         # about; kept in step by ``add`` and ``remove`` (an O(n) copy per write, only for those fields)
         self._key_arrays: dict[str, np.ndarray] = {}
+        #: ``field -> value -> the bucket's keys, ascending``, for the values a query has asked about. ``add`` replaces
+        #: the array and never changes what a reader may hold (:func:`_with_key`); ``remove`` drops it, since vacuum
+        #: removes keys by the thousand and the next query makes it once
+        self._postings: dict[str, dict[Any, np.ndarray]] = {}
 
     def has(self, field: str) -> bool:
         return field in self._fields
@@ -178,7 +210,8 @@ class PayloadIndex:
         """The keys of the versions whose ``field`` lies in ``bounds``, as an array (unordered by key).
 
         Builds the array of the field's keys on first use, O(n) in Python; ``build=False`` returns ``None`` instead of
-        building it. The caller must hold the collection lock, so that a write cannot move the list under the slice.
+        building it. The caller must hold the collection lock, so that a write cannot move the list under the slice, or
+        check ``_mutations`` around the call (:meth:`_range_part`).
         """
         pairs, start, stop = self._span(field, bounds)
         arr = self._key_arrays.get(field)
@@ -188,6 +221,25 @@ class PayloadIndex:
             arr = np.fromiter((k for _, k in pairs), dtype=np.int64, count=len(pairs))
             self._key_arrays[field] = arr
         return arr[start:stop]
+
+    def range_postings(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
+        """:meth:`range_keys` as an ascending array."""
+        seen = self._mutations
+        if not seen & 1:  # as in `range_keys`
+            part = self._range_part(field, bounds)
+            if self._mutations == seen:
+                return np.sort(part)
+        with self._lock:
+            return np.sort(self._range_part(field, bounds))
+
+    def _range_part(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
+        # The key array is used where a broad filter has made it, never made here: every write and every vacuumed key
+        # would then copy it, which costs writers more than reading the keys off the list costs this query.
+        part = self.range_key_array(field, bounds, build=False)
+        if part is None:
+            pairs, start, stop = self._span(field, bounds)
+            part = np.fromiter(map(_KEY_OF_PAIR, pairs[start:stop]), dtype=np.int64)
+        return part
 
     def add(self, key: int, meta: Metadata) -> None:
         self._mutations += 1
@@ -209,6 +261,9 @@ class PayloadIndex:
             v = _value(meta, field)
             if v is not _MISSING and _hashable(v):
                 lists.setdefault(v, set()).add(key)
+                cached = self._postings.get(field)
+                if cached is not None and (arr := cached.get(v)) is not None:
+                    cached[v] = _with_key(arr, key)
 
     def remove(self, key: int, meta: Metadata) -> None:
         self._mutations += 1
@@ -236,6 +291,8 @@ class PayloadIndex:
                 bucket.discard(key)
                 if not bucket:
                     del lists[v]
+                if field in self._postings:
+                    self._postings[field].pop(v, None)
 
     def lookup(self, field: str, values: Iterable[Any]) -> set[int] | None:
         """Keys whose ``field`` equals any of ``values``; ``None`` if unusable."""
@@ -249,8 +306,48 @@ class PayloadIndex:
             out |= lists.get(v, set())
         return out
 
+    def postings(self, field: str, values: Iterable[Any]) -> np.ndarray | None:
+        """:meth:`lookup` as an ascending array (not to be written to); ``None`` if unusable."""
+        lists = self._fields.get(field)
+        if lists is None:
+            return None
+        values = tuple(values)
+        if not all(map(_hashable, values)):
+            return None
+        cached = self._postings.setdefault(field, {})
+        found = []
+        for v in dict.fromkeys(values):  # ``1`` and ``True`` name one bucket: take it once
+            arr = cached.get(v)
+            if arr is None:
+                with self._lock:  # a writer must not change the set while it is copied
+                    bucket = lists.get(v)
+                    if bucket is None:
+                        continue
+                    arr = np.fromiter(bucket, dtype=np.int64, count=len(bucket))
+                    arr.sort()
+                    cached[v] = arr
+            found.append(arr)
+        if len(found) == 1:
+            return found[0]
+        if not found:
+            return np.empty(0, dtype=np.int64)
+        return np.sort(np.concatenate(found))  # the buckets of a field are disjoint
+
+    def one_state(self, read: Callable[[], _R]) -> _R:
+        """What ``read`` answers from one state of the index, though it reads several lists: without the lock when no
+        write ran meanwhile (as in :meth:`range_keys`), else again, at last under it."""
+        for _ in range(3):
+            seen = self._mutations
+            if not seen & 1:
+                result = read()
+                if self._mutations == seen:
+                    return result
+        with self._lock:
+            return read()
+
     def clear(self) -> None:
         self._fields.clear()
         self._refused.clear()
         self._sorted.clear()
         self._key_arrays.clear()
+        self._postings.clear()

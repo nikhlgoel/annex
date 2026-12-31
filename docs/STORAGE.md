@@ -9,6 +9,7 @@
 │   └── data/
 │       ├── MANIFEST.json        # segment list + last sequence number
 │       ├── wal.log              # append-only write-ahead log
+│       ├── graph.agrf           # saved HNSW graph, a cache (1,000 rows or more)
 │       └── seg-000000-*.aseg    # immutable segments
 └── .import-staging/             # only while an atomic import builds a new collection
 ```
@@ -49,6 +50,23 @@ CRC32 of the vector block. Entries are one JSON object per line
 (`-1` for a tombstone). Segments are written to `*.tmp`, `fsync`-ed, then
 `os.replace`-d — atomic on POSIX.
 
+## Saved graph
+
+```
+"ANNEXGR1" | u32 header-length | header-json | 32-byte code | columns
+```
+
+The columns are little-endian arrays: per row the sequence number (`0` if its record was replaced or deleted), an
+8-byte keyed digest of its vector, the row that carries it, its level and its parent; then the length of every
+neighbour list and the lists. There are no vectors, ids or text in it. The code covers what
+precedes it, with a BLAKE2b keyed with a secret kept outside the database (`SECURITY.md`); the header holds the length
+of every column and a BLAKE2b digest of them all.
+
+It is written when a collection is closed, if rows were added since the last save or were taken out at the open, and after
+an open or a write once a quarter more rows (at least 1,000) have been added since the last save. It goes to `graph.agrf.tmp`, is `fsync`-ed and then replaces the old file, which is
+removed first: a crash in between costs a build, never data. A save that fails removes what it wrote and is tried again
+when the collection is closed or has grown by another quarter. Product-quantised collections have no such file.
+
 ## Durability guarantees
 
 | Guarantee | Mechanism |
@@ -81,5 +99,15 @@ hidden by that tombstone.
 5. A transaction's frames are applied only if its `TXN_COMMIT` follows. A log that ends in frames without one is
    replaced before anything else is written (the committed records are flushed to a segment first), so a later
    commit marker cannot commit them.
-6. The collection rebuilds its ANN index, BM25 index and MVCC tables from the
-   recovered records, deterministically.
+6. The collection rebuilds its BM25 index and MVCC tables from the recovered
+   records, deterministically. Its HNSW graph is loaded from `graph.agrf` if the
+   file is authentic, has the collection's parameters, predates no erasure and
+   matches the recovered records: rows whose record is gone are taken out, newer
+   records are inserted. Otherwise the graph is built from the records, also
+   deterministically. It is built, too, when more rows have left it since the
+   last build than half of those that stay.
+
+A loaded graph is the one the process had when it saved, which need not be the
+one a build gives. Scores, exact answers and certified answers do not depend on
+it; an approximate search may return other near neighbours than a copy of the
+database that built its graph.

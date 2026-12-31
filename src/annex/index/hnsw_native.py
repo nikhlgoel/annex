@@ -27,9 +27,14 @@ import numpy as np
 from .. import kernel
 from ..config import HNSWConfig
 from ..errors import IndexError_
+from ..types import Metric
 from .base import Predicate, VectorIndex
 from .hnsw import BATCH_MAX, BATCH_SHARE, FILTER_MODES
+from .saved import MAX_LEVEL, SavedGraph
 from .space import ExactSpace
+
+#: the fewest dimensions the code walk is used at
+WALK_MIN_DIM = 32
 
 
 class NativeHNSWIndex(VectorIndex):
@@ -63,6 +68,7 @@ class NativeHNSWIndex(VectorIndex):
             self.cfg.m_max0,
             self.cfg.ef_construction,
         )
+        self._walk = False
         self._codes = self._enable_codes()
 
     # ------------------------------------------------------------------ properties
@@ -102,9 +108,23 @@ class NativeHNSWIndex(VectorIndex):
     def _enable_codes(self) -> bool:
         """S5, opt-in with ``ANNEX_S5=1`` and a kernel built with the ``s5`` feature: keep an 8-bit copy of the vectors so
         the walk can skip exact distances that cannot change the answer. Results are identical with it on or off."""
-        if os.environ.get("ANNEX_S5") != "1" or not hasattr(self._graph, "forget_code"):
+        # The code walk (``ANNEX_WALK=codes``) only where it keeps recall: 8-bit codes order L2 and cosine rows of 32 or
+        # more dimensions well; below that, and for dot products of rows of any length, they can lead the walk astray
+        walk = (
+            os.environ.get("ANNEX_WALK") == "codes"
+            and hasattr(self._graph, "set_walk_codes")
+            and self.space.metric is not Metric.DOT
+            and self.space.dim >= WALK_MIN_DIM
+        )
+        if not walk and (
+            os.environ.get("ANNEX_S5") != "1" or not hasattr(self._graph, "forget_code")
+        ):
             return False
-        return bool(self._graph.enable_codes(self.space.data))
+        enabled = bool(self._graph.enable_codes(self.space.data))
+        if enabled and walk:
+            self._graph.set_walk_codes(True)
+        self._walk = enabled and walk
+        return enabled
 
     @contextlib.contextmanager
     def _writing_rows(self):
@@ -203,6 +223,38 @@ class NativeHNSWIndex(VectorIndex):
             raise
         self.space.wipe(key)
 
+    # ------------------------------------------------------------------ saving and loading
+    def dump(self) -> SavedGraph:
+        """The graph as flat arrays, one row for each key up to the highest one written."""
+        if not kernel.HAS_SAVED_GRAPH or not 0 <= self.max_level <= MAX_LEVEL:
+            raise IndexError_("this graph has no saved form")
+        return SavedGraph(*self._graph.dump(self.space.count))
+
+    def load(
+        self, saved: SavedGraph, gone: np.ndarray, vectors: np.ndarray, *, threads: int = 0
+    ) -> None:
+        """Fill this empty index with a saved graph, without the rows of ``gone``: see :meth:`HNSWIndex.load`, whose
+        graph this is, for every number of ``threads``."""
+        if self.entry_point is not None:
+            raise IndexError_("a saved graph is loaded into an empty index with exact vectors")
+        if threads == 0:
+            threads = int(os.environ.get("ANNEX_BUILD_THREADS", "0") or 0)
+        with self._writing_rows():
+            self.space.set_many(np.arange(len(vectors)), vectors)
+            self._graph.load(
+                self.space.data,
+                saved.carrier,
+                saved.level,
+                saved.parent,
+                saved.degree,
+                saved.links,
+                saved.entry,
+                np.ascontiguousarray(gone),
+                threads,
+            )
+        for _ in range(saved.rows):  # later rows go on drawing levels where the saved ones ended
+            self._random_level()
+
     # ------------------------------------------------------------------ search
     def search(
         self,
@@ -237,7 +289,7 @@ class NativeHNSWIndex(VectorIndex):
             except IndexError as exc:
                 if "outside the matrix" not in str(exc) or attempt == 15:
                     raise
-        return [(int(key), float(d)) for key, d in found]
+        return found  # already plain (int, float) pairs
 
     def search_batch(
         self,
@@ -263,17 +315,45 @@ class NativeHNSWIndex(VectorIndex):
             return [[] for _ in range(len(queries))]
         ef = max(ef or self.cfg.ef_search, k)
         acorn = filter_mode == "acorn" and allow is not None
+        return self._walk_batch(self._graph.search_batch, queries, k, ef, mask, acorn, threads)
+
+    def search_batch_flat(
+        self,
+        queries: np.ndarray,
+        k: int,
+        *,
+        ef: int | None = None,
+        allow: Predicate | None = None,
+        filter_mode: str = "traverse",
+        threads: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        mask = getattr(allow, "mask", None) if allow is not None else None
+        if (
+            not kernel.HAS_FLAT_BATCH
+            or filter_mode not in FILTER_MODES
+            or (allow is not None and mask is None)
+            or k <= 0
+            or self._graph.entry_point is None
+        ):  # the cases the kernel call does not take, and an older kernel
+            return super().search_batch_flat(
+                queries, k, ef=ef, allow=allow, filter_mode=filter_mode, threads=threads
+            )
+        queries = np.ascontiguousarray(queries, dtype=np.float32).reshape(-1, self.space.dim)
+        ef = max(ef or self.cfg.ef_search, k)
+        acorn = filter_mode == "acorn" and allow is not None
+        walk = self._graph.search_batch_flat
+        return self._walk_batch(walk, queries, k, ef, mask, acorn, threads)
+
+    def _walk_batch(self, walk, queries: np.ndarray, *args):
         # a writer can add a row this view of the matrix lacks: see ``search``
         for attempt in range(16):
             try:
-                found = self._graph.search_batch(
-                    self.space.data, queries, k, ef, mask, acorn, threads
-                )
+                found = walk(self.space.data, queries, *args)
                 break
             except IndexError as exc:
                 if "outside the matrix" not in str(exc) or attempt == 15:
                     raise
-        return [[(int(key), float(d)) for key, d in row] for row in found]
+        return found
 
     # ------------------------------------------------------------------
     def stats(self) -> dict:
@@ -292,5 +372,6 @@ class NativeHNSWIndex(VectorIndex):
             "m": self.cfg.m,
             "native_graph": True,
             "traversal_codes": self._codes,
+            "walk_codes": self._codes and self._walk,
             "codes_skipped": int(self._graph.codes_skipped) if self._codes else 0,
         }

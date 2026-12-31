@@ -332,7 +332,7 @@ mod tests {
         let layer: Vec<Vec<u32>> = vec![vec![], vec![2, 2, 3, 0], vec![], vec![2]];
         let deleted = vec![false; 4];
         let entries = [(1.0f64, 1u32)];
-        let rows = Rows { data, dim: 1, metric };
+        let rows = Rows { data, dim: 1, metric, coded: None };
         let lvq = Lvq8::build(data, 1, metric);
         let prep = QueryPrep::new(q, metric);
         let (mut va, mut vb) = (Visits::new(), Visits::new());
@@ -403,7 +403,7 @@ mod tests {
             let row = &data[e as usize * dim..(e as usize + 1) * dim];
             let entries = [(crate::core::canon_distance(&q, row, metric), e)];
             let ef = 1 + rng.below(3) as usize;
-            let rows = Rows { data: &data, dim, metric };
+            let rows = Rows { data: &data, dim, metric, coded: None };
             let lvq = Lvq8::build(&data, dim, metric);
             assert!(!lvq.all_finite());
             let prep = QueryPrep::new(&q, metric);

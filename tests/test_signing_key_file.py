@@ -56,3 +56,13 @@ def test_a_key_readable_by_others_is_refused_and_a_new_key_is_private(tmp_path):
     os.chmod(path, 0o644)
     with pytest.raises(ConfigError):
         load_or_create(path)
+
+
+def test_a_new_key_is_on_the_disk_before_it_is_used(tmp_path, monkeypatch):
+    """Without that, a power cut leaves an empty file under the name, and an empty file is not a key."""
+    synced = set()
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.add(os.fstat(fd).st_ino), real(fd)))
+    load_or_create(tmp_path / "key")
+    assert (tmp_path / "key").stat().st_ino in synced
+    assert os.name == "nt" or tmp_path.stat().st_ino in synced

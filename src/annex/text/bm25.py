@@ -12,25 +12,35 @@ only the affected postings lists.
 **Statistics follow the live documents, not the write history.** A document that has been superseded or deleted
 stays in the postings (an older snapshot may still read it) but, once :meth:`uncount` has been called for it, no
 longer contributes to ``N``, ``avgdl`` or ``df``. A live document therefore scores the same whether the index was
-built fresh, grew through many updates, or was reopened (R44). A reader at an older snapshot passes ``universe``, the
-keys visible there, and gets the statistics of exactly that set.
+built fresh, grew through many updates, or was reopened (R44).
+
+**Statistics of a snapshot do not cost the documents in it.** The index keeps what committed writes added to the counters
+(:meth:`commit`), and :meth:`statistics_at` takes the writes after the snapshot, and the one being applied, off the running
+counters. Writes with no reader between them share one delta, so the history holds at most one per open snapshot and two
+more, however many writes there were. Where it does not reach, the caller passes ``universe``, the keys visible at the
+snapshot, and gets the statistics by counting that set.
 
 **Readers take no lock.** A writer (which holds its collection's lock) may add or drop postings while a search runs,
 so no read path iterates a dictionary a writer resizes: a postings list is copied (one C-level copy) before it is
 walked. The running counters (``N``, the lengths, ``df``) change together under a lock of the index's own, held for one
 document's bookkeeping, so :meth:`idf` and :meth:`statistics` never mix the counters of two states. That makes them the
 statistics of *some* moment, not of the caller's: a write of many documents passes through many moments. The collection
-therefore reads them under its own lock (:meth:`statistics`) and passes them to :meth:`search`, or passes ``universe``.
+therefore asks for those of its snapshot (:meth:`statistics_at`) and passes them to :meth:`search`.
 """
 
 from __future__ import annotations
 
 import math
 import threading
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 
+from ..mvcc import INF
 from .tokenizer import Tokenizer
+
+#: what writes added to the counters, per group: ``([documents, total length], df per term)``
+_Delta = dict[str | None, tuple[list[int], dict[str, int]]]
 
 
 class BM25Index:
@@ -63,6 +73,12 @@ class BM25Index:
         self._group_docs: dict[str | None, int] = {}
         self._group_len: dict[str | None, int] = {}
         self._group_df: dict[str | None, Counter[str]] = {}
+        # committed writes, oldest first, as (first sequence, last sequence, delta); the write being applied; the last
+        # committed sequence; and the oldest sequence the history still reaches
+        self._history: list[tuple[int, int, _Delta]] = []
+        self._open: _Delta = {}
+        self._seq = 0
+        self._floor = 0
 
     # ------------------------------------------------------------------
     @property
@@ -104,6 +120,11 @@ class BM25Index:
             if tf:
                 self._df.update(tf.keys())
                 self._group_df.setdefault(group, Counter()).update(tf.keys())
+            size, df = self._open_delta(group)
+            size[0] += 1
+            size[1] += len(tokens)
+            for term in tf:
+                df[term] = df.get(term, 0) + 1
 
     def _discount(self, key: int) -> None:
         """Take a counted document out of every statistic (its postings stay). Callers hold ``_counters``."""
@@ -132,6 +153,11 @@ class BM25Index:
         in ``N``, ``avgdl`` and ``df``. A no-op for an unknown or already uncounted key."""
         if key in self._doc_len and key not in self._uncounted:
             with self._counters:
+                size, df = self._open_delta(self._doc_group.get(key))
+                size[0] -= 1
+                size[1] -= self._doc_len[key]
+                for term in self._doc_terms.get(key, ()):
+                    df[term] = df.get(term, 0) - 1
                 self._discount(key)
                 self._uncounted.add(key)
 
@@ -143,6 +169,7 @@ class BM25Index:
                 self._uncounted.discard(key)
             else:
                 self._discount(key)
+                self.forget()  # it left every snapshot, which the history does not say
             del self._doc_len[key]
         self._doc_group.pop(key, None)
         for term in self._doc_terms.pop(key, ()):
@@ -153,6 +180,50 @@ class BM25Index:
                     del self._postings[term]
 
     # ------------------------------------------------------------------
+    def _open_delta(self, group: str | None) -> tuple[list[int], dict[str, int]]:
+        """Where the write being applied counts ``group``. Callers hold ``_counters``."""
+        delta = self._open.get(group)
+        if delta is None:
+            delta = self._open[group] = ([0, 0], {})
+        return delta
+
+    def commit(self, seq: int, readers: Iterable[int]) -> None:
+        """Everything counted or uncounted since the last call was write ``seq``. Call it before readers can learn of
+        ``seq``; ``readers`` are the sequences that may still be asked about: the open snapshots and the one published."""
+        pins = sorted(set(readers))
+        with self._counters:
+            # out of reach while it is rebuilt: interrupted part way, readers count their documents instead
+            floor, self._floor = self._floor, INF
+            entries = [*self._history, (seq, seq, self._open)]
+            if floor == INF:  # the last commit was interrupted, maybe mid-merge: start over
+                entries, floor = [], seq
+            history: list[tuple[int, int, _Delta]] = []
+            before = 0
+            for first, last, delta in entries:
+                below = bisect_left(pins, last)  # the readers that have to take it off
+                if not below:
+                    floor = last
+                elif below == before:  # no reader between it and the one before: one delta for both
+                    start, _, merged = history[-1]
+                    _merge(merged, delta)
+                    history[-1] = (start, last, merged)
+                else:
+                    history.append((first, last, delta))
+                before = below
+            self._history, self._open, self._seq, self._floor = history, {}, seq, floor
+
+    def forget(self) -> None:
+        """Drop the history, and the terms it holds: after an erasure. Call it between writes."""
+        with self._counters:
+            self._history, self._open = [], {}
+            self._floor = self._seq
+
+    def restart(self, seq: int) -> None:
+        """What the index holds now is the state at ``seq``, with no history: after a load or a rebuild."""
+        with self._counters:
+            self._seq = seq
+            self.forget()
+
     def _stats(
         self,
         terms: list[str],
@@ -181,14 +252,11 @@ class BM25Index:
             member_set = set(members)
             # (intersection walks the postings in C, in one step: a writer cannot resize them mid-walk)
             dfs = {t: len(member_set.intersection(self._postings.get(t, ()))) for t in set(terms)}
-        elif groups is None:
-            with self._counters:
-                n, total = self._n, self._total_len
-                dfs = {t: self._df.get(t, 0) for t in set(terms)}
-        else:
-            n, total, dfs = self._scoped_counters(set(terms), groups)
-        avgdl = ((total / n) or 1.0) if n else 1.0
-        return n, avgdl, dfs
+            return n, _average(n, total), dfs
+        found = self._counted(set(terms), groups, None)
+        assert found is not None  # only a past sequence can be out of reach
+        n, total, dfs = found
+        return n, _average(n, total), dfs
 
     def statistics(
         self,
@@ -200,6 +268,20 @@ class BM25Index:
         ``universe`` these are the running counters: the caller makes sure no write is half applied while they are read."""
         return self._stats(terms, groups, universe)
 
+    def statistics_at(
+        self, terms: list[str], seq: int, groups: Callable[[str], bool] | None = None
+    ) -> tuple[int, float, dict[str, int]] | None:
+        """:meth:`statistics` of the documents visible at ``seq``, or None when the history does not reach that far."""
+        found = self._counted(set(terms), groups, seq)
+        if found is None:
+            return None
+        n, total, dfs = found
+        return n, _average(n, total), dfs
+
+    def postings_walked(self, terms: list[str]) -> int:
+        """How many postings :meth:`search` goes through for ``terms``."""
+        return sum(len(self._postings.get(t, ())) for t in terms)
+
     def idf(self, term: str, groups: Callable[[str], bool] | None = None) -> float:
         """IDF of ``term``; with ``groups`` over only the groups that predicate accepts. Safe beside a writer: ``N`` and
         ``df`` are of one state of the index."""
@@ -209,12 +291,52 @@ class BM25Index:
             return 0.0
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
+    def _since(self, seq: int | None) -> list[_Delta] | None:
+        """The deltas to take off the running counters to have those of ``seq`` (None: nothing, the counters as they
+        are), or None when the history does not reach it. Callers hold ``_counters``."""
+        if seq is None:
+            return []
+        if seq < self._floor:
+            return None
+        later = [self._open]
+        for first, last, delta in reversed(self._history):
+            if last <= seq:
+                break
+            if first <= seq:  # writes on both sides of it in one delta: no snapshot is open there
+                return None
+            later.append(delta)
+        return later
+
+    def _counted(
+        self, terms: set[str], groups: Callable[[str], bool] | None, seq: int | None
+    ) -> tuple[int, int, dict[str, int]] | None:
+        """``(N, total length, df per term)`` of the state at ``seq`` (see ``_since``), over the groups ``groups``
+        accepts when given."""
+        if groups is not None:
+            return self._scoped_counters(terms, groups, seq)
+        with self._counters:
+            later = self._since(seq)
+            if later is None:
+                return None
+            n, total = self._n, self._total_len
+            dfs = {t: self._df.get(t, 0) for t in terms}
+            for delta in later:
+                for (docs, length), df in delta.values():
+                    n -= docs
+                    total -= length
+                    for t in terms:
+                        dfs[t] -= df.get(t, 0)
+        return n, total, dfs
+
     def _scoped_counters(
-        self, terms: set[str], groups: Callable[[str], bool]
-    ) -> tuple[int, int, dict[str, int]]:
-        """``(N, total length, df per term)`` over the groups ``groups`` accepts."""
+        self, terms: set[str], groups: Callable[[str], bool], seq: int | None
+    ) -> tuple[int, int, dict[str, int]] | None:
+        """``_counted`` over the groups ``groups`` accepts."""
         # one state of the counters, copied: the caller's predicate runs outside the lock
         with self._counters:
+            later = self._since(seq)
+            if later is None:
+                return None
             sizes = [
                 (g, n, self._group_len.get(g, 0))
                 for g, n in self._group_docs.items()
@@ -224,7 +346,13 @@ class BM25Index:
                 t: [(g, dfs[t]) for g, dfs in self._group_df.items() if g is not None and t in dfs]
                 for t in terms
             }
-        accepted = {g for g, _, _ in sizes if groups(g)}
+            for delta in later:  # as rows that take away
+                for g, ((docs, length), df) in delta.items():
+                    if g is not None:
+                        sizes.append((g, -docs, -length))
+                        for t in terms:
+                            per_term[t].append((g, -df.get(t, 0)))
+        accepted = {g for g in dict.fromkeys(g for g, _, _ in sizes) if groups(g)}
         return (
             sum(n for g, n, _ in sizes if g in accepted),
             sum(length for g, _, length in sizes if g in accepted),
@@ -297,3 +425,19 @@ class BM25Index:
             "postings": sum(len(p) for p in self._postings.values()),
             "avg_doc_len": round(self.avg_doc_len, 2),
         }
+
+
+def _merge(into: _Delta, delta: _Delta) -> None:
+    for group, ((docs, length), df) in delta.items():
+        have = into.get(group)
+        if have is None:
+            into[group] = ([docs, length], df)
+        else:
+            have[0][0] += docs
+            have[0][1] += length
+            for term, count in df.items():
+                have[1][term] = have[1].get(term, 0) + count
+
+
+def _average(n: int, total: int) -> float:
+    return ((total / n) or 1.0) if n else 1.0

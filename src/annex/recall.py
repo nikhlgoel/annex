@@ -34,7 +34,8 @@ from .errors import QueryError, SchemaError
 if TYPE_CHECKING:
     from .db import Collection
 
-FORMAT = "annex-recall-report/1"
+FORMAT = "annex-recall-report/2"  # 2: scopes are named as annex-certificate/2 names them
+FORMAT_1 = "annex-recall-report/1"  # still verified
 MAX_QUERIES = 10_000
 MIN_RESAMPLES, MAX_RESAMPLES = 200, 20_000
 
@@ -196,6 +197,26 @@ def recall_report(
     return report
 
 
+def _with_format_1_digests(col: Collection, fresh: dict[str, Any]) -> dict[str, Any]:
+    """A re-run's scopes, named as a version 1 report named them, so that the two can be compared."""
+    from .certify import FORMAT_1 as CERTIFICATE_1
+    from .certify import read_scope, scope_digest
+    from .coverage import graph_coverage
+    from .query.filter import compile_filter
+
+    filt = compile_filter(fresh["filter"])
+    pairs = read_scope(
+        col,
+        fresh["snapshot"],
+        lambda items: [(v.doc_id, v.born) for _, v in items if filt.predicate(v.metadata)],
+    )
+    coverage = graph_coverage(col, fresh["snapshot"], certificate_format=CERTIFICATE_1)
+    return fresh | {
+        "scope": {"rows": len(pairs), "digest": scope_digest(pairs, CERTIFICATE_1)},
+        "graph_coverage": {name: coverage[name] for name in fresh["graph_coverage"]},
+    }
+
+
 def verify_recall_report(
     report: Any,
     *,
@@ -216,10 +237,10 @@ def verify_recall_report(
     def done() -> dict[str, Any]:
         return {"ok": all(ok for _, ok, _ in checks), "checks": checks}
 
-    if not isinstance(report, dict) or report.get("format") != FORMAT:
+    if not isinstance(report, dict) or report.get("format") not in (FORMAT, FORMAT_1):
         add("format", False, f"expected {FORMAT}")
         return done()
-    add("format", True, FORMAT)
+    add("format", True, report["format"])
     try:
         found = [_integer(x) for x in report["per_query"]["found"]]
         truth = [_integer(x) for x in report["per_query"]["truth"]]
@@ -294,6 +315,8 @@ def verify_recall_report(
                     col, q, k=k, ef=report.get("ef"), filter=_filter_of(report), level=level,
                     resamples=resamples, seed=seed,
                 )  # fmt: skip
+                if report["format"] == FORMAT_1:
+                    fresh = _with_format_1_digests(col, fresh)
                 add(
                     "rerun",
                     fresh["per_query"] == report["per_query"]

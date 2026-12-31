@@ -9,6 +9,7 @@ field is caught, and the measurement is repeated on the same snapshot.
 from __future__ import annotations
 
 import copy
+import hashlib
 
 import numpy as np
 import pytest
@@ -278,3 +279,31 @@ def test_the_rerun_notices_a_change_in_coverage(world):
     col._index.purge(key)  # same snapshot sequence, graph changed behind the engine's back
     out = verify_recall_report(rep, col=col, vectors=queries)
     assert not out["ok"] and not {n: ok for n, ok, _ in out["checks"]}["rerun"]
+
+
+def test_a_version_1_report_still_verifies_and_re_runs(world):
+    """It names its scopes as ``annex-certificate/1`` did: the digest of each row's ``repr``."""
+    _, col, _, queries = world
+    rep = recall_report(col, queries, k=10, ef=12, filter={"g": 1})
+    assert rep["format"] == "annex-recall-report/2"
+
+    def version_1(pairs):
+        return hashlib.sha256(b"".join(repr(p).encode() + b"\n" for p in sorted(pairs))).hexdigest()
+
+    rows = [(v.doc_id, v.born) for v in col._versions.values()]
+    old = rep | {
+        "format": "annex-recall-report/1",
+        "scope": rep["scope"]
+        | {
+            "digest": version_1(
+                [(v.doc_id, v.born) for v in col._versions.values() if v.metadata["g"] == 1]
+            )
+        },
+        "graph_coverage": rep["graph_coverage"]
+        | {"digest": version_1(rows), "scope_digest": version_1(rows)},
+    }
+    out = verify_recall_report(old, col=col, vectors=queries)
+    assert out["ok"] and "rerun" in [n for n, _, _ in out["checks"]], out
+    renamed = old | {"format": "annex-recall-report/2"}
+    assert not verify_recall_report(renamed, col=col, vectors=queries)["ok"]
+    assert not verify_recall_report(rep | {"format": "annex-recall-report/3"})["ok"]

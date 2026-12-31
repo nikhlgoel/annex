@@ -738,6 +738,8 @@ def create_app(
         }
         if body.bundle and not body.certify:
             raise HTTPException(status_code=400, detail="bundle needs certify")
+        if body.compact and not body.bundle:
+            raise HTTPException(status_code=400, detail="compact needs bundle")
         if body.certify and body.vector is None and not body.text:
             raise HTTPException(
                 status_code=400, detail="certify needs a vector, a text query, or both"
@@ -751,7 +753,7 @@ def create_app(
             if body.certify:
                 options["certify"] = True
                 if body.bundle:
-                    options["bundle"] = True
+                    options |= {"bundle": True, "compact": body.compact}
             result = scoped(name, principal).search(
                 body.vector,
                 scopes=body.scopes,
@@ -789,7 +791,7 @@ def create_app(
             if body.certify:
                 options["certify"] = True
                 if body.bundle:
-                    options["bundle"] = True
+                    options |= {"bundle": True, "compact": body.compact}
             result = collection(name).search(body.vector, **options)
             hits = [
                 HitOut(

@@ -444,11 +444,37 @@ it, publish your files with it, or hang (`tests/test_tampered_store.py`, `tests/
   database root works. A linked collection is refused; set `ANNEX_ALLOW_LINKED_COLLECTIONS=1` if you made that link.
 - Named pipes in place of files are refused. Logs are never cut in place, and recovery only unlinks a file that has a
   second name instead of zeroing it.
+- A sequence number that no store could have reached is refused.
 - Not covered: a hard link planted in the directory by someone with local access is still reached by appends and by an
   explicit erasure. Do not open a directory another local user can still modify.
 
 A log or erasure journal damaged after a clean close is refused. `ANNEX_ACCEPT_LOG_LOSS=1` opens a damaged log with what
 is still readable, which loses acknowledged writes: keep a copy of the directory first.
+
+## The saved graph and its key
+
+An HNSW collection of 1,000 rows or more saves its graph in `data/graph.agrf` (mode 0600), so that reopening it does not
+build the graph again (`docs/STORAGE.md`). The file is a cache: if it is missing or refused, the graph is built from the
+store, which takes longer and loses nothing (`tests/test_saved_graph.py`).
+
+- **What it holds:** the links between rows, and for each live row its sequence number and an 8-byte keyed digest of its
+  vector. No vector, id, text or metadata. The links show which rows are near each other.
+- **The key:** a graph can hide a row from approximate search and look like any other, so the file is authenticated with a
+  secret kept outside the database: `~/.local/state/annex/graph.key` (`$XDG_STATE_HOME/annex/graph.key` if that is set,
+  `%LOCALAPPDATA%\annex\graph.key` on Windows), created when first needed, mode 0600. A key file that
+  is empty (a power cut) is replaced; one that holds anything but a key is left alone, and nothing is saved.
+  `ANNEX_GRAPH_KEY` names another path; `ANNEX_GRAPH_KEY=0` turns saving and loading off. A key inside the database
+  directory is refused, because it could have come with it. Losing the key costs one build per collection. Whoever can
+  read it can forge a graph for this user.
+- **A directory from someone else:** its graph is not used, because its author does not have your key. A damaged or forged
+  file, or a link or a named pipe in its place, also leads to a build; about 64 KiB at most is read
+  before the file is known to be yours. An older file of
+  your own that is put back is used only if its rows match the store and nothing was erased since. The records are another
+  matter: Annex cannot tell whether the data in a directory you received is honest.
+- **Erasure** shreds the file before it scans for what is left. The graph in memory, linked again around the erased row,
+  is not saved, so the next open builds one from the rows that remain. A file from before an erasure is refused.
+  A plain delete or update is not an erasure: the digest of the old vector is dropped at the next save, but the row can
+  keep its place among the links until the graph is next loaded or built.
 
 ## Signing keys (certificates)
 

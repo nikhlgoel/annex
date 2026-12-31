@@ -7,6 +7,12 @@ from annex import Database
 from annex.util.math import l2_normalize
 
 
+@pytest.fixture(autouse=True)
+def graph_key_of_the_test(tmp_path_factory, monkeypatch):
+    """Tests leave the user's own key for saved graphs alone."""
+    monkeypatch.setenv("ANNEX_GRAPH_KEY", str(tmp_path_factory.getbasetemp() / "graph.key"))
+
+
 @pytest.fixture
 def rng() -> np.random.Generator:
     return np.random.default_rng(1234)

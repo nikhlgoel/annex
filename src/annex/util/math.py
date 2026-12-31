@@ -77,7 +77,7 @@ def validate_vector(vec, dim: int, dtype: str = "float32") -> np.ndarray:
         raise SchemaError(f"expected a 1-D vector of dim {dim}, got shape {arr.shape}")
     if arr.shape[0] != dim:
         raise SchemaError(f"expected vector of dim {dim}, got {arr.shape[0]}")
-    if not np.all(np.isfinite(arr)):
+    if not np.isfinite(arr).all():
         raise SchemaError("vector contains NaN or Inf")
     return np.ascontiguousarray(arr)
 
@@ -121,6 +121,13 @@ def distance_pair(a: np.ndarray, b: np.ndarray, metric: Metric) -> float:
         return float(d @ d)
     inner = float(a @ b)
     return 1.0 - inner if metric is Metric.COSINE else -inner
+
+
+def scores_from_distances(pairs: list[tuple[int, float]], metric: Metric) -> list[float]:
+    """:func:`score_from_distance` of every ``(key, distance)`` pair, without a call per hit."""
+    if metric is Metric.COSINE:
+        return [float(1.0 - d) for _, d in pairs]
+    return [float(-d) for _, d in pairs]
 
 
 def score_from_distance(dist: float | np.ndarray, metric: Metric):

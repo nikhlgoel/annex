@@ -17,6 +17,8 @@ from annex.compat import faiss as facade_faiss
 from annex.errors import AnnexError, ConfigError, CorruptionError
 from annex.storage.codec import Frame, FrameType, encode_frame
 from annex.storage.lsm import JOURNAL, LSMStore
+from annex.storage.sealed import read_sealed, write_sealed
+from annex.storage.segment import SegmentWriter
 from annex.storage.shred import zero_fill
 
 V = np.arange(1, 5, dtype=np.float32)
@@ -255,3 +257,52 @@ def test_dropping_a_linked_collection_is_refused_before_anything_is_closed(
             db.drop_collection("c")
         c.upsert("still-open", V)
     assert facade_faiss is not None
+
+
+@pytest.mark.parametrize("seq", [2**63, 2**62, -1, 1.5, "7"])
+@pytest.mark.parametrize("index", ["flat", "hnsw"])
+def test_a_segment_with_an_impossible_sequence_number_is_refused(
+    tmp_path: Path, index: str, seq: object
+) -> None:
+    with Database(tmp_path / "db") as db:
+        c = db.create_collection("c", 4, metric="l2", index=index)
+        c.upsert("d0", V)
+        c.flush()
+    (segment,) = (tmp_path / "db" / "c" / "data").glob("*.aseg")
+    writer = SegmentWriter(segment, 4)
+    writer.add("d0", 1, V, {}, None, False)
+    writer._entries[0]["seq"] = seq
+    writer.finish()
+    with (
+        pytest.raises(CorruptionError, match="not a sequence number"),
+        Database(tmp_path / "db") as db,
+    ):
+        db["c"]
+
+
+@pytest.mark.parametrize("seq", [2**64 - 1, 2**62])
+def test_a_log_frame_with_an_impossible_sequence_number_is_refused(
+    tmp_path: Path, seq: int
+) -> None:
+    LSMStore(tmp_path / "s", 4)  # not closed: the log is not sealed
+    with open(tmp_path / "s" / "wal.log", "ab") as fh:
+        fh.write(encode_frame(Frame(FrameType.CHECKPOINT, seq, b"")))
+    with pytest.raises(CorruptionError, match="not a sequence number"):
+        LSMStore(tmp_path / "s", 4)
+
+
+def test_an_impossible_erasure_number_is_refused_before_it_is_written_down(tmp_path: Path) -> None:
+    make(tmp_path / "db")
+    with Database(tmp_path / "db") as db:
+        with pytest.raises(CorruptionError, match="not a sequence number"):
+            db.open_collection("c", erasures={"00" * 32: 2**63})
+        assert len(db["c"]) == 3
+
+
+def test_a_manifest_with_an_impossible_sequence_number_is_refused(tmp_path: Path) -> None:
+    LSMStore(tmp_path / "s", 4).close()
+    path = tmp_path / "s" / "MANIFEST.json"
+    manifest, _ = read_sealed(path)
+    write_sealed(path, {**manifest, "seq": 2**63})
+    with pytest.raises(CorruptionError, match="not a sequence number"):
+        LSMStore(tmp_path / "s", 4)

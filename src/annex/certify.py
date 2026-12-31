@@ -24,7 +24,11 @@ What a certificate does and does not say (PROVE rules R1, R3, R6):
 * A certificate is untrusted input: its numbers must have their exact JSON types (an integer is not ``"2"``, ``2.0`` or
   ``true``), and its filter is plain JSON (:func:`certificate_filter`), so what is signed is what the verifier recompiles.
 * The scope is named by a digest of ``(document id, birth sequence)`` of every visible row, so a certificate cannot be
-  replayed against a different set of rows.
+  replayed against a different set of rows. In ``annex-certificate/2`` it is SHA-256 of ``annex-scope-digest/2\n`` and
+  then, for each row in sorted order of ``(id, birth)`` (ids by code point), the id's UTF-8 length as 8 little-endian
+  bytes, those bytes, and the birth as 8 little-endian bytes. ``annex-certificate/1`` hashed Python's ``repr`` of each
+  pair and a newline; ``repr`` escapes what the running Python's Unicode tables do not know, so such a certificate over
+  a newly added character verifies only where those tables agree with the issuer's. It is still verified, never issued.
 * A certificate for a caller confined to some scopes has ``numbering: "scope"``: a row's birth is its record version, which
   counts its own scope's writes, and ``snapshot`` is an opaque number that the collection reads back
   (:class:`annex.mvcc.SnapshotNames`). A commit sequence in either place, the digests included (a digest of one row and
@@ -36,6 +40,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import math
+import struct
 import threading
 from bisect import insort
 from collections import OrderedDict
@@ -56,7 +61,11 @@ if TYPE_CHECKING:  # pragma: no cover
     from .db import Collection
     from .mvcc import Version
 
-FORMAT = "annex-certificate/1"
+FORMAT = "annex-certificate/2"
+FORMAT_1 = "annex-certificate/1"  # still verified, never issued: see the scope digest above
+FORMATS = (FORMAT, FORMAT_1)
+# so that not even an empty scope reads the same under both names
+_SCOPE_DOMAIN = b"annex-scope-digest/2\n"
 CANONICAL = "annex-canonical-f64-v1"
 _U64 = 2.0**-53
 _R = TypeVar("_R")
@@ -183,17 +192,24 @@ def read_snapshot(col: Collection, cert: dict[str, Any]) -> tuple[int, Callable[
 _CHUNK = 1024
 
 
-def scope_digest(pairs: Sequence[tuple[str, int]]) -> str:
-    """Digest of the scope: every visible row as ``(document id, birth sequence)``, in sorted order."""
-    return _lines_digest(sorted((doc_id, int(born)) for doc_id, born in pairs))
+def scope_digest(pairs: Sequence[tuple[str, int]], fmt: str = FORMAT) -> str:
+    """Digest of the scope: every visible row as ``(document id, birth sequence)``, in sorted order, as a certificate
+    of format ``fmt`` defines it."""
+    return _sorted_digest(sorted((doc_id, int(born)) for doc_id, born in pairs), fmt)
 
 
-def _lines_digest(ordered: list[tuple[str, int]]) -> str:
-    h = hashlib.sha256()
+def _sorted_digest(ordered: list[tuple[str, int]], fmt: str = FORMAT) -> str:
+    h = hashlib.sha256(b"" if fmt == FORMAT_1 else _SCOPE_DOMAIN)
+    u64 = struct.Struct("<Q").pack
     for at in range(0, len(ordered), _CHUNK):
         part = ordered[at : at + _CHUNK]
-        # ``repr`` of each pair and a newline, formatted in one call
-        h.update((("(%r, %d)\n" * len(part)) % tuple(chain.from_iterable(part))).encode())
+        if fmt == FORMAT_1:  # ``repr`` of each pair and a newline, formatted in one call
+            h.update((("(%r, %d)\n" * len(part)) % tuple(chain.from_iterable(part))).encode())
+            continue
+        framed = [
+            u64(len(raw := doc_id.encode("utf-8"))) + raw + u64(birth) for doc_id, birth in part
+        ]
+        h.update(b"".join(framed))
     return h.hexdigest()
 
 
@@ -324,10 +340,10 @@ class CertifiedRows:
         if self._numbered:  # (the order is the same: one snapshot sees an id once)
             return self._digest(
                 "scope:version",
-                lambda: _lines_digest([(ver.doc_id, ver.version) for ver in self._rows()]),
+                lambda: _sorted_digest([(ver.doc_id, ver.version) for ver in self._rows()]),
             )
         return self._digest(
-            "scope", lambda: _lines_digest([(ver.doc_id, ver.born) for ver in self._rows()])
+            "scope", lambda: _sorted_digest([(ver.doc_id, ver.born) for ver in self._rows()])
         )
 
     def insertion_order(self) -> str:
@@ -520,7 +536,7 @@ def _verify(
     report: dict[str, Any] = {"ok": False, "checks": checks}
     if not check(
         "format",
-        cert.get("format") == FORMAT and cert.get("claim") == "exact_top_k",
+        cert.get("format") in FORMATS and cert.get("claim") == "exact_top_k",
         str(cert.get("format")),
     ):
         return report
@@ -574,7 +590,10 @@ def _verify(
         f"{len(rows)} rows now, {certified_rows} certified",
     )
     order = sorted(range(len(rows)), key=rows.__getitem__)
-    check("scope digest", _lines_digest([rows[i] for i in order]) == cert["scope"]["digest"])
+    check(
+        "scope digest",
+        _sorted_digest([rows[i] for i in order], cert["format"]) == cert["scope"]["digest"],
+    )
     check(
         "the scope's vectors are the certified ones",
         vectors_digest(vectors, np.array(order, dtype=np.int64)) == cert["scope"]["vectors_sha256"],

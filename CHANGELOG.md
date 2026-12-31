@@ -8,6 +8,36 @@ do.
 
 ## [Unreleased]
 
+### Speed
+- New opt-in `ANNEX_WALK=codes` (kernel built with the `s5` feature), for L2 and cosine collections of 32 dimensions or
+  more: the HNSW graph is walked on 8-bit codes and what it returns is rescored exactly, so scores are unchanged but the
+  answers may differ from the default walk (recall within 0.0013 on 100,000 SIFT vectors and 180,000 text
+  embeddings, within 0.015 over 300 random data shapes). That is measured, not guaranteed: data built so that many
+  rows differ in distance by less than the code error can lose all recall at a low `ef`. Searches and batch builds
+  are faster; see docs/LIMITS.md L73.
+- `search` and `search_many` do less Python work per query, and `search_many` on the native graph is up to 1.37x
+  faster on 16 threads. No answer changes.
+
+- Reopening a collection loads its saved HNSW graph instead of building it again (100,000 x 128: 3.1 s against
+  17.9 s). A MAC key for that file is kept outside the database, in `~/.local/state/annex/graph.key`;
+  `ANNEX_GRAPH_KEY` moves it and `ANNEX_GRAPH_KEY=0` turns the saved graph off.
+
+- With the native kernel, filtered and exact search choose their candidates in it (up to 1.4x on filtered queries at
+  100,000 rows; a full scan is limited by memory and barely changes). No answer changes.
+
+- Without the native kernel the HNSW graph builds over twice as fast; links and answers are unchanged.
+
+- Text search beside a writer is much faster (lock held, 50,000 documents: 8.5 ms to 0.6 ms); scores are unchanged.
+
+- Product-quantised collections build 2x to 7x faster, with identical results.
+
+- Filtered queries, and searches while writes continue, do less work per query; answers are unchanged.
+
+### Certificates
+- Certificates are now `annex-certificate/2` (coverage and recall reports too): verification no longer depends on the
+  verifying Python's Unicode version. Version 1 is still verified; update copies of the standalone verifier.
+- `compact=True` works with `search(bundle=True)` and over HTTP.
+
 ### Security
 - A database directory or saved index received from someone else (a backup, a copy, an archive) can no longer make ANNEX
   destroy files outside it, publish your files with it, or hang it. A link or junction inside it is never written

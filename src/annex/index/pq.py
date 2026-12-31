@@ -101,6 +101,8 @@ class ProductQuantizer:
             raise IndexError_("dim must be divisible by pq.subvectors")
         self.dsub = self.dim // self.config.subvectors
         self._sym_tables: np.ndarray | None = None
+        # where each sub-space's row starts in a flattened ADC table
+        self._offsets = np.arange(self.config.subvectors) * self.config.centroids
 
     # ------------------------------------------------------------------
     @property
@@ -187,10 +189,13 @@ class ProductQuantizer:
     def adc(self, table: np.ndarray, const: float, codes: np.ndarray) -> np.ndarray:
         """Score a block of codes against a prepared table."""
         codes = np.atleast_2d(codes)
-        acc = np.zeros(codes.shape[0], dtype=np.float32)
-        for s in range(self.m):
-            acc += table[s][codes[:, s]]
-        return acc + np.float32(const)
+        return self._add_up(table.reshape(-1).take(codes + self._offsets), const)
+
+    @staticmethod
+    def _add_up(terms: np.ndarray, const: float) -> np.ndarray:
+        """Each row of ``(n, m)`` table entries plus ``const``, added in sub-space order (in place)."""
+        # a running sum, because np.sum adds pairwise and would change the last bits of the scores
+        return np.cumsum(terms, axis=1, out=terms)[:, -1] + np.float32(const)
 
     # ------------------------------------------------------------------
     def symmetric_tables(self) -> np.ndarray:
@@ -212,9 +217,15 @@ class ProductQuantizer:
 
     def sdc(self, a: np.ndarray, b: np.ndarray) -> float:
         """Symmetric distance between two codes (used for graph construction)."""
-        tables = self.symmetric_tables()
+        return float(self.sdc_many(a, b)[0])
+
+    def sdc_many(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """:meth:`sdc` of each row of ``a`` with each row of ``b``; either may be one code, paired with all of the other.
+
+        The order of the two matters: an L2 table need not be symmetric in its last bits."""
+        terms = np.atleast_2d(self.symmetric_tables()[np.arange(self.m), a, b])
         const = 1.0 if self.metric is Metric.COSINE else 0.0
-        return float(sum(tables[s, a[s], b[s]] for s in range(self.m)) + const)
+        return self._add_up(terms, const).astype(np.float64)
 
     # ------------------------------------------------------------------
     def state_dict(self) -> dict:

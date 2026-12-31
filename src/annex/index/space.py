@@ -19,10 +19,18 @@ from ..types import Metric
 from .pq import ProductQuantizer
 
 _GROWTH = 1.6
+#: candidates a neighbour selection puts in one ``pairs_at_least`` call, where one call is cheaper than many
+_PAIRS_BLOCK = 32
+#: an insert measures its row against every stored row in one call while that is at most this many float32s: the walk's
+#: many small calls cost more than the rows it would not have looked at
+_TABLE_ELEMS = 1 << 19
 
 
 class VectorSpace(ABC):
     """Growable, dense storage addressed by internal key == row index."""
+
+    #: how many candidates to put in one ``pairs_at_least`` call: 1 where that call is a loop anyway
+    pairs_block = 1
 
     def __init__(self, dim: int, metric: Metric, capacity: int = 1024) -> None:
         self.dim = dim
@@ -62,9 +70,25 @@ class VectorSpace(ABC):
         """``distance_between(a, key)`` for each of ``keys``, in one call where the space can."""
         return np.array([self.distance_between(a, int(k)) for k in keys], dtype=np.float64)
 
+    def pairs_at_least(
+        self, a: Sequence[int], b: Sequence[int], limits: Sequence[float]
+    ) -> np.ndarray:
+        """``distance_between(a[i], b[j]) >= limits[i]`` as a boolean matrix, in one call where the space can."""
+        return np.array(
+            [
+                [self.distance_between(i, j) >= limit for j in b]
+                for i, limit in zip(a, limits, strict=True)
+            ],
+            dtype=bool,
+        )
+
     @abstractmethod
     def query_context(self, query: np.ndarray):
         """Return an opaque per-query object reused across ``distances_ctx``."""
+
+    def insert_context(self, vector: np.ndarray):
+        """The ``distances_ctx`` context of a walk that inserts ``vector``."""
+        return self.query_context(vector)
 
     @abstractmethod
     def distances_ctx(self, ctx, keys: np.ndarray) -> np.ndarray:
@@ -110,6 +134,8 @@ class ExactSpace(VectorSpace):
     with the row, zeroed on erasure and carried into every rebuilt space: the dot-product error
     bound of :mod:`annex.kernel` needs it to decide which rows the fast pass may discard.
     """
+
+    pairs_block = _PAIRS_BLOCK
 
     def __init__(self, dim: int, metric: Metric, capacity: int = 1024) -> None:
         super().__init__(dim, metric, capacity)
@@ -165,6 +191,17 @@ class ExactSpace(VectorSpace):
             self._data, np.asarray(keys, dtype=np.int64), self._data[a], self.metric
         )
 
+    def pairs_at_least(
+        self, a: Sequence[int], b: Sequence[int], limits: Sequence[float]
+    ) -> np.ndarray:
+        return kernel.pairs_at_least(
+            self._data,
+            np.asarray(a, dtype=np.int64),
+            np.asarray(b, dtype=np.int64),
+            np.asarray(limits, dtype=np.float64),
+            self.metric,
+        )
+
     def exact_distances(self, query: np.ndarray, keys: np.ndarray) -> np.ndarray:
         return self.distances(query, keys)
 
@@ -199,7 +236,14 @@ class ExactSpace(VectorSpace):
     def query_context(self, query: np.ndarray):
         return np.ascontiguousarray(query, dtype=np.float32)
 
+    def insert_context(self, vector: np.ndarray):
+        if self._count * self.dim > _TABLE_ELEMS:
+            return self.query_context(vector)
+        return kernel.canon_rows(self._data[: self._count], self.query_context(vector), self.metric)
+
     def distances_ctx(self, ctx, keys: np.ndarray) -> np.ndarray:
+        if ctx.dtype == np.float64:  # the table of ``insert_context``, by key; a query is float32
+            return ctx[keys]
         return self.distances(ctx, keys)
 
     def memory_bytes(self) -> int:
@@ -228,6 +272,7 @@ class PQSpace(VectorSpace):
         self.keep_originals = keep_originals
         self._raw = np.zeros((self._capacity, dim), dtype=np.float32) if keep_originals else None
         self._pending: dict[int, np.ndarray] = {}
+        self.pairs_block = _PAIRS_BLOCK if keep_originals else 1
 
     # -- lifecycle -----------------------------------------------------
     @property
@@ -320,10 +365,30 @@ class PQSpace(VectorSpace):
         return self.pq.sdc(self._codes[a], self._codes[b])
 
     def distances_among(self, a: int, keys: Sequence[int]) -> np.ndarray:
-        if self._raw is None:
+        rows = np.asarray(keys, dtype=np.int64)
+        if self._raw is not None:
+            return kernel.canon_gather(self._raw, rows, self._raw[a], self.metric)
+        if not self.pq.is_trained:
             return super().distances_among(a, keys)
-        return kernel.canon_rows(
-            self._raw[np.asarray(keys, dtype=np.int64)], self._raw[a], self.metric
+        return self.pq.sdc_many(self._codes[a], self._codes[rows])
+
+    def distances_to(self, keys: np.ndarray, b: int) -> np.ndarray:
+        """``distance_between(key, b)`` for each of ``keys``."""
+        if self._raw is None and self.pq.is_trained:
+            return self.pq.sdc_many(self._codes[keys], self._codes[b])
+        return self.distances_among(b, keys.tolist())  # full-precision distances are symmetric
+
+    def pairs_at_least(
+        self, a: Sequence[int], b: Sequence[int], limits: Sequence[float]
+    ) -> np.ndarray:
+        if self._raw is None:
+            return super().pairs_at_least(a, b, limits)
+        return kernel.pairs_at_least(
+            self._raw,
+            np.asarray(a, dtype=np.int64),
+            np.asarray(b, dtype=np.int64),
+            np.asarray(limits, dtype=np.float64),
+            self.metric,
         )
 
     def memory_bytes(self) -> int:

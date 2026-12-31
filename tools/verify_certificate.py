@@ -13,7 +13,15 @@ sequential sum, in index order, of ``(x_i - q_i)**2``; the inner product is the 
 that sum for L2, ``1 - dot`` for cosine (vectors are normalised when stored) and ``-dot`` for dot. Python floats are IEEE doubles and
 a ``for`` loop adds in order, so the standard library computes it bit for bit.
 
-What this checks: the query is the one named; the scope is the one named (a digest of every row's id and birth sequence); every
+The scope digest names the certified rows. For ``"format": "annex-certificate/2"`` it is SHA-256 of the ASCII bytes
+``annex-scope-digest/2\n`` followed, for each row in sorted order of ``(id, birth)`` (ids compared by code point), by the
+length of the id's UTF-8 form as 8 little-endian bytes, that UTF-8 form, and the birth sequence as 8 little-endian bytes.
+``annex-certificate/1`` hashed Python's ``repr((id, birth))`` and a newline per row instead. ``repr`` escapes the characters
+the running Python's Unicode tables do not know, so a version 1 certificate whose ids hold a newly added character verifies
+only on a Python whose tables agree with the issuer's. The two formats are otherwise the same, both are accepted, and a
+hybrid claim's dense stage has the format of the claim.
+
+What this checks: the query is the one named; the scope is the one named (that digest); every
 returned distance is the canonical value; the hits are distinct, in order, and the right number; and no row outside the answer is
 nearer than the k-th hit, or as near and first by the tie rule: equal distances (and equal text scores) keep insertion order, the
 lower birth sequence first. The certificate commits to the scope's vector values too (a digest of every stored float32), so a bundle whose vectors were
@@ -82,11 +90,17 @@ def number_field(value, name: str) -> float:
     return float(value)
 
 
-def scope_digest(pairs: list[tuple[str, int]]) -> str:
-    h = hashlib.sha256()
+FORMAT_1, FORMAT_2 = "annex-certificate/1", "annex-certificate/2"
+
+
+def scope_digest(pairs: list[tuple[str, int]], fmt: str = FORMAT_2) -> str:
+    h = hashlib.sha256(b"" if fmt == FORMAT_1 else b"annex-scope-digest/2\n")
     for doc_id, born in sorted(pairs):
-        h.update(repr((doc_id, int(born))).encode())
-        h.update(b"\n")
+        if fmt == FORMAT_1:
+            h.update(repr((doc_id, int(born))).encode() + b"\n")
+            continue
+        raw = doc_id.encode("utf-8")
+        h.update(len(raw).to_bytes(8, "little") + raw + born.to_bytes(8, "little"))
     return h.hexdigest()
 
 
@@ -139,7 +153,8 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
     cert, rows = bundle["certificate"], bundle["rows"]
     metric = cert["metric"]
     if not check(
-        "format", cert.get("format") == "annex-certificate/1" and cert.get("claim") == "exact_top_k"
+        "format",
+        cert.get("format") in (FORMAT_1, FORMAT_2) and cert.get("claim") == "exact_top_k",
     ):
         return checks
     if not check("canonical definition", cert.get("canonical") == "annex-canonical-f64-v1"):
@@ -156,7 +171,8 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
     born = births(rows)
     check(
         "scope is the one named",
-        scope_digest([(r["id"], r["born"]) for r in rows]) == cert["scope"]["digest"],
+        scope_digest([(r["id"], r["born"]) for r in rows], cert["format"])
+        == cert["scope"]["digest"],
     )
     check(
         "scope size",
@@ -173,7 +189,10 @@ def verify_dense(bundle: dict) -> list[tuple[str, bool, str]]:
     else:
         # a row's number is then its scope's own and the snapshot is a name: neither orders rows. The certificate
         # signs the insertion order, and the bundle lists the rows in it
-        check("insertion order is the certified one", ids_digest(rows) == cert["scope"]["order_sha256"])
+        check(
+            "insertion order is the certified one",
+            ids_digest(rows) == cert["scope"]["order_sha256"],
+        )
         born = {r["id"]: i for i, r in enumerate(rows)}
     stored = {r["id"]: f32_bytes(r["vector"]) for r in rows}
     if not check(
@@ -753,7 +772,7 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     lex, fusion = cert["lexical"], cert["fusion"]
     if not check(
         "format",
-        cert.get("format") == "annex-certificate/1"
+        cert.get("format") in (FORMAT_1, FORMAT_2)
         and cert.get("canonical") == "annex-canonical-f64-v1"
         and lex.get("definition") == "annex-bm25-v1"
         and lex.get("tokenizer") == "annex-tok-v2"
@@ -794,20 +813,25 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     check(
         "corpus is the one named",
         len(corpus) == corpus_rows
-        and scope_digest([(r["id"], r["born"]) for r in corpus]) == lex["corpus"]["digest"],
+        and scope_digest([(r["id"], r["born"]) for r in corpus], cert["format"])
+        == lex["corpus"]["digest"],
     )
     check(
         "corpus texts are the certified ones", texts_digest(corpus) == lex["corpus"]["texts_sha256"]
     )
     ranks = born  # what breaks a tie: the lower, the older
     if numbering is not None:
-        check("insertion order is the certified one", ids_digest(corpus) == lex["corpus"]["order_sha256"])
+        check(
+            "insertion order is the certified one",
+            ids_digest(corpus) == lex["corpus"]["order_sha256"],
+        )
         ranks = {r["id"]: i for i, r in enumerate(corpus)}
     cand_ids = {r["id"] for r in cands}
     check(
         "candidates are the one named, and inside the corpus",
         len(cands) == cand_rows
-        and scope_digest([(r["id"], r["born"]) for r in cands]) == lex["candidates"]["digest"]
+        and scope_digest([(r["id"], r["born"]) for r in cands], cert["format"])
+        == lex["candidates"]["digest"]
         and cand_ids <= {r["id"] for r in corpus},
     )
 
@@ -866,7 +890,10 @@ def verify(bundle: dict) -> list[tuple[str, bool, str]]:
     dense_cert = cert.get("dense")
     dense: list[tuple[str, float]] | None = None
     if dense_cert is not None:
-        check("the dense stage is numbered as the claim is", dense_cert.get("numbering") == numbering)
+        check(
+            "the dense stage is numbered as the claim is", dense_cert.get("numbering") == numbering
+        )
+        check("the dense stage has the claim's format", dense_cert.get("format") == cert["format"])
         sub = {
             "certificate": dense_cert,
             "query": bundle["query"],
@@ -1038,9 +1065,9 @@ def main(argv: list[str]) -> int:
     if len(paths) != 1:
         print(__doc__)
         return 2
-    with open(paths[0], encoding="utf-8") as fh:
-        bundle = json.load(fh)
     try:
+        with open(paths[0], encoding="utf-8") as fh:
+            bundle = json.load(fh)
         checks = verify(bundle)
         checks += signature_checks(bundle["certificate"], trust)
     except (

@@ -1310,11 +1310,13 @@ class ScopedCollection:
             certificate, vector, confine=self._fence(), trusted_keys=trusted_keys
         )
 
-    def export_proof_bundle(self, certificate: dict, vector) -> dict:
+    def export_proof_bundle(self, certificate: dict, vector, *, compact: bool = False) -> dict:
         _refuse_lineage(certificate)
         if not self._own_numbers(certificate):
             raise SchemaError(_NOT_OWN_NUMBERS)
-        return self.collection.export_proof_bundle(certificate, vector, confine=self._fence())
+        return self.collection.export_proof_bundle(
+            certificate, vector, confine=self._fence(), compact=compact
+        )
 
     def _rerank(self, hits: list[ScopedHit], raw: list[Hit], w: float, k: int) -> list[ScopedHit]:
         """The R25 combination: ``score + w * prior`` over the pool, stable, top ``k``."""

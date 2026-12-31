@@ -524,7 +524,7 @@ def test_a_write_stopped_at_any_line_is_mended(key):
                 index.relink(k)
         _check_tree(index, dict(enumerate(rows)))
         assert sorted(k for k, _ in index.search(rows[2], 32, ef=64)) == list(range(16)), at
-    assert at > 30
+    assert at > 20  # (3.10 and 3.11 report fewer line events than later interpreters)
 
 
 def test_repair_joins_the_parts_an_unfinished_write_left(tmp_path, monkeypatch):

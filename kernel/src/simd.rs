@@ -161,11 +161,12 @@ fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {
 }
 
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+pub(crate) mod x86 {
     use std::arch::x86_64::*;
 
     /// AVX-512F: 4 x 16 lanes per iteration, then 16 at a time, then one masked load.
     #[target_feature(enable = "avx512f")]
+    #[inline]
     pub unsafe fn l2_avx512(a: &[f32], b: &[f32]) -> f32 {
         let n = a.len();
         let (pa, pb) = (a.as_ptr(), b.as_ptr());
@@ -200,6 +201,7 @@ mod x86 {
 
     /// AVX-512F inner product, same shape as [`l2_avx512`].
     #[target_feature(enable = "avx512f")]
+    #[inline]
     pub unsafe fn dot_avx512(a: &[f32], b: &[f32]) -> f32 {
         let n = a.len();
         let (pa, pb) = (a.as_ptr(), b.as_ptr());
@@ -244,6 +246,7 @@ mod x86 {
 
     /// AVX2 + FMA: 4 x 8 lanes per iteration, then 8 at a time, then a scalar tail.
     #[target_feature(enable = "avx2,fma")]
+    #[inline]
     pub unsafe fn l2_avx2(a: &[f32], b: &[f32]) -> f32 {
         let n = a.len();
         let (pa, pb) = (a.as_ptr(), b.as_ptr());
@@ -276,6 +279,7 @@ mod x86 {
 
     /// AVX2 + FMA inner product, same shape as [`l2_avx2`].
     #[target_feature(enable = "avx2,fma")]
+    #[inline]
     pub unsafe fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
         let n = a.len();
         let (pa, pb) = (a.as_ptr(), b.as_ptr());

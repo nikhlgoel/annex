@@ -16,9 +16,11 @@ import numpy as np
 import pytest
 
 from annex import Database, kernel
+from annex import db as db_module
 from annex.config import HNSWConfig
 from annex.errors import QueryError
 from annex.query.filter import compile_filter
+from annex.query.payload import PayloadIndex
 from annex.util.math import score_from_distance
 
 
@@ -638,3 +640,295 @@ def test_stored_metadata_is_not_aliased_with_callers_or_hits(tmp_path):
     assert coll.get("a").metadata == {"g": 1, "n": {"x": 1}}
     assert [h.id for h in coll.search([0, 0], k=1, filter={"g": 1}).hits] == ["a"]
     assert coll.search([0, 0], k=1, filter={"g": 7}).hits == []
+
+
+# ------------------------------------------------------------------ masks brought up to date, keys from arrays
+def ref_mask(coll, seq: int, size: int) -> np.ndarray:
+    return np.array(
+        [(v := coll._versions.get(k)) is not None and v.visible_at(seq) for k in range(size)],
+        dtype=bool,
+    )
+
+
+def conjunction(rng: random.Random):
+    g, v = rng.randint(0, 9), rng.randint(0, 500)
+    return rng.choice(
+        [
+            {"g": g, "s": "a"},
+            {"g": {"$in": [g, (g + 1) % 10]}, "s": "a", "p": {"$between": [v, v + 90]}},
+            {"x": {"$in": [1, True, 0]}},
+            {"s": "b", "x": None},
+        ]
+    )
+
+
+@pytest.mark.parametrize("kind", ["flat", "hnsw"])
+@pytest.mark.parametrize("seed", [4, 5])
+def test_updated_masks_and_key_arrays_change_no_answer(tmp_path, monkeypatch, kind, seed):
+    """After any history: the mask is the one a pass over the versions gives, the candidate arrays are the candidate
+    sets, and searches (with their certificates, on the flat index) answer as without either shortcut."""
+    updated = [0]
+    real = db_module._patched_mask
+
+    def counting(*args):
+        mask = real(*args)
+        updated[0] += mask is not None
+        return mask
+
+    monkeypatch.setattr(db_module, "_patched_mask", counting)
+    w = Workload(tmp_path / "db", kind, seed)
+    held: list = []  # views a reader could still be using, with what they said
+    try:
+        for i in range(1, 1201):
+            w.step()
+            if i % 3:
+                continue
+            coll, rng = w.coll, w.rng
+            view = coll._live_view(rng.choice(w.seqs()))
+            assert np.array_equal(view.mask, ref_mask(coll, view.snap, len(view.mask))), i
+            held = [*held[-8:], (view, view.mask.copy())]
+            assert all(np.array_equal(v.mask, was) for v, was in held), i
+
+            spec = conjunction(rng) if rng.random() < 0.5 else rand_filter(rng)
+            filt = compile_filter(spec)
+            if not filt.is_trivial and not filt.has_boolean:
+                keys, exact = coll._narrow(filt, arrays=True)
+                cands, same = coll._narrow(filt)
+                assert exact == same, spec
+                if cands is None:
+                    assert keys is None, spec
+                else:
+                    assert keys.tolist() == sorted(cands), spec
+                    snap = rng.choice(w.seqs())
+                    want = ref_live_keys(coll, snap, spec)
+                    got = coll._live_keys(snap, None, keys, filt=filt, exact=exact)
+                    assert got.tolist() == want.tolist(), (snap, spec)
+                    if exact:
+                        allow = coll._visibility(snap, filt, keys)
+                        top = max(coll._versions, default=0) + 40
+                        assert [k for k in range(top) if allow(k)] == want.tolist(), (snap, spec)
+
+            if i % 15:
+                continue
+            q, snap_of = w.vec(), rng.choice([None, *w.snaps])
+            text = rng.choice([None, "some words"])
+
+            def answer(coll=coll, q=q, spec=spec, text=text, snapshot=snap_of):
+                res = coll.search(
+                    q,
+                    k=7,
+                    filter=spec,
+                    text=text,
+                    snapshot=snapshot,
+                    certify=kind == "flat",
+                )
+                hits = [(h.id, h.score, h.version) for h in res.hits]
+                return hits, res.candidates_scanned, res.plan, res.certificate
+
+            got = answer()
+            with monkeypatch.context() as plain:
+                narrow = coll._narrow
+                plain.setattr(coll, "_narrow", lambda filt, arrays=False, f=narrow: f(filt))
+                plain.setattr(db_module, "_patched_mask", lambda *args: None)
+                coll._live_cache = None
+                assert got == answer(), (i, spec, text)
+        assert updated[0] > 100  # the property is not vacuous
+    finally:
+        w.close()
+
+
+def test_the_write_log_is_bounded_and_masks_stay_right_across_a_new_one(tmp_path):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        rows = [{"id": f"d{i}", "vector": [i, 0]} for i in range(700)]
+        coll.upsert_many(rows)
+        with coll.snapshot() as old:
+            for step in (1, 5, 40, 700, 700):
+                coll.upsert_many(rows[:step])
+                for seq in (coll.current_seq, old.seq, coll.current_seq):
+                    view = coll._live_view(seq)
+                    assert np.array_equal(view.mask, ref_mask(coll, seq, len(view.mask)))
+            assert len(coll._vis_log[1]) <= max(1024, coll._vis[2] >> 4)
+
+
+def test_pinned_readers_see_their_own_mask_while_a_writer_works(tmp_path):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many({"id": f"d{i}", "vector": [i, 0]} for i in range(3000))
+        stop = threading.Event()
+        errors: list[BaseException] = []
+        reads = [0]
+
+        def writer():
+            rng = random.Random(0)
+            try:
+                while not stop.is_set():
+                    doc = f"d{rng.randrange(3500)}"
+                    if rng.random() < 0.3:
+                        coll.delete(doc)
+                    else:
+                        coll.upsert(doc, [1, 0])
+                    if rng.random() < 0.01:
+                        coll.vacuum()
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    with coll.snapshot() as snap:
+                        with coll._lock:
+                            want = [k for k, v in coll._versions.items() if v.visible_at(snap.seq)]
+                        for _ in range(3):
+                            view = coll._live_view(snap.seq)
+                            assert np.flatnonzero(view.mask).tolist() == want
+                        reads[0] += 1
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=reader) for _ in range(3)]
+        threads.append(threading.Thread(target=writer))
+        for t in threads:
+            t.start()
+        time.sleep(2.0)
+        stop.set()
+        for t in threads:
+            t.join(timeout=30)
+        assert not errors, errors[:3]
+        assert reads[0] > 20
+
+
+class _Counted(np.ndarray):
+    """Records the longest array any NumPy operation on it was given."""
+
+    longest = 0
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        _Counted.longest = max(
+            _Counted.longest, *(a.size for a in inputs if isinstance(a, np.ndarray))
+        )
+        plain = [a.view(np.ndarray) if isinstance(a, _Counted) else a for a in inputs]
+        return getattr(ufunc, method)(*plain, **kwargs)
+
+
+def test_the_mask_after_a_write_looks_at_the_written_keys_only(tmp_path):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many({"id": f"d{i}", "vector": [i, 0]} for i in range(20_000))
+        coll._live_view(coll.current_seq)
+        coll.upsert("d1", [1, 1])
+        coll.delete("d2")
+        born, dead, *rest = coll._vis
+        coll._vis = (born.view(_Counted), dead.view(_Counted), *rest)
+        _Counted.longest = 0
+        view = coll._live_view(coll.current_seq)
+        assert _Counted.longest < 100
+        assert np.array_equal(view.mask, ref_mask(coll, coll.current_seq, len(view.mask)))
+
+
+def test_cached_postings_follow_writes_vacuum_and_erasure(tmp_path):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many(
+            {"id": f"d{i}", "vector": [i, 0], "metadata": {"g": i % 2}} for i in range(40)
+        )
+        filt = compile_filter({"g": 1})
+
+        def check():
+            keys, exact = coll._narrow(filt, arrays=True)
+            want = sorted(k for k, v in coll._versions.items() if v.metadata["g"] == 1)
+            assert exact and keys.tolist() == want
+
+        check()
+        coll.upsert("d1", [1, 1], {"g": 1})
+        coll.upsert("new", [2, 1], {"g": 1})
+        check()
+        coll.delete("d3")
+        assert coll.vacuum() > 0
+        check()
+        coll.erase("d5")
+        check()
+
+
+@pytest.mark.parametrize(
+    "spec", [{"g": {"$in": [1, True]}}, {"g": {"$in": [1, 2]}}, {"g": 1, "s": 1}]
+)
+def test_a_write_between_two_posting_reads_leaves_one_state(tmp_path, spec):
+    """``1`` and ``True`` share a bucket: read before and after a write, its two arrays counted every key twice."""
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        for i in range(6):
+            coll.upsert(f"d{i}", [i, 0], {"g": 1 + i % 2, "s": 1})
+        coll.search([0, 0], k=9, filter=spec)
+
+        def write():
+            coll.upsert("one", [9, 9], {"g": 1, "s": 1})
+            coll.upsert("two", [9, 9], {"g": 2, "s": 1})
+
+        class WritesAfterTheFirstRead(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                found = super().get(key, default)
+                self.reads += 1
+                if self.reads == 1:
+                    write()
+                return found
+
+        field = next(iter(spec))
+        cached = coll._payload._postings
+        cached[field] = WritesAfterTheFirstRead(cached[field])
+        res = coll.search([0, 0], k=9, filter=spec, certify=True)
+        assert cached[field].reads > 1
+        ids = [h.id for h in res.hits]
+        assert len(ids) == len(set(ids))
+        assert coll.verify(res.certificate, [0, 0])["ok"]
+        filt = compile_filter(spec)
+        matches = [k for k, v in coll._versions.items() if filt.predicate(v.metadata)]
+        # the query pinned its snapshot before the write; what it counted is the index after all of it
+        assert res.plan["payload_candidates"] == len(matches)
+
+
+def test_a_write_appends_to_a_cached_posting_without_copying_it(tmp_path):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many(
+            {"id": f"d{i}", "vector": [i, 0], "metadata": {"g": 1}} for i in range(100)
+        )
+
+        def postings():
+            return coll._payload.postings("g", [1])
+
+        coll.search([0, 0], k=1, filter={"g": 1})
+        coll.upsert("a", [1, 1], {"g": 1})  # makes the spare room
+        held, was = postings(), postings().tolist()
+        coll.upsert("b", [1, 1], {"g": 1})
+        assert np.shares_memory(held, postings())
+        assert held.tolist() == was
+        assert postings().tolist() == [*was, max(coll._versions)]
+
+
+def test_a_filtered_search_copies_no_payload_bucket_into_a_set(tmp_path, monkeypatch):
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many(
+            {"id": f"d{i}", "vector": [i, 0], "metadata": {"g": i % 4, "s": i % 3, "n": i % 100}}
+            for i in range(3000)
+        )
+
+        def refuse(*args):
+            raise AssertionError("a set of keys was built")
+
+        monkeypatch.setattr(PayloadIndex, "lookup", refuse)
+        monkeypatch.setattr(PayloadIndex, "range_keys", refuse)
+        for spec in ({"g": 1}, {"g": {"$in": [1, 2]}}, {"g": 1, "s": 2}, {"n": {"$lt": 10}}):
+            for x in (-1, -2):
+                coll.upsert(f"new{x}", [x, 0], {"g": 1, "s": 2, "n": 5})
+                res = coll.search([x, 0], k=1, filter=spec)
+                assert [h.id for h in res.hits] == [f"new{x}"], spec
+            keys, exact = coll._narrow(compile_filter(spec), arrays=True)
+            assert exact
+            # a narrow range leaves writers nothing more to keep up to date
+            assert not coll._payload.has_key_array("n")
+            # and the graph walk is handed an array, not a Python call per node
+            assert coll._visibility(coll.current_seq, compile_filter(spec), keys).mask.any()

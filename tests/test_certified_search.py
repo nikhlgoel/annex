@@ -105,20 +105,35 @@ def test_the_verifier_rejects_a_swapped_dropped_or_edited_answer(make):
     assert not c.verify(cert, other)["ok"]
 
 
-def test_a_wrong_engine_cannot_pass_its_own_certificate(make, monkeypatch):
+@pytest.mark.parametrize("path", ["numpy", "kernel"])
+def test_a_wrong_engine_cannot_pass_its_own_certificate(make, monkeypatch, path):
     """The point of a certificate: if the pruning is broken, the answer is wrong, and the verifier says so."""
+    if path == "kernel" and not (kernel.HAS_NATIVE and kernel.HAS_CANDIDATES):
+        pytest.skip("the installed annex-kernel has no exact_candidates")
     c, _, rng = make("l2", n=2000)
     q = rng.standard_normal(24).astype(np.float32)
-    real = kernel._candidates
+    real, real_native = kernel._candidates, kernel._candidates_native
+
+    def farther_half(cand, fast):  # drops the nearer half of the candidates
+        order = np.argsort(fast)
+        return np.sort(cand[order[len(order) // 2 :]])
 
     def too_few(fast, norms, qnorm, metric, k, dim, info=None):
         cand = real(fast, norms, qnorm, metric, k, dim, info)
+        return cand if cand is None else farther_half(cand, fast[cand])
+
+    def too_few_native(data, norms, query, qnorm, metric, k, keys, info=None):
+        cand = real_native(data, norms, query, qnorm, metric, k, keys, info)
         if cand is None:
             return cand
-        order = np.argsort(fast[cand])
-        return np.sort(cand[order[len(order) // 2 :]])  # drops the nearer half of the candidates
+        rows = cand if keys is None else keys[cand]
+        return farther_half(cand, kernel.fast_gather(data, rows, query, metric))
 
-    monkeypatch.setattr(kernel, "_candidates", too_few)
+    if path == "numpy":
+        monkeypatch.setattr(kernel, "HAS_CANDIDATES", False)
+        monkeypatch.setattr(kernel, "_candidates", too_few)
+    else:
+        monkeypatch.setattr(kernel, "_candidates_native", too_few_native)
     cert = c.search(q, k=10, certify=True).certificate
     monkeypatch.undo()
     report = c.verify(cert, q)

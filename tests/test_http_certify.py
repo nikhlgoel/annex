@@ -128,3 +128,19 @@ def test_hostile_certificates_inside_the_known_fields_never_give_a_5xx(client):
                 "/v1/collections/docs/verify", json={"certificate": {**cert, key: bad}, "vector": Q}
             )
             assert r.status_code < 500, (key, bad, r.status_code, r.text[:200])
+
+
+def test_search_returns_a_compact_bundle_on_request(client):
+    body = {"vector": Q, "k": 5, "certify": True, "bundle": True}
+    full = client.post("/v1/collections/docs/search", json=body).json()["bundle"]
+    r = client.post("/v1/collections/docs/search", json=body | {"compact": True})
+    assert r.status_code == 200
+    small = r.json()["bundle"]
+    assert all(type(row["vector"]) is str for row in small["rows"]) and type(small["query"]) is str
+    assert [row["id"] for row in small["rows"]] == [row["id"] for row in full["rows"]]
+
+
+@pytest.mark.parametrize("extra", [{}, {"certify": True}])
+def test_compact_without_a_bundle_is_a_400(client, extra):
+    body = {"vector": Q, "k": 5, "compact": True} | extra
+    assert client.post("/v1/collections/docs/search", json=body).status_code == 400

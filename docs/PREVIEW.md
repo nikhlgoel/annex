@@ -91,6 +91,8 @@ curl -s http://127.0.0.1:8080/health
 ```
 
 The server refuses non-loopback clients unless `ANNEX_API_KEY` is set; inside Docker that means you must set it.
+A new container has a new graph key, so it builds each graph once at its first open. To avoid that, set `ANNEX_GRAPH_KEY` to a
+file on a second volume, not under `/data`.
 
 ## What we would like to hear
 
@@ -109,5 +111,7 @@ You do not need to read the source to help. If something in the documentation is
 - The HTTP server binds to loopback unless you tell it otherwise. Do not publish its port without `ANNEX_API_KEY` and TLS in
   front of it.
 - The CLI and library create the database directory you point them at. Point them at a scratch directory.
-- A preview database can be deleted by removing its directory. There is nothing else on your system.
+- A preview database can be deleted by removing its directory. The only other file is the key for saved graphs,
+  `~/.local/state/annex/graph.key` (on Windows `%LOCALAPPDATA%\annex\graph.key`), which can be deleted too; `ANNEX_GRAPH_KEY=0`
+  keeps it from being made.
 - Report a security problem privately, as `SECURITY.md` describes, not in a public issue.

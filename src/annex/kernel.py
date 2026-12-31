@@ -81,9 +81,18 @@ HAS_BULK_BUILD = HnswGraph is not None and hasattr(HnswGraph, "add_batch")
 #: Many searches in one call on the kernel's threads (``search_batch``: one lock, one release of the GIL): the kernel
 #: of L30/S2 and later.
 HAS_BATCH_SEARCH = HnswGraph is not None and hasattr(HnswGraph, "search_batch")
+#: The same call answering with flat arrays (``search_batch_flat``): no Python object per hit.
+HAS_FLAT_BATCH = HnswGraph is not None and hasattr(HnswGraph, "search_batch_flat")
+
+#: The bound and the candidate selection of an exact search in one kernel call (:func:`_candidates_native`); older
+#: extensions estimate only, and NumPy does the rest.
+HAS_CANDIDATES = hasattr(_native, "exact_candidates")
 #: A graph whose layer 0 is always connected and that has one node per distinct vector: the kernel of L44/L53 and later.
 #: An older one still works, without that promise; its graph is then not the one the Python index builds.
 HAS_SPANNING_TREE = HnswGraph is not None and hasattr(HnswGraph, "parent_of")
+
+#: a graph can be written out as arrays and read back (``dump`` and ``load``)
+HAS_SAVED_GRAPH = HnswGraph is not None and hasattr(HnswGraph, "load")
 
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"
@@ -177,21 +186,21 @@ def fast_gather(
 # canonical
 # ---------------------------------------------------------------------------------------------
 def _canon_rows_numpy(rows: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarray:
-    """Canonical distances in NumPy.  ``cumsum`` is strictly sequential along its axis, unlike
-    ``sum`` / ``add.reduce`` / ``einsum`` (pairwise or unspecified), so it is the only reduction
-    allowed here.  ``+ 0.0`` turns a ``-0.0`` sum into ``+0.0``, as the Rust loop (which starts
-    from ``+0.0``) produces."""
+    """Canonical distances in NumPy, to one ``query`` or row by row to a matrix of them.  ``cumsum``
+    is strictly sequential along its axis, unlike ``sum`` / ``add.reduce`` / ``einsum`` (pairwise or
+    unspecified), so it is the only reduction allowed here.  ``+ 0.0`` turns a ``-0.0`` sum into
+    ``+0.0``, as the Rust loop (which starts from ``+0.0``) produces."""
     n, dim = rows.shape
-    q64 = query.astype(np.float64)
     out = np.empty(n, dtype=np.float64)
     step = max(1, _CANON_BLOCK_ELEMS // max(dim, 1))
     for lo in range(0, n, step):
         block = rows[lo : lo + step]
+        other = query if query.ndim == 1 else query[lo : lo + step]
         if metric is Metric.L2:
-            x = np.subtract(block, q64, dtype=np.float64)
+            x = np.subtract(block, other, dtype=np.float64)
             np.multiply(x, x, out=x)
         else:
-            x = np.multiply(block, q64, dtype=np.float64)
+            x = np.multiply(block, other, dtype=np.float64)
         total = x.cumsum(axis=1)[:, -1] + 0.0
         if metric is Metric.L2:
             out[lo : lo + step] = total
@@ -222,6 +231,32 @@ def canon_rows(rows: np.ndarray, query: np.ndarray, metric: Metric) -> np.ndarra
         everything = np.arange(rows.shape[0], dtype=np.uint32)
         return _native.canon_gather(rows, everything, query, metric_tag(metric))
     return _canon_rows_numpy(rows, query, metric)
+
+
+def pairs_at_least(
+    data: np.ndarray, a: np.ndarray, b: np.ndarray, limits: np.ndarray, metric: Metric
+) -> np.ndarray:
+    """``canonical distance(data[a[i]], data[b[j]]) >= limits[i]``, a boolean matrix, for every ``i`` and ``j``.
+
+    A fast pass that is checked, like the scan's: one f64 matrix product (``einsum``, so no BLAS threads) estimates every
+    distance, and only the pairs within the error bound of their limit are computed canonically. With ``s = |x|^2 +
+    |y|^2`` the estimate and the canonical value differ by less than ``8 gamma64(d+4) (s + 1)`` for every metric."""
+    x = data[a].astype(np.float64)
+    y = data[b].astype(np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):  # a non-finite estimate is left unsure
+        size = np.einsum("ik,ik->i", x, x)[:, None] + np.einsum("ik,ik->i", y, y)
+        fast = np.einsum("ik,jk->ij", x, y)
+        if metric is Metric.L2:
+            fast = size - 2.0 * fast
+        else:
+            fast = 1.0 - fast if metric is Metric.COSINE else -fast
+        margin = 8.0 * _gamma(data.shape[1] + 4, _U64) * (size + 1.0)
+        out = fast - margin >= limits[:, None]
+        unsure = ~out & ~(fast + margin < limits[:, None])
+    if unsure.any():
+        i, j = np.nonzero(unsure)
+        out[i, j] = _canon_rows_numpy(data[b[j]], data[a[i]], metric) >= limits[i]
+    return out
 
 
 def row_norms(data: np.ndarray) -> np.ndarray:
@@ -312,6 +347,39 @@ def _candidates(
     return np.flatnonzero(hit)
 
 
+def _candidates_native(
+    data: np.ndarray,
+    norms: np.ndarray,
+    query: np.ndarray,
+    qnorm: float,
+    metric: Metric,
+    k: int,
+    keys: np.ndarray | None,
+    info: dict | None = None,
+) -> np.ndarray | None:
+    """:func:`_candidates` over the fast values of ``data`` (or of ``data[keys]``), computed, bounded and selected in one
+    kernel call: the same positions and the same ``info``."""
+    l2 = metric is Metric.L2
+    g, a = l2_bound(data.shape[1]) if l2 else dot_bound(data.shape[1])
+    found = _native.exact_candidates(
+        data,
+        None if keys is None else np.ascontiguousarray(keys, dtype=np.uint32),
+        query,
+        None if l2 else np.ascontiguousarray(norms, dtype=np.float64),
+        metric_tag(metric),
+        k,
+        g,
+        a,
+        qnorm,
+    )
+    if found is None:
+        return None
+    positions, threshold = found
+    if info is not None:
+        info.update(g=g, a=a, threshold=threshold)
+    return positions.astype(np.int64)
+
+
 def exact_topk(
     data: np.ndarray,
     norms: np.ndarray,
@@ -341,14 +409,18 @@ def exact_topk(
     pos: np.ndarray | None = None
     info: dict | None = {} if proof is not None else None
     if n > k:
-        if keys is None:
-            fast = fast_scan(data[:n], query, metric)
-            sel_norms = norms[:n] if metric is not Metric.L2 else None
-        else:
-            fast = fast_gather(data, keys, query, metric)
-            sel_norms = norms[keys] if metric is not Metric.L2 else None
         qnorm = float(row_norms(query.reshape(1, -1))[0]) if metric is not Metric.L2 else 0.0
-        pos = _candidates(fast, sel_norms, qnorm, metric, k, dim, info)
+        if HAS_NATIVE and HAS_CANDIDATES:
+            rows, row_bounds = (data[:n], norms[:n]) if keys is None else (data, norms)
+            pos = _candidates_native(rows, row_bounds, query, qnorm, metric, k, keys, info)
+        else:
+            if keys is None:
+                fast = fast_scan(data[:n], query, metric)
+                sel_norms = norms[:n] if metric is not Metric.L2 else None
+            else:
+                fast = fast_gather(data, keys, query, metric)
+                sel_norms = norms[keys] if metric is not Metric.L2 else None
+            pos = _candidates(fast, sel_norms, qnorm, metric, k, dim, info)
     if keys is None:
         cand = np.arange(n, dtype=np.int64) if pos is None else pos
     else:
@@ -402,6 +474,7 @@ def info() -> dict[str, object]:
         "canonical_candidates_last": canonical_candidates_last,
         "accelerated": (
             ["fast_scan", "fast_gather", "canon_gather", "row_norms", "select"]
+            + (["exact_candidates"] if HAS_CANDIDATES else [])
             if HAS_NATIVE
             else []
         ),

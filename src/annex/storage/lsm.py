@@ -43,12 +43,25 @@ ACCEPT_LOG_LOSS = "ANNEX_ACCEPT_LOG_LOSS"
 JOURNAL = (
     "erasures.log"  # one line per erased id: keyed digest and sequence; never the id or its data
 )
+GRAPH = (
+    "graph.agrf"  # the links of the vector index (see `annex.graph_file`), never a vector or an id
+)
+_MAX_SEQ = 1 << 61
 MIN_NEEDLE = 8  # bytes; erased strings shorter than this are not used as evidence in the scan
 FLAG_TXN = 1  # frame belongs to a transaction; applied on recovery only if its TXN_COMMIT follows
 #: what an interrupted write can leave behind: a segment, or the temporary file of a segment, manifest or log rotation
 _LEFTOVER = re.compile(
     rf"seg-[0-9a-z-]+\.aseg(\.tmp)?|{re.escape(MANIFEST)}\.tmp|MANIFEST\.tmp|wal\.log(\.shred)?\.tmp|erasures\.log\.tmp"
+    rf"|{re.escape(GRAPH)}\.tmp"
 )
+
+
+def _numbered(seq: object) -> Seq:
+    """A sequence number read from a file, refused if no store could have reached it: visibility is kept in 64-bit
+    integers that end at :data:`annex.mvcc.INF`, and later writes are numbered from here."""
+    if type(seq) is not int or not 0 <= seq < _MAX_SEQ:
+        raise CorruptionError(f"{seq!r} is not a sequence number")
+    return seq
 
 
 @dataclass(slots=True)
@@ -219,7 +232,7 @@ class LSMStore:
         if missing:  # erasures this copy has not performed (a restored backup): perform them now
             for d, s in missing.items():
                 self._pending[d] = max(self._pending.get(d, 0), s)
-            self._seq = max(self._seq, *missing.values())
+            self._seq = _numbered(max(self._seq, *missing.values()))
             # the manifest first: once the journal names them, a later open would take them as done
             self._write_manifest()
             self._journal_append(missing)
@@ -228,6 +241,7 @@ class LSMStore:
             journaled
         ):  # later writes must be numbered after every erasure, or they would look older than it
             self._seq = max(self._seq, *journaled.values())
+        _numbered(self._seq)
         self._shred_orphans()
 
         for name in self._segments:  # oldest first: later segments overwrite
@@ -336,7 +350,7 @@ class LSMStore:
                 free(f, shred_first=True, keep_shared=True)
 
     def _replay_frame(self, frame: Frame) -> None:
-        self._seq = max(self._seq, frame.seq)
+        self._seq = max(self._seq, _numbered(frame.seq))
         if frame.type is FrameType.ERASE:
             for d in decode_erase(frame.payload):
                 self._pending[d.hex()] = max(self._pending.get(d.hex(), 0), frame.seq)
@@ -352,6 +366,7 @@ class LSMStore:
         self._memtable[rec.id] = rec
 
     def _apply_entry(self, rec: StoredRecord) -> None:
+        _numbered(rec.seq)
         if self._erased_before(rec.id, rec.seq):
             self._recovered_erased.add(rec.id)
             return  # written before an erasure that recovery is still completing
@@ -649,6 +664,10 @@ class LSMStore:
         return self._purge(set(ids))
 
     def _purge(self, ids: set[str]) -> dict:
+        for name in (GRAPH, f"{GRAPH}.tmp"):  # they link the erased rows to what is near them
+            graph = self.dir / name
+            if graph.is_file() or graph.is_symlink():
+                free(graph, shred_first=True, keep_shared=self.spare_shared)
         needles = self._needles(ids)
         for rid in ids:
             rec = self._table.get(rid)
@@ -696,6 +715,12 @@ class LSMStore:
             "verified": not found,
             "residual_files": sorted(found),
         }
+
+    @property
+    def erasures_mark(self) -> tuple[int, int]:
+        """What the journal held after the last erasure: a file made before another erasure has another one."""
+        assert self._journal_mark is not None  # set by recovery
+        return self._journal_mark
 
     def journal(self) -> dict[str, Seq]:
         """Every erasure this store has performed: keyed digest -> sequence of the erasure.

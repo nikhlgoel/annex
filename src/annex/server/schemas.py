@@ -122,6 +122,8 @@ class SearchRequest(BaseModel):
     #: with ``certify``: also return a self-contained proof bundle (every row of the scope) for
     #: ``tools/verify_certificate.py``; large, so opt-in
     bundle: bool = False
+    #: with ``bundle``: the bundle's vectors as base64 of their float32 bytes, about a quarter of the size
+    compact: bool = False
     strict: bool = (
         False  # unknown fields, type and case mismatches become 400s instead of diagnostics
     )

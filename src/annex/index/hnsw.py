@@ -38,7 +38,9 @@ from ..errors import IndexError_
 from ..kernel import rank_canonical
 from ..types import Metric
 from .base import Predicate, VectorIndex
-from .space import PQSpace, VectorSpace
+from .saved import MAX_LEVEL, NONE, SavedGraph
+from .saved import ROOT as SAVED_ROOT
+from .space import ExactSpace, PQSpace, VectorSpace
 
 FILTER_MODES = ("traverse", "acorn")
 
@@ -321,7 +323,7 @@ class HNSWIndex(VectorIndex):
             self._parent[key] = ROOT
             return
 
-        ctx = self.space.query_context(vector)
+        ctx = self.space.insert_context(vector)
         ep = self._entry
         ep_dist = float(self.space.distances_ctx(ctx, np.array([ep], dtype=np.int64))[0])
 
@@ -371,8 +373,6 @@ class HNSWIndex(VectorIndex):
         point is :meth:`add`. The keys must be new and distinct. A batch is counted in nodes: a row that is a copy (of a
         node, or of an earlier point) is met on the way and joins its node when the batch is in.
         """
-        from .space import ExactSpace
-
         keys = [int(k) for k in keys]
         n = len(keys)
         if not isinstance(self.space, ExactSpace):
@@ -420,7 +420,7 @@ class HNSWIndex(VectorIndex):
     ) -> list[list[int]]:
         """The neighbours point ``i`` of a batch chooses on each of its layers, from the graph as it is (nothing is changed)."""
         key, level = keys[i], levels[i]
-        ctx = self.space.query_context(matrix[i])
+        ctx = self.space.insert_context(matrix[i])
         ep = entry
         ep_dist = float(self.space.distances_ctx(ctx, np.array([ep], dtype=np.int64))[0])
         for lv in range(max_level, level, -1):
@@ -658,6 +658,94 @@ class HNSWIndex(VectorIndex):
         self.space.wipe(key)
 
     # ------------------------------------------------------------------
+    # saving and loading
+    # ------------------------------------------------------------------
+    def dump(self) -> SavedGraph:
+        """The graph as flat arrays (see :class:`SavedGraph`), one row for each key up to the highest one written."""
+        if self._entry is None or self._max_level > MAX_LEVEL:
+            raise IndexError_("this graph has no saved form")
+        rows = self.space.count
+        carrier = np.full(rows, NONE, dtype=np.uint32)
+        level = np.full(rows, -1, dtype=np.int32)
+        parent = np.full(rows, NONE, dtype=np.uint32)
+        for key, top in self._levels.items():
+            carrier[key], level[key] = key, top
+            parent[key] = SAVED_ROOT if self._parent[key] == ROOT else self._parent[key]
+        for key, shared in self._carrier.items():
+            carrier[key] = shared.node
+        lists = [
+            layer[key] for layer in self._links[: self._max_level + 1] for key in sorted(layer)
+        ]
+        return SavedGraph(
+            carrier,
+            level,
+            parent,
+            np.array([len(links) for links in lists], dtype=np.uint32),
+            np.array([n for links in lists for n in links], dtype=np.uint32),
+            self._entry,
+        )
+
+    def load(
+        self, saved: SavedGraph, gone: np.ndarray, vectors: np.ndarray, *, threads: int = 0
+    ) -> None:
+        """Fill this empty index with a saved graph, without the rows of ``gone``. The rows that stay take the keys 0, 1,
+        2, ... in order; ``vectors`` holds theirs. ``ValueError`` if ``saved`` is not a graph of these vectors, and the
+        index is then of no use. (``threads`` is for the native graph.)
+
+        The nodes that leave have no vector any more, so they leave all at once: a list that named one is chosen again
+        from what is left of it and of the lists of those that left, as :meth:`_detach` does for one node, and the
+        parts the tree falls into are joined. With nothing gone, the graph is the saved one, list for list."""
+        if self._levels or not isinstance(self.space, ExactSpace):
+            raise IndexError_("a saved graph is loaded into an empty index with exact vectors")
+        saved.check(self.cfg.m, self.cfg.m_max0)
+        name = saved.names(gone).tolist()
+        self.space.set_many(np.arange(len(vectors)), vectors)
+
+        top = saved.level.tolist()
+        rest = iter(np.split(saved.links, np.cumsum(saved.degree)[:-1]))
+        before = [
+            {row: next(rest).tolist() for row in np.flatnonzero(saved.level >= lv).tolist()}
+            for lv in range(max(top) + 1)
+        ]
+        nodes = sorted((name[row], row) for row in before[0] if name[row] != NONE)
+        for key, row in nodes:
+            up = int(saved.parent[row])
+            self._levels[key] = top[row]
+            self._parent[key] = ROOT if up == SAVED_ROOT or name[up] == NONE else name[up]
+        hurt: list[tuple[int, int, list[int]]] = []
+        for lv, lists in enumerate(before[: max(self._levels.values()) + 1]):
+            self._ensure_levels(lv)
+            for key, row in nodes:
+                if top[row] < lv:
+                    continue
+                kept = [name[n] for n in lists[row] if name[n] != NONE]
+                self._links[lv][key] = kept
+                if len(kept) < len(lists[row]):
+                    via = (name[x] for n in lists[row] if name[n] == NONE for x in lists[n])
+                    hurt.append((lv, key, sorted({*kept, *via} - {key, NONE})))
+        for lv, key, pool in hurt:
+            cap = self.cfg.m_max0 if lv == 0 else self.cfg.m
+            self._links[lv][key] = self._reselect(key, pool, cap, lv)
+
+        for key, _ in nodes:
+            if self._claim(key) != key:
+                raise ValueError("saved graph: two nodes hold the same vector")
+        for key, row in enumerate(np.flatnonzero(~gone).tolist()):
+            node = name[saved.carrier[row]]
+            if node != key:
+                if self.space.get(key).tobytes() != self.space.get(node).tobytes():
+                    raise ValueError("saved graph: a copy whose vector is not its node's")
+                self._share(key, node)
+        if name[saved.entry] == NONE:
+            self._reelect()
+        else:
+            self._entry = name[saved.entry]
+            self._max_level = self._levels[self._entry]
+        self._mend_tree()
+        for _ in range(saved.rows):  # later rows go on drawing levels where the saved ones ended
+            self._random_level()
+
+    # ------------------------------------------------------------------
     # search
     # ------------------------------------------------------------------
     def _dists_from(self, a: int, keys: list[int]) -> list[tuple[float, int]]:
@@ -703,6 +791,7 @@ class HNSWIndex(VectorIndex):
         the graph never becomes disconnected under selective filters.
         """
         layer = self._links[level]
+        everything = allow is None and not skip_deleted  # as in construction: nothing to ask a node
         visited: set[int] = {k for _, k in entry_points}
         candidates: list[tuple[float, int]] = list(entry_points)
         heapq.heapify(candidates)
@@ -732,7 +821,7 @@ class HNSWIndex(VectorIndex):
                 if len(results) >= ef and dd >= worst:
                     continue
                 heapq.heappush(candidates, (dd, kk))
-                if self._acceptable(kk, allow, skip_deleted):
+                if everything or self._acceptable(kk, allow, skip_deleted):
                     heapq.heappush(results, (-dd, kk))
                     if len(results) > ef:
                         heapq.heappop(results)
@@ -847,21 +936,72 @@ class HNSWIndex(VectorIndex):
         directions, which is what preserves long-range navigability.
         """
         pool = sorted((d, k) for d, k in candidates if k != base)
-        selected: list[int] = []
-        discarded: list[int] = []
-        for dist, cand in pool:
-            if len(selected) >= m:
-                break
-            if not selected or all(d >= dist for d, _ in self._dists_from(cand, selected)):
-                selected.append(cand)
-            else:
-                discarded.append(cand)
+        if isinstance(self.space, PQSpace):
+            selected, discarded = self._diversify_quantised(self.space, pool, m)
+        else:
+            selected, discarded = self._diversify(pool, m)
         # keepPrunedConnections: top up with the best rejects to hit degree M
         for cand in discarded:
             if len(selected) >= m:
                 break
             selected.append(cand)
         return selected
+
+    def _diversify(self, pool: list[tuple[float, int]], m: int) -> tuple[list[int], list[int]]:
+        """The ``(selected, discarded)`` of :meth:`_select_neighbors`, a block of candidates to a call."""
+        selected: list[int] = []
+        discarded: list[int] = []
+        size = self.space.pairs_block
+        for lo in range(0, len(pool), size):
+            if len(selected) >= m:
+                break
+            block = pool[lo : lo + size]
+            first = len(selected)
+            # one call for the block: its candidates against the selected, then against the earlier ones of the block,
+            # chosen or not, because which of them are chosen is only known afterwards
+            others = selected + [k for _, k in block[:-1]]
+            # apart[i][j]: candidate i is no nearer to others[j] than to the base
+            apart: list[list[bool]] = [[]] * len(block)
+            if others:
+                keys = [k for _, k in block]
+                apart = self.space.pairs_at_least(keys, others, [d for d, _ in block]).tolist()
+            chosen = list(range(first))  # the places in ``others`` that are selected
+            for i, (_, cand) in enumerate(block):
+                if len(selected) >= m:
+                    break
+                # counted as the native build counts: what the algorithm asks for, not what the block computed
+                self._distance_calls += len(chosen)
+                if all(map(apart[i].__getitem__, chosen)):
+                    selected.append(cand)
+                    chosen.append(first + i)
+                else:
+                    discarded.append(cand)
+        return selected, discarded
+
+    def _diversify_quantised(
+        self, space: PQSpace, pool: list[tuple[float, int]], m: int
+    ) -> tuple[list[int], list[int]]:
+        """The ``(selected, discarded)`` of :meth:`_select_neighbors`, its test turned round: each neighbour chosen is
+        measured once against all later candidates (at most ``m`` batches), not each candidate against those chosen
+        (one Python call per candidate, the largest cost of a quantised build after scoring codes)."""
+        keys = np.array([k for _, k in pool], dtype=np.int64)
+        dists = np.array([d for d, _ in pool], dtype=np.float64)
+        clear = np.ones(len(pool), dtype=bool)  # no chosen neighbour is closer than the base is
+        selected: list[int] = []
+        discarded: list[int] = []
+        for i, (_, cand) in enumerate(pool):
+            if len(selected) >= m:
+                break
+            # counted as the plain walk counts: what the algorithm asks for, not what the batch computed
+            self._distance_calls += len(selected)
+            if not clear[i]:
+                discarded.append(cand)
+                continue
+            selected.append(cand)
+            rest = keys[i + 1 :]
+            if rest.size and len(selected) < m:
+                clear[i + 1 :] &= space.distances_to(rest, cand) >= dists[i + 1 :]
+        return selected, discarded
 
     def search(
         self,

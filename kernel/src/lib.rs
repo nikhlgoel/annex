@@ -7,6 +7,7 @@
 //! no Python in the loop.
 
 pub mod core;
+pub mod exact;
 pub mod gate;
 pub mod graph;
 #[cfg(feature = "s5")]
@@ -23,12 +24,28 @@ use crate::core::{
     canon_gather as canon_gather_rows, fast_gather as fast_gather_rows,
     fast_scan as fast_scan_rows, row_norms as row_norms_of, top_k, KernelError, Metric,
 };
+use crate::exact::{candidates, Bound as ErrorBound};
 use crate::gate::{Broken, WriterFirst};
-use crate::graph::{Allow, BatchPlan, Graph, GraphError};
+use crate::graph::{Allow, BatchPlan, Graph, GraphError, Saved};
 use crate::simd::{available_isas, selected_isa, Isa};
 
 /// `(indices, values)` as returned by [`select`].
 type Selection<'py> = (Bound<'py, PyArray1<u32>>, Bound<'py, PyArray1<f32>>);
+
+/// `(keys, distances, counts)` as returned by `search_batch_flat`: the hits of every row one after another, and how
+/// many each row has.
+type FlatHits<'py> =
+    (Bound<'py, PyArray1<u32>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u32>>);
+
+/// `(carrier, level, parent, degree, links, entry)`: the fields of `annex.index.saved.SavedGraph`.
+type SavedArrays<'py> = (
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<i32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    u32,
+);
 
 fn metric_from(tag: u8) -> PyResult<Metric> {
     Metric::from_tag(tag).ok_or_else(|| PyValueError::new_err(format!("unknown metric tag {tag}")))
@@ -101,6 +118,37 @@ fn fast_scan<'py>(
     let mut out = vec![0.0f32; data.shape()[0]];
     py.detach(|| fast_scan_rows(isa, rows, dim, query, metric, &mut out)).map_err(map_err)?;
     Ok(PyArray1::from_vec(py, out))
+}
+
+/// The positions (among `keys`, or among all rows) that may be among the `k` nearest, ascending, with the threshold
+/// that ruled the others out; `None` when nothing is ruled out. The fast values are those of `fast_scan` and
+/// `fast_gather`, and the rows kept are those `annex.kernel` keeps from them.
+#[pyfunction]
+#[pyo3(signature = (data, keys, query, norms, metric, k, g, a, qnorm))]
+#[allow(clippy::too_many_arguments)]
+fn exact_candidates<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<'py, f32>,
+    keys: Option<PyReadonlyArray1<'py, u32>>,
+    query: PyReadonlyArray1<'py, f32>,
+    norms: Option<PyReadonlyArray1<'py, f64>>,
+    metric: u8,
+    k: usize,
+    g: f64,
+    a: f64,
+    qnorm: f64,
+) -> PyResult<Option<(Bound<'py, PyArray1<u32>>, f64)>> {
+    let metric = metric_from(metric)?;
+    let (rows, dim) = matrix(&data)?;
+    let keys = keys.as_ref().map(|keys| contiguous(keys, "keys")).transpose()?;
+    let query = contiguous(&query, "query")?;
+    let norms = norms.as_ref().map(|norms| contiguous(norms, "norms")).transpose()?;
+    let bound = ErrorBound { g, a, qnorm };
+    let isa = selected_isa();
+    let found = py
+        .detach(|| candidates(isa, rows, dim, keys, query, norms, metric, k, bound))
+        .map_err(map_err)?;
+    Ok(found.map(|c| (PyArray1::from_vec(py, c.positions), c.threshold)))
 }
 
 /// Canonical f64 distances from `query` to the rows of `data` named by `keys`: identical bits on
@@ -218,6 +266,30 @@ impl PyGraph {
             Err(PyValueError::new_err(format!("{what} has the wrong number of columns")))
         }
     }
+
+    /// The walks of `search_batch` and `search_batch_flat`, with the GIL released.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_batch(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        queries: PyReadonlyArray2<'_, f32>,
+        k: usize,
+        ef: usize,
+        mask: Option<PyReadonlyArray1<'_, bool>>,
+        acorn: bool,
+        threads: usize,
+    ) -> PyResult<Vec<Vec<(u32, f64)>>> {
+        let (rows, cols) = matrix(&data)?;
+        self.check_dim(cols, "the matrix")?;
+        let (qs, qcols) = matrix(&queries)?;
+        self.check_dim(qcols, "the query matrix")?;
+        let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
+        py.detach(|| {
+            let g = self.inner.read().map_err(broken)?;
+            g.search_batch(rows, qs, k, ef, m, acorn, threads).map_err(graph_err)
+        })
+    }
 }
 
 #[pymethods]
@@ -301,6 +373,52 @@ impl PyGraph {
         py.detach(|| self.inner.write().map_err(broken)?.purge(rows, key).map_err(graph_err))
     }
 
+    /// The graph as flat arrays for rows `0..rows`: see `Graph::dump`.
+    fn dump<'py>(&self, py: Python<'py>, rows: usize) -> PyResult<SavedArrays<'py>> {
+        let saved = py.detach(|| self.inner.read().map_err(broken).map(|g| g.dump(rows)))?;
+        let s = saved.ok_or_else(|| PyValueError::new_err("this graph has no saved form"))?;
+        Ok((
+            PyArray1::from_vec(py, s.carrier),
+            PyArray1::from_vec(py, s.level),
+            PyArray1::from_vec(py, s.parent),
+            PyArray1::from_vec(py, s.degree),
+            PyArray1::from_vec(py, s.links),
+            s.entry,
+        ))
+    }
+
+    /// Fill this empty graph with what `dump` wrote, without the rows of `gone`: see `Graph::load`.
+    #[allow(clippy::too_many_arguments)] // the arguments are the call's Python signature
+    fn load(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        carrier: PyReadonlyArray1<'_, u32>,
+        level: PyReadonlyArray1<'_, i32>,
+        parent: PyReadonlyArray1<'_, u32>,
+        degree: PyReadonlyArray1<'_, u32>,
+        links: PyReadonlyArray1<'_, u32>,
+        entry: u32,
+        gone: PyReadonlyArray1<'_, bool>,
+        threads: usize,
+    ) -> PyResult<()> {
+        let (rows, cols) = matrix(&data)?;
+        self.check_dim(cols, "the matrix")?;
+        let saved = Saved {
+            carrier: contiguous(&carrier, "carrier")?,
+            level: contiguous(&level, "level")?,
+            parent: contiguous(&parent, "parent")?,
+            degree: contiguous(&degree, "degree")?,
+            links: contiguous(&links, "links")?,
+            entry,
+        };
+        let gone = contiguous(&gone, "gone")?;
+        py.detach(|| {
+            let mut g = self.inner.write().map_err(broken)?;
+            g.load(rows, &saved, gone, threads).map_err(graph_err)
+        })
+    }
+
     /// Keep an 8-bit copy of `data` and use it in `search` to skip exact distances that cannot change the answer (S5);
     /// `False` if the kernel was built without the `s5` feature.
     fn enable_codes(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>) -> PyResult<bool> {
@@ -312,6 +430,14 @@ impl PyGraph {
     /// Never skip `key` on the strength of its old code; call before its vector is rewritten.
     fn forget_code(&self, py: Python<'_>, key: u32) {
         py.detach(|| self.inner.write_even_if_broken().forget_code(key))
+    }
+
+    /// With codes enabled: walk queries on them and rescore the answers exactly, instead of the lossless skip.
+    fn set_walk_codes(&self, py: Python<'_>, on: bool) -> PyResult<()> {
+        py.detach(|| {
+            self.inner.write().map_err(broken)?.set_walk_codes(on);
+            Ok(())
+        })
     }
 
     /// Drop the 8-bit copy. Works on a broken graph too: the codes are copies of vectors, and an erasure must be able
@@ -400,15 +526,43 @@ impl PyGraph {
         acorn: bool,
         threads: usize,
     ) -> PyResult<Vec<Vec<(u32, f64)>>> {
-        let (rows, cols) = matrix(&data)?;
-        self.check_dim(cols, "the matrix")?;
-        let (qs, qcols) = matrix(&queries)?;
-        self.check_dim(qcols, "the query matrix")?;
-        let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
-        py.detach(|| {
-            let g = self.inner.read().map_err(broken)?;
-            g.search_batch(rows, qs, k, ef, m, acorn, threads).map_err(graph_err)
-        })
+        self.walk_batch(py, data, queries, k, ef, mask, acorn, threads)
+    }
+
+    /// `search_batch` as three arrays, so that no Python object is made per hit: the same walks, keys and distances.
+    #[pyo3(signature = (data, queries, k, ef, mask=None, acorn=false, threads=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_batch_flat<'py>(
+        &self,
+        py: Python<'py>,
+        data: PyReadonlyArray2<'py, f32>,
+        queries: PyReadonlyArray2<'py, f32>,
+        k: usize,
+        ef: usize,
+        mask: Option<PyReadonlyArray1<'py, bool>>,
+        acorn: bool,
+        threads: usize,
+    ) -> PyResult<FlatHits<'py>> {
+        let found = self.walk_batch(py, data, queries, k, ef, mask, acorn, threads)?;
+        let (keys, dists, counts) = py.detach(move || {
+            let total = found.iter().map(Vec::len).sum();
+            let mut keys = Vec::with_capacity(total);
+            let mut dists = Vec::with_capacity(total);
+            let mut counts = Vec::with_capacity(found.len());
+            for row in found {
+                counts.push(row.len() as u32); // at most one hit per key, and keys are u32
+                for (key, dist) in row {
+                    keys.push(key);
+                    dists.push(dist);
+                }
+            }
+            (keys, dists, counts)
+        });
+        Ok((
+            PyArray1::from_vec(py, keys),
+            PyArray1::from_vec(py, dists),
+            PyArray1::from_vec(py, counts),
+        ))
     }
 
     /// The neighbours, on `level`, of the node that carries `key`.
@@ -486,6 +640,7 @@ impl PyGraph {
 fn annex_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyGraph>()?;
+    m.add_function(wrap_pyfunction!(exact_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(fast_gather, m)?)?;
     m.add_function(wrap_pyfunction!(batch_plan, m)?)?;
     m.add_function(wrap_pyfunction!(fast_scan, m)?)?;

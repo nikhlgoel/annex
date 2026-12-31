@@ -4,6 +4,7 @@ equal distances and equal text scores, on certificates of any age, and on bundle
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import math
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from annex import Database
+from annex import Database, QueryError
 from annex.certify_hybrid import fuse
 from annex.text import bm25 as bm25_module
 
@@ -352,6 +353,26 @@ def test_an_old_certificate_still_verifies_and_now_has_its_ties_checked(db, name
     assert not standalone(forged)
 
 
+#: ``annex-scope-digest/2`` of ``old_world``: every row, and the rows that pass ``{"g": 1}``
+ALL_ROWS_2 = "2c43bf8d45e2e04430d66c29c89ec66877463d9abbacbc5cc02512fe41b987e7"
+FILTERED_2 = "998a2c46969aa575835f8ec316ae1ab08a2fa517f88bc09c94bd1a94c672ea77"
+
+
+def in_version_2(cert, *, filtered: bool):
+    """A frozen version 1 certificate with what version 2 changes: the name and the scope digests."""
+    cert = copy.deepcopy(cert)
+    dense = cert if cert["claim"] == "exact_top_k" else cert["dense"]
+    for part in (cert, dense):
+        if part:
+            part["format"] = "annex-certificate/2"
+    if dense:
+        dense["scope"]["digest"] = FILTERED_2 if filtered else ALL_ROWS_2
+    if "lexical" in cert:
+        cert["lexical"]["corpus"]["digest"] = ALL_ROWS_2
+        cert["lexical"]["candidates"]["digest"] = FILTERED_2 if filtered else ALL_ROWS_2
+    return cert
+
+
 def test_the_definition_has_not_moved(db):
     """The digests, hits and scores of the certificates the engine makes now are those it made before."""
     old = json.loads(OLD.read_text(encoding="utf-8"))
@@ -363,7 +384,8 @@ def test_the_definition_has_not_moved(db):
         "filtered": {"vector": q, "text": "apple", "filter": {"g": 1}},
     }.items():
         for _ in range(2):  # the second from remembered digests
-            now, then = c.search(k=2, certify=True, **kwargs).certificate, old[name]["certificate"]
+            now = c.search(k=2, certify=True, **kwargs).certificate
+            then = in_version_2(old[name]["certificate"], filtered=name == "filtered")
             for a, b in ((now, then), (now.get("dense"), then.get("dense"))):
                 if b is None:
                     assert a is None
@@ -517,3 +539,176 @@ def test_a_compact_bundle_says_the_same_in_a_quarter_of_the_space(tmp_path):
             broken["rows"][0]["vector"] = bad
             assert not standalone(broken), bad
     db.close()
+
+
+def test_search_makes_a_compact_bundle(db):
+    c, q = tied(db)
+    for vec, text in ((q, None), (q, "apple"), (None, "apple")):
+        res = c.search(vec, text=text, k=2, certify=True, bundle=True, compact=True)
+        assert res.bundle == c.export_proof_bundle(res.certificate, vec, compact=True)
+        assert res.bundle != c.export_proof_bundle(res.certificate, vec) or vec is None
+        assert standalone(res.bundle), failed(res.bundle)
+
+
+def test_compact_without_a_bundle_is_refused(db):
+    c, q = tied(db)
+    with pytest.raises(QueryError, match="compact"):
+        c.search(q, k=2, certify=True, compact=True)
+
+
+# ---- the scope digest and the certificate formats ------------------------------------------------------------------
+
+#: U+1FAE9 is new in Unicode 16: ``repr`` escapes it on a Python with older tables and not on a newer one
+ODD_IDS = ["a", "é", "飛", "\U0001fae9", "'\"\\\n%s", "x" * 300]
+
+
+def framed_scope(pairs) -> str:
+    """The version 2 scope digest, written out from its definition."""
+    h = hashlib.sha256(b"annex-scope-digest/2\n")
+    for doc_id, born in sorted(pairs):
+        raw = doc_id.encode("utf-8")
+        h.update(len(raw).to_bytes(8, "little") + raw + born.to_bytes(8, "little"))
+    return h.hexdigest()
+
+
+def repr_scope(pairs) -> str:
+    """The version 1 scope digest."""
+    return hashlib.sha256(b"".join(repr(p).encode() + b"\n" for p in sorted(pairs))).hexdigest()
+
+
+def odd(db):
+    c = db.create_collection("odd", 4, metric="l2", index="flat")
+    for i, doc in enumerate(ODD_IDS):
+        c.upsert(doc, np.array([i, 0, 0, 0], np.float32), {"g": i % 2}, text="apple pie")
+    return c, np.zeros(4, np.float32)
+
+
+def named_scopes(cert, rows):
+    """Every (scope digest holder, the rows it names) of a bundle's certificate."""
+    if cert["claim"] == "exact_top_k":
+        return [(cert["scope"], [(r["id"], r["born"]) for r in rows])]
+    out = [
+        (cert["lexical"][part], [(r["id"], r["born"]) for r in rows if r[flag]])
+        for part, flag in (("corpus", "corpus"), ("candidates", "candidate"))
+    ]
+    if cert["dense"] is not None:
+        out.append((cert["dense"]["scope"], [(r["id"], r["born"]) for r in rows if r["dense"]]))
+    return out
+
+
+def as_version_1(bundle):
+    """The bundle as an engine that issued ``annex-certificate/1`` would have written it."""
+    old = copy.deepcopy(bundle)
+    cert = old["certificate"]
+    for part in (cert, cert.get("dense")):
+        if part:
+            part["format"] = "annex-certificate/1"
+    for named, pairs in named_scopes(cert, old["rows"]):
+        named["digest"] = repr_scope(pairs)
+    return old
+
+
+@pytest.mark.parametrize("text", [None, "apple"])
+def test_the_scope_digest_is_over_the_utf8_bytes_of_each_id(db, text):
+    c, q = odd(db)
+    cert = c.search(q, text=text, filter={"g": 0}, k=2, certify=True).certificate
+    assert cert["format"] == "annex-certificate/2"
+    bundle = c.export_proof_bundle(cert, q)
+    for named, pairs in named_scopes(cert, bundle["rows"]):
+        assert pairs and named["digest"] == framed_scope(pairs)
+    assert c.verify(cert, q)["ok"] and standalone(bundle), failed(bundle)
+
+
+@pytest.mark.parametrize("text", [None, "apple"])
+def test_a_version_1_certificate_still_verifies(db, text):
+    c, q = odd(db)
+    cert = c.search(q, text=text, filter={"g": 0}, k=2, certify=True).certificate
+    old = as_version_1(c.export_proof_bundle(cert, q))
+    assert standalone(old), failed(old)
+    report = c.verify(old["certificate"], q)
+    assert report["ok"], report["checks"]
+
+
+def refused_by_both(c, q, bundle) -> bool:
+    return not c.verify(bundle["certificate"], q)["ok"] and not standalone(bundle)
+
+
+@pytest.mark.parametrize("text", [None, "apple"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "annex-certificate/1",
+        "annex-certificate/3",
+        "annex-certificate/2 ",
+        None,
+        2,
+        ["annex-certificate/2"],
+        {},
+    ],
+)
+def test_a_certificate_under_another_format_name_fails_in_both_verifiers(db, text, name):
+    c, q = odd(db)
+    bundle = c.export_proof_bundle(c.search(q, text=text, k=2, certify=True).certificate, q)
+    bundle["certificate"]["format"] = name
+    if text:
+        bundle["certificate"]["dense"]["format"] = name
+    assert refused_by_both(c, q, bundle)
+
+
+@pytest.mark.parametrize("outer", [1, 2])
+def test_a_dense_stage_of_the_other_format_fails_in_both_verifiers(db, outer):
+    c, q = odd(db)
+    new = c.export_proof_bundle(c.search(q, text="apple", k=2, certify=True).certificate, q)
+    old = as_version_1(new)
+    mixed, other = (old, new) if outer == 1 else (new, old)
+    assert standalone(mixed) and standalone(other)
+    mixed["certificate"]["dense"] = other["certificate"]["dense"]  # honest under its own name
+    assert refused_by_both(c, q, mixed)
+
+
+def test_an_empty_scope_cannot_be_renamed_to_the_other_format(db):
+    c, q = odd(db)
+    bundle = c.export_proof_bundle(c.search(q, k=2, filter={"g": 7}, certify=True).certificate, q)
+    assert standalone(bundle) and not bundle["rows"]
+    bundle["certificate"]["format"] = "annex-certificate/1"
+    assert refused_by_both(c, q, bundle)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("text", [None, "apple"])
+def test_a_truncated_or_altered_scope_digest_fails_in_both_verifiers(db, version, text):
+    c, q = odd(db)
+    bundle = c.export_proof_bundle(c.search(q, text=text, k=2, certify=True).certificate, q)
+    if version == 1:
+        bundle = as_version_1(bundle)
+    cert = bundle["certificate"]
+    named = cert["scope"] if text is None else cert["lexical"]["corpus"]
+    good = named["digest"]
+    for bad in (good[:-1], "", good[::-1], good.upper(), None):
+        named["digest"] = bad
+        assert refused_by_both(c, q, bundle), bad
+
+
+def test_a_damaged_bundle_file_fails_without_a_traceback(db, tmp_path):
+    c, q = odd(db)
+    bundle = c.export_proof_bundle(c.search(q, k=2, certify=True).certificate, q)
+    whole = json.dumps(bundle).encode()
+    huge, unpaired = copy.deepcopy(bundle), copy.deepcopy(bundle)
+    huge["rows"][0]["born"] = 2**64
+    unpaired["rows"][0]["id"] = "\ud800"
+    path = tmp_path / "bundle.json"
+    for data in (
+        whole[: len(whole) // 2],
+        b"",
+        b"\xff" + whole,
+        json.dumps(huge).encode(),
+        json.dumps(unpaired).encode(),
+    ):
+        path.write_bytes(data)
+        out = subprocess.run(
+            [sys.executable, "-I", str(TOOL), str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert out.returncode == 1 and "Traceback" not in out.stderr, out.stderr

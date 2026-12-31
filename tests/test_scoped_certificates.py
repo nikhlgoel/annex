@@ -268,3 +268,13 @@ def test_http_hostile_certificates_from_a_scoped_caller_never_give_a_5xx(http, j
         "/v1/collections/m/verify", json={"certificate": junk, "vector": Q4}, headers=_h("alice")
     )
     assert r.status_code < 500, r.text[:200]
+
+
+def test_a_scoped_caller_gets_a_compact_bundle_of_their_rows(world):
+    coll, who, owner, q = world
+    alice = who["alice"]
+    res = alice.search(q, k=5, certify=True, bundle=True, compact=True)
+    plain = alice.export_proof_bundle(res.certificate, q)
+    assert res.bundle == alice.export_proof_bundle(res.certificate, q, compact=True) != plain
+    assert all(type(r["vector"]) is str for r in res.bundle["rows"])
+    assert {owner[ext(r["id"])] for r in res.bundle["rows"]} == {"user:alice", "shared"}

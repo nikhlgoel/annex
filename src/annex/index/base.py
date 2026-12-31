@@ -80,6 +80,27 @@ class VectorIndex(ABC):
         """
         return [self.search(q, k, ef=ef, allow=allow, filter_mode=filter_mode) for q in queries]
 
+    def search_batch_flat(
+        self,
+        queries: np.ndarray,
+        k: int,
+        *,
+        ef: int | None = None,
+        allow: Predicate | None = None,
+        filter_mode: str = "traverse",
+        threads: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """:meth:`search_batch` as ``(keys, distances, counts)``: the hits of every row one after another, and how many
+        each row has."""
+        rows = self.search_batch(
+            queries, k, ef=ef, allow=allow, filter_mode=filter_mode, threads=threads
+        )
+        return (
+            np.array([key for row in rows for key, _ in row], dtype=np.uint32),
+            np.array([d for row in rows for _, d in row], dtype=np.float64),
+            np.array([len(row) for row in rows], dtype=np.uint32),
+        )
+
     @property
     @abstractmethod
     def size(self) -> int:

@@ -300,7 +300,7 @@ fn row_count(data: &[f32], dim: usize) -> usize {
     data.len().checked_div(dim).unwrap_or(0)
 }
 
-fn check_keys(keys: &[u32], rows: usize) -> Result<(), KernelError> {
+pub(crate) fn check_keys(keys: &[u32], rows: usize) -> Result<(), KernelError> {
     match keys.iter().find(|&&k| k as usize >= rows) {
         Some(&k) => Err(KernelError::KeyOutOfBounds { key: k as usize, rows }),
         None => Ok(()),

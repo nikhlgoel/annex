@@ -38,8 +38,13 @@ WORDS = [
 
 
 def plain_scope(rows) -> str:
+    pairs = sorted((r[0], r[1]) for r in rows)
     return hashlib.sha256(
-        b"".join(repr((d, b)).encode() + b"\n" for d, b in sorted((r[0], r[1]) for r in rows))
+        b"annex-scope-digest/2\n"
+        + b"".join(
+            len(d.encode()).to_bytes(8, "little") + d.encode() + b.to_bytes(8, "little")
+            for d, b in pairs
+        )
     ).hexdigest()
 
 
@@ -260,7 +265,7 @@ def test_a_scope_already_certified_is_not_hashed_again(col, monkeypatch, kwargs)
 def test_a_text_and_a_vector_scope_of_the_same_rows_are_hashed_once(col, monkeypatch):
     meter = Meter(monkeypatch)
     q = np.zeros(DIM, np.float32)
-    lines = sum(len(repr((v.doc_id, v.born))) + 1 for v in col._versions.values())
+    lines = sum(len(v.doc_id.encode()) + 16 for v in col._versions.values())
     texts = sum(len(v.text.encode()) + 8 for v in col._versions.values())
     cost = meter.cost(lambda: col.search(q, text="alpha", k=3, certify=True))
     # dense scope, corpus and candidates are the same 400 rows

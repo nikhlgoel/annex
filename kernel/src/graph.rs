@@ -440,6 +440,7 @@ pub struct Graph {
     /// through `add`, `add_batch` or `purge`, which re-encode it here.
     #[cfg(feature = "s5")]
     codes: Option<crate::lvq8::Lvq8>,
+    walk_codes: bool,
     /// Exact distances skipped by searches since creation.
     #[cfg(feature = "s5")]
     skipped: AtomicU64,
@@ -454,6 +455,9 @@ struct Rows<'a> {
     data: &'a [f32],
     dim: usize,
     metric: Metric,
+    /// Set for a query that walks on the 8-bit codes (and rescores what it returns from `data`).
+    #[cfg(feature = "s5")]
+    coded: Option<(&'a crate::lvq8::Lvq8, &'a crate::lvq8::QueryPrep)>,
 }
 
 impl<'a> Rows<'a> {
@@ -538,6 +542,58 @@ fn greedy_descend_core(
     (ep, ep_dist)
 }
 
+/// Whether every estimate a code walk went by was within a tenth of the spread of the distances it returned. When
+/// not, the codes are too coarse for this data around this query.
+#[cfg(feature = "s5")]
+fn codes_agree(seen: &[f64], exact: &[f64]) -> bool {
+    if exact.len() < 2 {
+        return true;
+    }
+    let lo = exact.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = exact.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let room = 0.1 * (hi - lo);
+    seen.iter().zip(exact).all(|(a, b)| (a - b).abs() <= room)
+}
+
+/// What the code walk goes by for `keys`. The pass over the codes calls nothing, so it stays tight; the rows a code
+/// is too coarse for, rare on most data, are measured exactly in a second pass.
+#[cfg(feature = "s5")]
+#[inline(always)]
+fn walk_values(
+    (codes, prep): (&crate::lvq8::Lvq8, &crate::lvq8::QueryPrep),
+    rows: Rows<'_>,
+    q: &[f32],
+    keys: &[u32],
+    out: &mut [f64],
+) {
+    let mut coarse = false;
+    for (o, &k) in out.iter_mut().zip(keys) {
+        let (est, fine) = codes.walk_value(prep, k);
+        *o = est;
+        coarse |= !fine;
+    }
+    if coarse {
+        measure_coarse((codes, prep), rows, q, keys, out);
+    }
+}
+
+#[cfg(feature = "s5")]
+#[cold]
+#[inline(never)]
+fn measure_coarse(
+    (codes, prep): (&crate::lvq8::Lvq8, &crate::lvq8::QueryPrep),
+    rows: Rows<'_>,
+    q: &[f32],
+    keys: &[u32],
+    out: &mut [f64],
+) {
+    for (o, &k) in out.iter_mut().zip(keys) {
+        if codes.walk_estimate(prep, k).is_none() {
+            *o = canon_distance(q, rows.row(k), rows.metric);
+        }
+    }
+}
+
 /// Beam search on one layer (a port of `_search_layer`). Nodes that are deleted (when asked) or
 /// refused by `allow` are traversed but never returned.
 #[allow(clippy::too_many_arguments)]
@@ -561,6 +617,21 @@ fn search_layer_core(
     for &(_, k) in entries {
         visit[k as usize] = gen;
     }
+    #[cfg(feature = "s5")]
+    let given = entries;
+    #[cfg(feature = "s5")]
+    let estimated: Vec<(f64, u32)>;
+    #[cfg(feature = "s5")]
+    let entries: &[(f64, u32)] = match rows.coded {
+        Some((codes, prep)) => {
+            let keys: Vec<u32> = entries.iter().map(|&(_, k)| k).collect();
+            let mut values = vec![0.0; keys.len()];
+            walk_values((codes, prep), rows, q, &keys, &mut values);
+            estimated = values.into_iter().zip(keys).collect();
+            &estimated
+        }
+        None => entries,
+    };
     let mut candidates: BinaryHeap<Reverse<(Dist, u32)>> =
         entries.iter().map(|&(d, k)| Reverse((Dist(d), k))).collect();
     let mut results: BinaryHeap<(Dist, Reverse<u32>)> = BinaryHeap::new();
@@ -622,7 +693,22 @@ fn search_layer_core(
         dists.resize(fresh.len(), 0.0);
         {
             prof!(G_SEARCH, fresh.len());
-            canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+            #[cfg(feature = "s5")]
+            let coded = match rows.coded {
+                Some((codes, prep)) => {
+                    for &n in &fresh {
+                        codes.prefetch(n);
+                    }
+                    walk_values((codes, prep), rows, q, &fresh, &mut dists);
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(feature = "s5"))]
+            let coded = false;
+            if !coded {
+                canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+            }
         }
         prof!(HEAPS, fresh.len());
         let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
@@ -639,6 +725,31 @@ fn search_layer_core(
                 worst = results.peek().unwrap().0 .0;
             }
         }
+    }
+    #[cfg(feature = "s5")]
+    if rows.coded.is_some() {
+        // the walk ordered them by estimate: give each its canonical distance, which is what callers see and rank by
+        let (seen, keys): (Vec<f64>, Vec<u32>) =
+            results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).unzip();
+        let mut exact = vec![0.0; keys.len()];
+        canon_gather(data, dim, &keys, q, metric, &mut exact).expect(KEYS_OK);
+        if codes_agree(&seen, &exact) {
+            return exact.into_iter().zip(keys).collect();
+        }
+        // the codes ordered these wrongly, so what they led past is unknown: walk again without them
+        let plain = Rows { coded: None, ..rows };
+        return search_layer_core(
+            plain,
+            layer,
+            carried,
+            visits,
+            calls,
+            q,
+            given,
+            ef,
+            allow,
+            skip_deleted,
+        );
     }
     results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).collect()
 }
@@ -771,6 +882,9 @@ struct BatchView<'a> {
     max_level: i32,
     ef: usize,
     m: usize,
+    /// Walk-codes mode: the candidate walks run on the codes (and return exact distances).
+    #[cfg(feature = "s5")]
+    codes: Option<&'a crate::lvq8::Lvq8>,
 }
 
 /// The neighbours point `i` of a batch chooses on each of its layers (`level + 1` lists). Reads the frozen graph and the
@@ -779,6 +893,14 @@ struct BatchView<'a> {
 fn plan_point(v: &BatchView<'_>, visits: &mut Visits, calls: &mut u64, i: usize) -> Vec<Vec<u32>> {
     let (key, level) = (v.keys[i], v.levels[i]);
     let q = v.rows.row(key);
+    #[cfg(feature = "s5")]
+    let prep = v.codes.map(|_| crate::lvq8::QueryPrep::new(q, v.rows.metric));
+    #[allow(unused_mut)]
+    let mut walk_rows = v.rows;
+    #[cfg(feature = "s5")]
+    {
+        walk_rows.coded = v.codes.zip(prep.as_ref()).filter(|(c, p)| c.can_estimate(p));
+    }
     let mut ep = v.entry;
     let mut ep_dist = canon_distance(q, v.rows.row(ep), v.rows.metric);
     let mut lv = v.max_level;
@@ -790,7 +912,7 @@ fn plan_point(v: &BatchView<'_>, visits: &mut Visits, calls: &mut u64, i: usize)
     let top = level.min(v.max_level.max(0) as usize);
     for lv in (0..=top).rev() {
         let found = search_layer_core(
-            v.rows,
+            walk_rows,
             &v.links[lv],
             v.carried,
             visits,
@@ -974,6 +1096,7 @@ impl Graph {
             search_visits: Mutex::new(Vec::new()),
             #[cfg(feature = "s5")]
             codes: None,
+            walk_codes: false,
             #[cfg(feature = "s5")]
             skipped: AtomicU64::new(0),
         }
@@ -996,6 +1119,11 @@ impl Graph {
         {
             self.codes = None;
         }
+    }
+
+    /// Walk queries on the codes (approximate order, exact scores) instead of using them to skip exact distances.
+    pub fn set_walk_codes(&mut self, on: bool) {
+        self.walk_codes = on;
     }
 
     /// Whether an 8-bit copy of the vectors is held.
@@ -1443,6 +1571,8 @@ impl Graph {
                 max_level,
                 ef: self.ef_construction,
                 m: self.m,
+                #[cfg(feature = "s5")]
+                codes: self.codes.as_ref().filter(|_| self.walk_codes),
             };
             run_parallel(nb, scratch, |i, visits, calls| plan_point(&view, visits, calls, i))
         };
@@ -1709,7 +1839,13 @@ impl Graph {
 
     // ------------------------------------------------------------------ search primitives
     fn rows<'a>(&self, data: &'a [f32]) -> Rows<'a> {
-        Rows { data, dim: self.dim, metric: self.metric }
+        Rows {
+            data,
+            dim: self.dim,
+            metric: self.metric,
+            #[cfg(feature = "s5")]
+            coded: None,
+        }
     }
 
     /// `(distance(a, key), key)` for each of `keys`, in order.
@@ -1898,7 +2034,15 @@ impl Graph {
         }
         prof!(QUERY, 1);
         #[cfg(feature = "s5")]
-        if let Some(codes) = &self.codes {
+        let prep = match &self.codes {
+            Some(_) if self.walk_codes => Some(crate::lvq8::QueryPrep::new(q, self.metric)),
+            _ => None,
+        };
+        #[cfg(feature = "s5")]
+        let coded =
+            self.codes.as_ref().zip(prep.as_ref()).filter(|(codes, prep)| codes.can_estimate(prep));
+        #[cfg(feature = "s5")]
+        if let (false, Some(codes)) = (self.walk_codes, &self.codes) {
             if !acorn || matches!(allow, Allow::All) {
                 let mut stats = crate::lvq8::SkipStats::default();
                 let found = self.search_lvq8(data, codes, q, k, ef, allow, &mut stats)?;
@@ -1913,7 +2057,12 @@ impl Graph {
             return Ok(Vec::new());
         }
         let ef = ef.max(k);
-        let rows = self.rows(data);
+        #[allow(unused_mut)]
+        let mut rows = self.rows(data);
+        #[cfg(feature = "s5")]
+        {
+            rows.coded = coded;
+        }
         let mut calls = 0u64;
         let mut ep = first_ep;
         let mut ep_dist = self.dist(data, q, ep);
@@ -1996,6 +2145,10 @@ impl Graph {
 #[cfg(feature = "s5")]
 #[path = "lvq8_search.rs"]
 mod lvq8_search;
+
+#[path = "graph_saved.rs"]
+mod saved;
+pub use saved::{Dump, Saved};
 
 #[cfg(test)]
 mod tests {
@@ -2580,6 +2733,87 @@ mod tests {
             assert_eq!((g.nodes(), g.size(), g.entry_point()), (0, 0, None));
             assert!(g.by_print.is_empty() && g.print.iter().all(|&p| p == 0));
         }
+    }
+
+    fn saved(d: &Dump) -> Saved<'_> {
+        Saved {
+            carrier: &d.carrier,
+            level: &d.level,
+            parent: &d.parent,
+            degree: &d.degree,
+            links: &d.links,
+            entry: d.entry,
+        }
+    }
+
+    #[test]
+    fn a_saved_graph_loads_whole_with_any_of_its_rows_gone() {
+        for seed in 0..60u64 {
+            let metric = [Metric::L2, Metric::Cosine, Metric::Dot][seed as usize % 3];
+            let rows = [1000, 12, 2][seed as usize / 3 % 3];
+            let m = 2 + seed as usize % 4;
+            let (g, data) = churn(seed, m, metric, rows, 1);
+            let Some(dump) = g.dump(60) else { continue };
+            for share in [0, 3, 9] {
+                let gone: Vec<bool> = (0..60u32)
+                    .map(|k| !g.contains(k) || (u64::from(k) * 7 + seed) % 10 < share)
+                    .collect();
+                let rows: Vec<f32> = (0..60)
+                    .filter(|&k| !gone[k])
+                    .flat_map(|k| data[k * 3..k * 3 + 3].to_vec())
+                    .collect();
+                let load = |threads| {
+                    let mut h = Graph::new(3, metric, m, 2 * m, 12);
+                    let done = h.load(&rows, &saved(&dump), &gone, threads);
+                    (h, done)
+                };
+                let (h, done) = load(1);
+                if rows.is_empty() {
+                    assert!(done.is_err() && h.entry_point().is_none());
+                    continue;
+                }
+                done.unwrap();
+                assert_layers_sound(&h);
+                let n = rows.len() / 3;
+                assert_eq!((h.size(), h.deleted_count()), (n, 0));
+                assert_eq!(digest(&h, n), digest(&load(4).0, n), "one thread and four");
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_graph_that_is_wrong_is_refused_and_changes_nothing() {
+        let (g, data) = build(80, 4);
+        let good = g.dump(80).unwrap();
+        let (stay, root) = ([false; 80], good.parent.iter().position(|&p| p == ROOT).unwrap());
+        let refused = |change: &dyn Fn(&mut Dump), why: &str| {
+            let mut bad = g.dump(80).unwrap();
+            change(&mut bad);
+            let mut h = Graph::new(4, Metric::L2, 8, 16, 40);
+            let err = h.load(&data, &saved(&bad), &stay, 1).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+            assert_eq!((h.nodes(), h.entry_point(), h.links.len()), (0, None, 0));
+        };
+        let kid = good.parent.iter().position(|&p| p == root as u32).unwrap();
+        refused(&|d| d.parent[root] = kid as u32, "not one root");
+        refused(&|d| d.parent[kid] = ROOT, "not one root");
+        refused(&|d| d.parent[kid] = 80, "a parent that is no row");
+        refused(&|d| d.links[0] = u32::MAX, "leaves its level");
+        refused(&|d| d.links[1] = d.links[0], "a link twice");
+        refused(&|d| d.degree[0] = u32::MAX, "over its cap");
+        refused(&|d| d.level[3] = i32::MAX, "a level out of range");
+        refused(&|d| d.level[3] = -5, "a level out of range");
+        refused(&|d| d.carrier[3] = 4, "does not carry itself");
+        refused(&|d| d.entry = 80, "a wrong entry point");
+        refused(&|d| drop(d.links.split_off(9)), "a wrong number of links");
+        refused(&|d| d.degree.push(0), "a wrong number of lists");
+        refused(&|d| drop(d.parent.split_off(9)), "columns of unequal length");
+        let mut h = Graph::new(4, Metric::L2, 8, 16, 40);
+        let short = h.load(&data[..40], &saved(&good), &stay, 1);
+        assert_eq!(short, Err(GraphError::RowOutOfBounds { key: 79, rows: 10 }));
+        h.load(&data, &saved(&good), &stay, 1).unwrap();
+        assert_eq!(digest(&h, 80), digest(&g, 80));
+        assert!(h.load(&data, &saved(&good), &stay, 1).is_err(), "only into an empty graph");
     }
 
     #[test]

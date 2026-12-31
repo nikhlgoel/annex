@@ -17,11 +17,13 @@ never block readers.
 
 *Everything is crash-safe.*  A mutation is durable in the WAL before it is
 acknowledged, and reopening a collection replays segments then the WAL tail and
-rebuilds the in-memory indexes deterministically.
+rebuilds the in-memory indexes deterministically, except that a graph saved by
+this machine is brought up to date instead of built (:mod:`annex.graph_file`).
 """
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import copy
 import errno
@@ -30,6 +32,7 @@ import itertools
 import json
 import logging
 import math
+import operator
 import os
 import random
 import shutil
@@ -66,6 +69,7 @@ from .errors import (
     SchemaError,
     TransactionError,
 )
+from .graph_file import GraphFile
 from .index import build_index
 from .index.space import PQSpace
 from .kernel import info as kernel_info
@@ -74,7 +78,7 @@ from .query.diagnostics import FieldStats
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
 from .query.index_plan import index_set
-from .query.payload import PayloadIndex
+from .query.payload import PayloadIndex, intersect_sorted
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .signing import SigningKey, sign_certificate
 from .storage import LSMStore, StoredRecord
@@ -95,10 +99,12 @@ from .types import (
 )
 from .util.fsmode import is_link, private_opener, require_own_directory, warn_if_shared
 from .util.math import (
+    NORM_FLOOR,
     checked_norm,
     l2_normalize,
     normalize_checked,
     score_from_distance,
+    scores_from_distances,
     validate_vector,
 )
 from .util.timing import Stopwatch
@@ -194,6 +200,9 @@ def _scope_group(metadata: Metadata) -> str | None:
     return scope if isinstance(scope, str) else None
 
 
+_ATOMS = frozenset((str, int, float, bool, type(None)))
+
+
 def _copy_json(value):
     """A copy no caller can use to change what is stored.  Metadata is JSON (checked on write), so a scalar is shared
     (it is immutable) and only dicts and lists are rebuilt: about three times faster than ``copy.deepcopy`` (0.45 against 1.28
@@ -202,7 +211,7 @@ def _copy_json(value):
     if kind is str or kind is int or kind is float or kind is bool or value is None:
         return value
     if kind is dict:
-        return {k: _copy_json(v) for k, v in value.items()}
+        return {k: v if type(v) in _ATOMS else _copy_json(v) for k, v in value.items()}
     if kind is list:
         return [_copy_json(v) for v in value]
     return copy.deepcopy(value)
@@ -356,16 +365,18 @@ class _LiveView:
     """Which keys a snapshot sees, for one state of the visibility arrays (read-only).
 
     ``gen`` and ``snap`` say what it was computed from, so it can be reused for as long as the
-    arrays have not changed.  ``bits`` indexes the mask as Python bools (cheaper per call than a
-    NumPy scalar); ``keys`` is the ascending array of visible keys, built on first use, and
-    :meth:`with_text` those of them that carry text, likewise.
+    arrays have not changed; ``log`` and ``end`` say how much of the write log they held then, so the
+    next view can start from this one (:func:`_patched_mask`).  ``bits`` indexes the mask as Python
+    bools (cheaper per call than a NumPy scalar); ``keys`` is the ascending array of visible keys,
+    built on first use, and :meth:`with_text` those of them that carry text, likewise.
     """
 
-    __slots__ = ("gen", "snap", "mask", "bits", "_keys", "_texted")
+    __slots__ = ("gen", "snap", "mask", "bits", "log", "end", "_keys", "_texted")
 
-    def __init__(self, gen: int, snap: Seq, mask: np.ndarray) -> None:
+    def __init__(self, gen: int, snap: Seq, mask: np.ndarray, log: _WriteLog, end: int) -> None:
         mask.flags.writeable = False
         self.gen, self.snap, self.mask = gen, snap, mask
+        self.log, self.end = log, end
         # a memoryview of a bool array yields Python bools; typeshed types its items as int
         self.bits = cast("memoryview[bool]", memoryview(mask))
         self._keys: np.ndarray | None = None
@@ -397,7 +408,56 @@ class _LiveView:
         return keys
 
 
+#: ``(floor, entries)``: an entry ``(seq, key)`` for each change to the visibility arrays with a sequence number above
+#: ``floor``, ascending, only ever appended to. A new log is begun rather than this one cut.
+_WriteLog = tuple[Seq, list[tuple[Seq, int]]]
+
+
+def _patched_mask(
+    view: _LiveView,
+    snap: Seq,
+    born: np.ndarray,
+    dead: np.ndarray,
+    n: int,
+    log: _WriteLog,
+    end: int,
+) -> np.ndarray | None:
+    """``view``'s mask brought to ``snap`` and to ``born`` / ``dead`` by looking again only at the keys that can differ,
+    or ``None`` when the log cannot name them or a full pass is cheaper."""
+    floor, entries = log
+    low = min(view.snap, snap)
+    if view.log is not log or view.end > end or low < floor:
+        return None
+    # written since the view was made, or born or dead between its sequence number and ``snap``
+    start = min(view.end, bisect.bisect_left(entries, (low + 1,), 0, end))
+    if end - start > max(64, n >> 6):
+        return None
+    keys = np.array([key for _, key in entries[start:end]], dtype=np.int64)
+    keys = keys[keys < n]  # (a write cut off between its entry and the arrays)
+    mask = np.zeros(n, dtype=bool)
+    mask[: len(view.mask)] = view.mask  # a copy: a reader may still hold the old one
+    mask[keys] = (born[keys] <= snap) & (snap < dead[keys])
+    return mask
+
+
+def _mask_test(mask: np.ndarray) -> Callable[[int], bool]:
+    """The per-key test that reads ``mask``; the mask goes along, so a native graph search needs no callback."""
+    # a memoryview of a bool array yields Python bools; typeshed types its items as int
+    bits = cast("memoryview[bool]", memoryview(mask))
+
+    def allow(key: int) -> bool:
+        try:
+            return bits[key]
+        except IndexError:  # a version being written right now: born after the snapshot
+            return False
+
+    allow.mask = mask  # type: ignore[attr-defined]
+    return allow
+
+
 def _finite_number(value: object) -> bool:
+    if type(value) is float:  # the common case, asked twice per search
+        return math.isfinite(value)
     if isinstance(value, bool) or not isinstance(value, int | float | np.integer | np.floating):
         return False
     try:
@@ -433,6 +493,8 @@ class Collection:
 
         self._store = LSMStore(self.dir / "data", config.dim, config.storage, erasures=erasures)
         self._index = build_index(config, capacity=max(1024, len(self._store) * 2))
+        self._graph_file = GraphFile(self._store, config)
+        self._loaded_rows = 0  # of the graph this open found saved; the rest it built
         self._bm25 = BM25Index(Tokenizer()) if config.enable_text_index else None
 
         self._versions: dict[int, Version] = {}
@@ -475,8 +537,11 @@ class Collection:
         self._scope_disk: dict[str, int] = self._load_scope_ceilings()
         self._rebuild_from_store()
         self._visible_seq: Seq = self._store.seq
+        if self._bm25 is not None:
+            self._bm25.restart(self._visible_seq)
         self._opened_at: Seq = self._store.seq
         self._finish_lineage()
+        self._save_graph()
 
     # ------------------------------------------------------------------
     # construction / persistence
@@ -546,28 +611,30 @@ class Collection:
 
     def _rebuild_from_store(self) -> None:
         """Reconstruct MVCC tables and in-memory indexes after a restart."""
-        records = sorted(self._store.iter_live(), key=lambda r: r.seq)
+        records = sorted(
+            (r for r in self._store.iter_live() if r.vector is not None), key=lambda r: r.seq
+        )
         if not records:
             return
         saved = dict(self._scope_disk)
         space = self._index.space
         if isinstance(space, PQSpace):
-            sample = np.stack([r.vector for r in records if r.vector is not None])
-            space.train(sample)
-        bulk = self._index.bulk_build
-        if (
-            bulk
-        ):  # the graph is built in planned batches on every core, before any record is registered
-            live = [r for r in records if r.vector is not None]
-            vectors = np.stack([self._restore(r.vector) for r in live]) if live else None
-            if vectors is not None:
-                self._index.add_many(np.arange(self._next_key, self._next_key + len(live)), vectors)
+            space.train(np.stack([r.vector for r in records if r.vector is not None]))
+        bulk, first = False, 0
+        if self.config.index is IndexKind.HNSW:
+            vectors = np.stack([self._restore(r.vector) for r in records])
+            seqs = np.array([r.seq for r in records], dtype=np.int64)
+            found = self._graph_file.load(seqs, vectors)
+            if found is not None:
+                self._index, self._loaded_rows = found
+            bulk, first = self._index.bulk_build, self._loaded_rows
+            # the graph is built in planned batches on every core, before any record is registered
+            if bulk and first < len(records):
+                self._index.add_many(np.arange(first, len(records)), vectors[first:])
         for rec in records:
-            if rec.vector is None:
-                continue
             key = self._next_key
             self._next_key += 1
-            if not bulk:
+            if not bulk and key >= first:
                 self._index.add(key, self._restore(rec.vector))
             if self._bm25 is not None and rec.text:
                 self._bm25.add(key, rec.text, group=_scope_group(rec.metadata))
@@ -610,6 +677,35 @@ class Collection:
             # collection. Keeping it makes writing the same vector twice give the same bits.
             return vec
         return normalize_checked(vec, norm32)  # l2_normalize(vec) without a second norm
+
+    def _prepare_rows(self, matrix: np.ndarray) -> np.ndarray:
+        """:meth:`_prepare` of every row of a float32 ``(n, dim)`` matrix at once, bit for bit, as a new array. A batch
+        with a row that ``_prepare`` would refuse goes row by row, so the error is the same one."""
+        given = np.array(
+            matrix, dtype=np.float32, order="C"
+        )  # our copy: the walk reads it without the GIL
+
+        def one_by_one() -> np.ndarray:
+            return np.array([self._prepare(row) for row in given], dtype=np.float32)
+
+        if self.config.dtype != "float32" or not np.isfinite(given).all():
+            return one_by_one()
+        if not self.metric.normalizes:
+            return given
+        with np.errstate(over="ignore", under="ignore"):
+            norms = np.linalg.norm(given, axis=-1, keepdims=True)
+        usable = (norms[:, 0].astype(np.float64) >= NORM_FLOOR) & np.isfinite(norms[:, 0])
+        if not (usable.all() and given.any(axis=1).all()):
+            return one_by_one()
+        wide = given.astype(np.float64)
+        off = np.abs(np.sqrt(np.einsum("ij,ij->i", wide, wide)) - 1.0)
+        rows = given.copy()
+        scale = off > UNIT_TOLERANCE
+        rows[scale] = normalize_checked(given[scale], norms[scale])
+        # ``einsum`` may sum in another order than ``_prepare``'s ``dot``: a row on the line is asked of ``_prepare``
+        for i in np.flatnonzero(np.abs(off - UNIT_TOLERANCE) < 1e-9).tolist():
+            rows[i] = self._prepare(given[i])
+        return rows
 
     def _restore(self, vector) -> np.ndarray:
         """A vector read back from the store. Writes store the prepared (for cosine, normalised) vector, and float32
@@ -710,6 +806,9 @@ class Collection:
                 "but memory may hold part of it: reopen the collection"
             )
             raise
+        if self._bm25 is not None:
+            # before the sequence is published: a reader of the old one takes this write off the statistics either way
+            self._bm25.commit(self._store.seq, [*self._snapshots.seqs(), self._visible_seq])
         self._visible_seq = self._store.seq
         # the write is committed: what follows is upkeep, and a failure there is not this write's.
         # It is reported to the next writer, as a refusal to write until reopen.
@@ -717,6 +816,7 @@ class Collection:
             self._store.maybe_flush()
             if txn:
                 self._store.checkpoint(fsync=False)  # the commit was synced by `log`
+            self._save_graph()
         except Exception as exc:  # noqa: BLE001 - see above
             self._break(f"a flush after a committed write failed ({exc!r}); reopen the collection")
         return len(planned)
@@ -946,11 +1046,14 @@ class Collection:
     # ``dead`` or removes it calls one of the ``_vis_*`` helpers; ``_check_visibility_arrays``
     # verifies the two stay in step.
     #
-    # Readers take no lock, so the arrays are published as one tuple ``(born, dead, n, gen)`` that
-    # is replaced on every change: a reader that grabbed a tuple works on arrays that agree with
+    # Readers take no lock, so the arrays are published as one tuple ``(born, dead, n, gen, log, end)``
+    # that is replaced on every change: a reader that grabbed a tuple works on arrays that agree with
     # each other, and ``gen`` names exactly the state a cached answer was computed from.  A
     # writer only ever changes entries a reader at an older snapshot cannot see as different
     # (new keys are born after it, a key dies after it), so in-place writes need no copy.
+    #
+    # ``log[:end]`` (see ``_WriteLog``) names the keys changed, so a mask over every key is brought up
+    # to date instead of built again.  A dropped key changes at no sequence number: it begins a new log.
     _VIS_MIN_CAPACITY = 1024
 
     def _vis_init(self, versions: dict[int, Version] | None = None) -> None:
@@ -963,8 +1066,14 @@ class Collection:
             self._born[key] = ver.born
             self._dead[key] = ver.dead
         self._vis_n = n
+        #: the highest sequence number in the arrays
+        self._vis_high: Seq = max(
+            (v.born if v.dead == INF else v.dead for v in versions.values()), default=0
+        )
+        self._vis_log: _WriteLog = (self._vis_high, [])
         self._vis_gen = getattr(self, "_vis_gen", 0)
         self._live_cache: _LiveView | None = None
+        self._text_asked: tuple[int, Seq] = (-1, -1)  # see `_text_visibility`
         # masks of broad range filters, valid for one state of the visibility arrays (see `_broad_range_mask`)
         self._range_masks: dict[tuple, np.ndarray] = {}
         self._range_mask_gen = -1
@@ -973,7 +1082,8 @@ class Collection:
 
     def _vis_publish(self) -> None:
         self._vis_gen += 1
-        self._vis = (self._born, self._dead, self._vis_n, self._vis_gen)
+        log = self._vis_log
+        self._vis = (self._born, self._dead, self._vis_n, self._vis_gen, log, len(log[1]))
 
     def _vis_set(self, key: int, born: Seq, dead: Seq) -> None:
         if key >= self._born.shape[0]:  # grow by doubling: amortised O(1) per new version
@@ -983,6 +1093,12 @@ class Collection:
             born_arr[: self._vis_n] = self._born[: self._vis_n]
             dead_arr[: self._vis_n] = self._dead[: self._vis_n]
             self._born, self._dead = born_arr, dead_arr
+        seq = born if dead == INF else dead
+        if len(self._vis_log[1]) >= max(1024, self._vis_n >> 4):  # bounded memory
+            self._vis_log = (self._vis_high, [])
+        # logged before the arrays change: a write cut off in between is still looked at again
+        self._vis_log[1].append((seq, key))
+        self._vis_high = max(self._vis_high, seq)
         self._born[key] = born
         self._dead[key] = dead
         if key >= self._vis_n:
@@ -991,13 +1107,14 @@ class Collection:
 
     def _vis_drop(self, key: int) -> None:
         if 0 <= key < self._vis_n:
+            self._vis_log = (self._vis_high, [])
             self._born[key] = INF
             self._dead[key] = 0
             self._vis_publish()
 
     def _check_visibility_arrays(self) -> None:
         """Debug aid for tests: recompute the arrays from ``_versions`` and compare."""
-        born, dead, n, _gen = self._vis
+        born, dead, n, *_ = self._vis
         assert n > max(self._versions, default=-1), "n below the highest key"
         want_born = np.full(n, INF, dtype=np.int64)
         want_dead = np.zeros(n, dtype=np.int64)
@@ -1016,21 +1133,51 @@ class Collection:
         )
 
     def _live_view(self, snap: Seq) -> _LiveView:
-        """Visibility at ``snap``, cached until the next write (any write changes the arrays)."""
-        born, dead, n, gen = self._vis
+        """Visibility at ``snap``, cached until the next write (any write changes the arrays), then brought up to date."""
+        born, dead, n, gen, log, end = self._vis
         view = self._live_cache
         if view is not None and view.gen == gen and view.snap == snap:
             return view
-        view = _LiveView(gen, snap, (born[:n] <= snap) & (snap < dead[:n]))
+        mask = None if view is None else _patched_mask(view, snap, born, dead, n, log, end)
+        if mask is None:
+            mask = (born[:n] <= snap) & (snap < dead[:n])
+        view = _LiveView(gen, snap, mask, log, end)
         self._live_cache = view  # one store: a concurrent reader sees the old or the new view
         return view
 
-    def _visibility(self, snap: Seq, filt: Filter, exact: set[int] | None = None):
+    def _text_visibility(self, snap: Seq, filt: Filter, walked: int) -> Callable[[int], bool]:
+        """The visibility test for a text search that walks ``walked`` postings: the mask over every version when it is
+        made already or worth making (asked for twice running, so it will serve again, or about many keys), else one key
+        at a time. Writes change the arrays, so beside a writer a mask would be made for every search."""
+        gen = self._vis[3]
+        view = self._live_cache
+        made = view is not None and view.gen == gen and view.snap == snap
+        repeat = self._text_asked == (gen, snap)
+        self._text_asked = (gen, snap)
+        if made or repeat or 8 * walked >= len(self._versions):
+            return self._visibility(snap, filt)
+        return self._visible_key(snap)
+
+    def _visible_key(self, snap: Seq) -> Callable[[int], bool]:
+        """Whether ``snap`` sees a key, read from the visibility arrays one key at a time."""
+        born, dead, n, *_ = self._vis
+        born_at = cast("memoryview[int]", memoryview(born))
+        dead_at = cast("memoryview[int]", memoryview(dead))
+        # (a key past ``n`` is being written right now: born after ``snap``)
+        return lambda key: key < n and born_at[key] <= snap < dead_at[key]
+
+    def _visibility(self, snap: Seq, filt: Filter, exact: set[int] | np.ndarray | None = None):
         """The per-key test the graph walk and the lexical scan call.
 
         ``exact`` is the payload candidate set when it equals the match set (see ``_narrow``):
-        the predicate is then a set lookup.
+        the predicate is then a lookup, in the set or in a mask made from the ascending keys.
         """
+        if isinstance(exact, np.ndarray):
+            visible = self._live_view(snap).mask
+            keys = exact[: exact.searchsorted(len(visible))]  # the rest: born after ``snap``
+            mask = np.zeros(len(visible), dtype=bool)
+            mask[keys] = visible[keys]
+            return _mask_test(mask)
         if exact is not None:
             bits = self._live_view(snap).bits
 
@@ -1039,23 +1186,12 @@ class Collection:
                     return False
                 try:
                     return bits[key]
-                except IndexError:  # born after ``snap``, as above
+                except IndexError:  # born after ``snap``, as in `_mask_test`
                     return False
 
             return allow_exact
         if filt.always_true:
-            view = self._live_view(snap)
-            bits = view.bits
-
-            def allow_visible(key: int) -> bool:
-                try:
-                    return bits[key]
-                except IndexError:  # a version being written right now: born after ``snap``
-                    return False
-
-            # the same test as an array, so a native graph search needs no callback into Python
-            allow_visible.mask = view.mask  # type: ignore[attr-defined]
-            return allow_visible
+            return _mask_test(self._live_view(snap).mask)
 
         if (
             self.BROAD_RANGE_MASK
@@ -1064,17 +1200,7 @@ class Collection:
             and len(filt.ranges) == 1
             and (range_mask := self._broad_range_mask(snap, filt)) is not None
         ):
-            range_bits = cast("memoryview[bool]", memoryview(range_mask))
-
-            def allow_range(key: int) -> bool:
-                try:
-                    return range_bits[key]
-                except IndexError:  # born after ``snap``, as above
-                    return False
-
-            # the same test as an array, so a native graph search needs no callback into Python
-            allow_range.mask = range_mask  # type: ignore[attr-defined]
-            return allow_range
+            return _mask_test(range_mask)
 
         versions = self._versions
 
@@ -1150,7 +1276,9 @@ class Collection:
             if j < self.SAMPLE_SIZE:
                 self._sample[j] = key
 
-    def _estimate_selectivity(self, filt: Filter, cands: set[int] | None) -> float | None:
+    def _estimate_selectivity(
+        self, filt: Filter, cands: set[int] | np.ndarray | None
+    ) -> float | None:
         """Fraction of live documents the filter keeps, measured rather than guessed.
 
         ``None`` for a trivial filter.  Exact when the payload index covers every
@@ -1202,7 +1330,7 @@ class Collection:
         """
         return self._narrow(filt)[0]
 
-    def _narrow(self, filt: Filter) -> tuple[set[int] | None, bool]:
+    def _narrow(self, filt: Filter, *, arrays: bool = False) -> tuple[Any, bool]:
         """``_candidates`` plus whether the candidate set *is* the match set (``exact``).
 
         When it is, the predicate has nothing left to decide and ``_live_keys`` skips it.  That
@@ -1223,6 +1351,9 @@ class Collection:
         objects are unhashable (never indexed) and never equal a scalar; the range list holds
         only numbers (bool included, NaN cannot be stored: metadata is strict JSON) and is
         searched with the same ``<`` the predicate uses, so a string or list value fails both.
+
+        The candidates are a set, or with ``arrays`` (and no ``$or`` / ``$not``) the same keys as an
+        ascending array, made from cached postings without touching a key in Python.
         """
         if filt.has_boolean:  # $or / $not anywhere: set algebra over the same index answers
             return index_set(
@@ -1231,30 +1362,34 @@ class Collection:
                 self._versions,
                 range_limit=len(self._versions) * self.RANGE_NARROW_FRACTION,
             )
-        best: set[int] | None = None
+        payload = self._payload
+        lookup: Callable[..., Any] = payload.postings if arrays else payload.lookup
+        within: Callable[..., Any] = payload.range_postings if arrays else payload.range_keys
+        both: Callable[[Any, Any], Any] = intersect_sorted if arrays else operator.and_
+        best: Any = None
         answered = 0
         for field, values in filt.equalities.items():
-            if not self._payload.ensure(field, self._versions):
+            if not payload.ensure(field, self._versions):
                 continue
-            found = self._payload.lookup(field, values)
+            found = lookup(field, values)
             if found is None:
                 continue
             answered += 1
-            best = found if best is None else best & found
-            if not best:
+            best = found if best is None else both(best, found)
+            if not len(best):
                 return best, True  # nothing can match, whatever else the predicate says
         limit = len(self._versions) * self.RANGE_NARROW_FRACTION
         for field, bounds in filt.ranges.items():
-            self._payload.ensure_range(field, self._versions)
-            count = self._payload.range_count(field, bounds)
+            payload.ensure_range(field, self._versions)
+            count = payload.range_count(field, bounds)
             # a broad range narrows nothing and costs a set to build; a set we already
             # hold that is no larger is a better starting point
             if count > limit or (best is not None and len(best) <= count):
                 continue
-            found = self._payload.range_keys(field, bounds)
+            found = within(field, bounds)
             answered += 1
-            best = found if best is None else best & found
-            if not best:
+            best = found if best is None else both(best, found)
+            if not len(best):
                 return best, True
         exact = (
             best is not None
@@ -1267,7 +1402,7 @@ class Collection:
         self,
         snap: Seq,
         allow,
-        candidates: set[int] | None = None,
+        candidates: set[int] | np.ndarray | None = None,
         *,
         filt: Filter | None = None,
         exact: bool = False,
@@ -1285,14 +1420,24 @@ class Collection:
         always = filt.always_true
         if candidates is None and always:
             return self._live_view(snap).keys
-        born, dead, n, _gen = self._vis
+        born, dead, n, *_ = self._vis
         if candidates is None:
             keys = np.flatnonzero((born[:n] <= snap) & (snap < dead[:n]))
+        elif isinstance(candidates, np.ndarray):  # ascending already (see `_narrow`)
+            keys = candidates[: candidates.searchsorted(n)]
+            keys = keys[(born[keys] <= snap) & (snap < dead[keys])]
         else:
             keys = np.fromiter(candidates, dtype=np.int64)
-            keys.sort()
-            keys = keys[keys < n]
-            keys = keys[(born[keys] <= snap) & (snap < dead[keys])]
+            if keys.size > n >> 6:  # this many are put in order faster by a mask than by a sort
+                mask = self._live_view(snap).mask
+                hit = np.zeros(len(mask), dtype=bool)
+                hit[keys[keys < len(mask)]] = True
+                hit &= mask
+                keys = np.flatnonzero(hit)
+            else:
+                keys.sort()
+                keys = keys[keys < n]
+                keys = keys[(born[keys] <= snap) & (snap < dead[keys])]
         if not always and not exact:
             predicate, versions = filt.predicate, self._versions
             passed = []
@@ -1336,6 +1481,7 @@ class Collection:
         bundle: bool = False,
         diagnose_filter: Any = _OWN_FILTER,
         scope_numbers: bool = False,
+        compact: bool = False,
     ) -> SearchResult:
         """Dense, lexical or hybrid retrieval with metadata filtering.
 
@@ -1377,6 +1523,8 @@ class Collection:
             ``tools/verify_certificate.py`` and no database (every row of its scope, as of now). The rows are pinned
             while it is made, so a concurrent write and vacuum cannot remove one. If the collection has a signing key
             the certificate is signed.
+        compact:
+            With ``bundle``: write the bundle's vectors as base64, as :meth:`export_proof_bundle` does.
         scope_numbers:
             With ``certify`` and ``scope_visible``: number the certificate and the bundle for a confined caller. Each
             row carries its record version (its scope's own count) in place of its commit sequence, and the snapshot an
@@ -1415,8 +1563,9 @@ class Collection:
             bundle=bundle,
             diagnose_filter=diagnose_filter,
             scope_numbers=scope_numbers,
+            compact=compact,
         )
-        return self._consistent_read(run, snapshot, text, scope_visible)
+        return self._consistent_read(run, snapshot)
 
     def search_many(
         self,
@@ -1463,7 +1612,7 @@ class Collection:
             snapshot=snapshot,
             threads=int(threads),
         )
-        return self._consistent_read(run, snapshot, None, None)
+        return self._consistent_read(run, snapshot)
 
     def _search_batch(
         self,
@@ -1473,7 +1622,7 @@ class Collection:
         ef: int | None,
         filter: dict | None,  # noqa: A002
         snapshot: Snapshot | None,
-        view: tuple[Seq, list[str] | None, tuple[int, float, dict[str, int]] | None],
+        view: tuple[Seq],
         threads: int = 0,
     ) -> BatchResult:
         """:meth:`search_many` at the sequence ``view[0]``, which the caller keeps pinned."""
@@ -1501,13 +1650,9 @@ class Collection:
             scores: list[list[float]] = []
             versions: list[list[int | None]] = []
             if plan is not None and plan.strategy is Strategy.ANN_GRAPH:
-                metric = self.metric
-                qs = [self._prepare(row) for row in matrix]
-                prepared = np.empty((len(qs), self.config.dim), dtype=np.float32)
-                for i, q in enumerate(qs):
-                    prepared[i] = q
+                prepared = self._prepare_rows(matrix)
                 # every graph walk of the batch in one call (the kernel's threads, one lock, the GIL released once)
-                found = self._index.search_batch(
+                keys, dists, counts = self._index.search_batch_flat(
                     prepared,
                     plan.fetch_k,
                     ef=plan.ef,
@@ -1516,18 +1661,27 @@ class Collection:
                     threads=threads,
                 )
                 live = None  # the visible keys, listed once, if some answer comes back short
-                for q, dense in zip(qs, found, strict=True):
+                all_ids, all_scores, all_versions = self._columns(keys.tolist(), dists)
+                end = 0
+                for q, n in zip(prepared, counts.tolist(), strict=True):
+                    start, end = end, end + n
                     # a short answer is not trusted (T101): as in `_search`
-                    if len(dense) < plan.fetch_k:
+                    if n < plan.fetch_k:
                         if live is None:
                             live = self._live_keys(snap, allow, None, filt=filt, exact=False)
-                        if live.size > len(dense):
-                            dense = self._exact_search(q, plan.fetch_k, live)
-                    top = dense[:k]
-                    vs = [self._versions[key] for key, _ in top]
-                    ids.append([v.doc_id for v in vs])
-                    scores.append([float(score_from_distance(d, metric)) for _, d in top])
-                    versions.append([v.version for v in vs])
+                        if live.size > n:
+                            top = self._exact_search(q, plan.fetch_k, live)[:k]
+                            row = self._columns(
+                                [key for key, _ in top], np.array([d for _, d in top], np.float64)
+                            )
+                            ids.append(row[0])
+                            scores.append(row[1])
+                            versions.append(row[2])
+                            continue
+                    stop = min(end, start + k)
+                    ids.append(all_ids[start:stop])
+                    scores.append(all_scores[start:stop])
+                    versions.append(all_versions[start:stop])
                 info = {
                     "strategy": plan.strategy.value,
                     "ef": plan.ef,
@@ -1545,6 +1699,19 @@ class Collection:
                     versions.append([h.version for h in res.hits])
                 info = {"strategy": "per_query", "k": k, "queries": len(matrix)}
         return BatchResult(ids=ids, scores=scores, versions=versions, took_ms=sw.ms, plan=info)
+
+    def _columns(
+        self, keys: list[int], dists: np.ndarray
+    ) -> tuple[list[DocId], list[float], list[int | None]]:
+        """The ids, scores and versions of hits given as keys and float64 distances, without a Python call or a new
+        container per hit: a batch builds tens of thousands of them."""
+        found = list(map(self._versions.__getitem__, keys))
+        return (
+            [v.doc_id for v in found],
+            score_from_distance(dists, self.metric).tolist(),
+            # ``Version.version`` answers ``born`` unless the record carries a scope serial
+            [v.born if "_sv" not in v.metadata else v.version for v in found],
+        )
 
     #: bumped (to odd) when an erasure or an index rebuild starts and (to even) when it ends; see `_consistent_read`
     _epoch: int = 0
@@ -1601,8 +1768,6 @@ class Collection:
         self,
         run: Callable[..., _R],
         snapshot: Snapshot | None,
-        text: object,
-        groups: Callable[[str], bool] | None,
     ) -> _R:
         """Run a search against one snapshot, lock-free, and make sure no erasure or rebuild overlapped it.
 
@@ -1614,7 +1779,7 @@ class Collection:
         epoch = self._epoch
         if not epoch & 1:
             try:
-                result = self._read_once(run, snapshot, text, groups)
+                result = self._read_once(run, snapshot)
             except Exception:
                 if self._epoch == epoch:
                     raise
@@ -1622,42 +1787,19 @@ class Collection:
                 if self._epoch == epoch:
                     return result
         with self._lock:
-            return self._read_once(run, snapshot, text, groups)
+            return self._read_once(run, snapshot)
 
     def _read_once(
         self,
         run: Callable[..., _R],
         snapshot: Snapshot | None,
-        text: object,
-        groups: Callable[[str], bool] | None,
     ) -> _R:
-        """Choose the snapshot (pinned for the duration unless the caller pinned one) and, for a text query, the BM25
-        statistics of exactly that snapshot when they can be had cheaply; then run the search."""
-        bm25 = self._bm25
-        terms = stats = None
-        lexical = (
-            bm25 is not None and isinstance(text, str) and 0 < len(text) <= MAX_QUERY_TEXT_CHARS
-        )
-        if lexical:
-            assert bm25 is not None and isinstance(text, str)
-            terms = bm25.tokenizer.tokenize(text)  # outside the lock: a long query takes a while
-        # The running counters of the BM25 index are the statistics of the current sequence only while no write is half
-        # applied, that is while nobody else holds the collection lock. Try it without waiting; a busy lock leaves the
-        # statistics to the lexical stage (`_lexical_stats`), which can compute them for any snapshot.
+        """Choose the snapshot, pinned for the duration unless the caller pinned one, then run the search."""
         pin = None
         try:
-            held = lexical and self._lock.acquire(blocking=False)
-            try:
-                if snapshot is None:
-                    pin = Snapshot(self._snapshots, self._seq_now)
-                snap = (snapshot or cast(Snapshot, pin)).seq
-                if held and terms and snap == self._visible_seq:
-                    assert bm25 is not None
-                    stats = bm25.statistics(terms, groups)
-            finally:
-                if held:
-                    self._lock.release()
-            return run(view=(snap, terms, stats))
+            if snapshot is None:
+                pin = Snapshot(self._snapshots, self._seq_now)
+            return run(view=((snapshot or cast(Snapshot, pin)).seq,))
         finally:
             if pin is not None:  # a pin left open would stop every later vacuum at its sequence
                 pin.close()
@@ -1665,17 +1807,15 @@ class Collection:
     def _lexical_stats(
         self, snap: Seq, terms: list[str], groups: Callable[[str], bool] | None
     ) -> tuple[int, float, dict[str, int]]:
-        """BM25 statistics ``(N, avgdl, df)`` of the documents visible at ``snap``: the running counters when ``snap``
-        is current and no write is in flight, else counted over the keys the visibility arrays say ``snap`` sees."""
+        """BM25 statistics ``(N, avgdl, df)`` of the documents visible at ``snap``: the index's counters less the writes
+        since, or, where its history does not reach (after an erasure or a rebuild, or a snapshot already closed), counted
+        over the keys the visibility arrays say ``snap`` sees."""
         bm25 = self._bm25
         assert bm25 is not None
-        if self._lock.acquire(blocking=False):
-            try:
-                if snap == self._visible_seq:
-                    return bm25.statistics(terms, groups)
-            finally:
-                self._lock.release()
-        return bm25.statistics(terms, groups, universe=self._live_view(snap).keys.tolist())
+        stats = bm25.statistics_at(terms, snap, groups)
+        if stats is None:
+            stats = bm25.statistics(terms, groups, universe=self._live_view(snap).keys.tolist())
+        return stats
 
     def _search(
         self,
@@ -1697,11 +1837,11 @@ class Collection:
         corpus_filter: dict | None = None,
         bundle: bool = False,
         scope_numbers: bool = False,
-        view: tuple[Seq, list[str] | None, tuple[int, float, dict[str, int]] | None],
+        compact: bool = False,
+        view: tuple[Seq],
         diagnose_filter: Any = _OWN_FILTER,
     ) -> SearchResult:
-        """:meth:`search` at the sequence ``view[0]``, which the caller keeps pinned; ``view[1:]`` are the query's
-        tokens and, when :meth:`_read_once` could take them, the BM25 statistics at that sequence."""
+        """:meth:`search` at the sequence ``view[0]``, which the caller keeps pinned."""
         if isinstance(k, bool) or not isinstance(k, int | np.integer) or k < 1:
             raise QueryError(f"k must be a positive integer, got {k!r}")
         try:
@@ -1723,6 +1863,8 @@ class Collection:
             )
         if bundle and not certify:
             raise QueryError("bundle=True needs certify=True")
+        if compact and not bundle:
+            raise QueryError("compact=True needs bundle=True")
         if bundle and snapshot is None:
             pinned = (
                 self.snapshot()
@@ -1747,6 +1889,7 @@ class Collection:
                     bundle=True,
                     scope_numbers=scope_numbers,
                     diagnose_filter=diagnose_filter,
+                    compact=compact,
                 )
             finally:
                 pinned.close()
@@ -1769,8 +1912,18 @@ class Collection:
             if strict and diagnostics:
                 raise QueryError("; ".join(diagnostics))
             has_vec = vector is not None
-            cands, exact = (None, False) if filt.is_trivial else self._narrow(filt)
-            allow = self._visibility(snap, filt, cands if exact else None)
+            cands, exact = (None, False)
+            if not filt.is_trivial:
+                arrays = filt.pure_index
+                narrow = functools.partial(self._narrow, filt, arrays=arrays)
+                cands, exact = self._payload.one_state(narrow) if arrays else narrow()
+                if arrays and cands is not None and not exact:
+                    # a superset is sampled in the set's order (`_estimate_selectivity`), which plans depend on
+                    cands, exact = self._narrow(filt)
+            # text alone leaves the choice to the lexical stage, which knows how many keys it will ask about
+            allow = None
+            if has_vec or not filt.always_true:
+                allow = self._visibility(snap, filt, cands if exact else None)
             plan = self.planner.plan(
                 k=k,
                 live=len(self._current),
@@ -1830,14 +1983,11 @@ class Collection:
 
             lexical: list[tuple[int, float]] = []
             if text and self._bm25 is not None:
-                # statistics are those of the documents visible at ``snap`` (R44): taken with the snapshot when that
-                # was cheap, else now; never counters read in the middle of a write
-                terms = view[1] if view[1] is not None else self._bm25.tokenizer.tokenize(text)
-                stats = (
-                    view[2]
-                    if view[2] is not None
-                    else self._lexical_stats(snap, terms, scope_visible)
-                )
+                # statistics are those of the documents visible at ``snap`` (R44), never of a write half applied
+                terms = self._bm25.tokenizer.tokenize(text)
+                stats = self._lexical_stats(snap, terms, scope_visible)
+                if allow is None:
+                    allow = self._text_visibility(snap, filt, self._bm25.postings_walked(terms))
                 lexical = self._bm25.search(
                     text, plan.fetch_k, allow=allow, groups=scope_visible, terms=terms, stats=stats
                 )
@@ -1893,7 +2043,9 @@ class Collection:
             if self.signing_key is not None:
                 certificate = sign_certificate(certificate, self.signing_key)
             if bundle:
-                bundle_doc = export_proof_bundle(self, certificate, vector, corpus_filter)
+                bundle_doc = export_proof_bundle(
+                    self, certificate, vector, corpus_filter, compact=compact
+                )
         info = plan.as_dict() if explain else {}
         if diagnostics:  # attached whatever ``explain`` says: an empty answer must not be silent
             info["diagnostics"] = diagnostics
@@ -2058,7 +2210,9 @@ class Collection:
         if plan.strategy is Strategy.LEXICAL_ONLY:
             return lexical[:k]
         if not lexical:
-            return [(key, float(score_from_distance(d, self.metric))) for key, d in dense[:k]]
+            top = dense[:k]
+            scores = scores_from_distances(top, self.metric)
+            return [(key, score) for (key, _), score in zip(top, scores, strict=True)]
         if not dense:
             return lexical[:k]
         fused = reciprocal_rank_fusion(
@@ -2207,6 +2361,7 @@ class Collection:
                 raise SchemaError(f"document id {d!r} is not valid Unicode (a lone surrogate)")
         with self._lock, self._rewriting():  # removes versions readers may hold: they run again
             self._check_writable()
+            self._graph_file.stop()
             requested = set(ids)
             traced = {v.doc_id for v in self._versions.values() if v.doc_id in requested}
             traced |= {d for d in ids if d in self._retired or self._store.has_trace(d)}
@@ -2334,6 +2489,8 @@ class Collection:
             live = self._current.get(d)
             if live is not None:
                 self._owner_sub(self._versions[live].metadata)
+        if self._bm25 is not None:
+            self._bm25.forget()  # a delta may hold the terms of an erased version vacuumed long ago
         for key in keys + retired:
             try:
                 self._index.purge(key)
@@ -2407,6 +2564,7 @@ class Collection:
     def rebuild_index(self) -> None:
         """Rebuild the ANN index from scratch (compacts graph tombstones)."""
         with self._lock, self._rewriting():  # renumbers every key under any reader: they run again
+            self._check_writable()  # a half applied write is in memory, and a rebuild would count it
             # Every version an open snapshot (or transaction) can still see is kept, dead ones included, as vacuum
             # keeps them: keeping only the current versions made a snapshot pinned before the rebuild lose the old
             # version of every document written since, and read text statistics of the new state.
@@ -2430,6 +2588,8 @@ class Collection:
                     bm25.add(new_key, ver.text, group=_scope_group(ver.metadata))
                     if not ver.is_live:
                         bm25.uncount(new_key)  # searchable by older snapshots, not counted
+            if bm25 is not None:
+                bm25.restart(self._visible_seq)
 
             def swap() -> None:
                 # every statement sets an absolute value, so running it again completes a run that was cut off
@@ -2463,6 +2623,14 @@ class Collection:
             except BaseException:
                 swap()  # half swapped, keys name other documents: finish, then let the interrupt through
                 raise
+            self._graph_file.rebuilt()
+
+    def _save_graph(self, *, closing: bool = False) -> None:
+        if self._broken or self._store.failed:
+            return
+        self._graph_file.save(
+            self._index, self._versions.values(), len(self._current), closing=closing
+        )
 
     def _vector_of(self, key: int) -> np.ndarray:
         return self._index.space.get(key)
@@ -2491,7 +2659,10 @@ class Collection:
                 exact = {**self._scope_disk, **{s: n - 1 for s, n in self._scope_next.items()}}
                 with contextlib.suppress(OSError):
                     self._save_scope_ceilings(exact)
-            self._store.close()
+            try:
+                self._save_graph(closing=True)
+            finally:
+                self._store.close()
 
     def stats(self) -> dict[str, Any]:
         with self._lock:  # the text statistics walk the postings, which a writer resizes
@@ -2501,7 +2672,7 @@ class Collection:
                 "versions": len(self._versions),
                 "open_snapshots": len(self._snapshots),
                 "config": self.config.to_dict(),
-                "index": self._index.stats(),
+                "index": {**self._index.stats(), "loaded_rows": self._loaded_rows},
                 "storage": self._store.stats(),
                 "text": self._bm25.stats() if self._bm25 else None,
                 "kernel": kernel_info(),
@@ -2888,6 +3059,7 @@ class Database:
             if coll not in self._staged:
                 return
             self._staged.discard(coll)
+            coll._graph_file.stop()  # noqa: SLF001
             # a broken store cannot close cleanly; its files go anyway
             with contextlib.suppress(Exception):
                 coll.close()
@@ -2953,6 +3125,7 @@ class Database:
                 )
             coll = self._collections.pop(name, None)
             if coll is not None:
+                coll._graph_file.stop()  # noqa: SLF001
                 coll.close()
             directory = self._dir_for(name)
             if not directory.exists() or self._spelling_clash(name) is not None:

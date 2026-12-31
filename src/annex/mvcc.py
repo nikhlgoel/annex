@@ -55,6 +55,8 @@ class Version:
         number of its write, which is collection-wide.
         """
         serial = self.metadata.get("_sv")
+        if serial is None:
+            return self.born
         return serial if isinstance(serial, int) and not isinstance(serial, bool) else self.born
 
     @property

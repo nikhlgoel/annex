@@ -112,8 +112,19 @@ def test_http_search_with_a_deep_filter_is_a_400(client, op, depth):
 
 
 @pytest.mark.parametrize("op", ["$and", "$not"])
-def test_http_body_too_deep_to_parse_is_refused_like_any_other_bad_request(client, op):
-    r = post_deep_filter(client, op, 100_000)  # beyond every supported interpreter's JSON parser
+def test_http_body_of_extreme_depth_is_refused(client, op):
+    # whether the JSON parser gives up first depends on the interpreter and the size of its stack
+    r = post_deep_filter(client, op, 100_000)
+    assert r.status_code == 400, r.text[:200]
+    assert r.json()["error"] in ("QueryError", "ValidationError")
+
+
+def test_http_body_too_deep_to_parse_is_refused_like_any_other_bad_request(client, monkeypatch):
+    async def gives_up(self):
+        raise RecursionError("maximum recursion depth exceeded while decoding a JSON document")
+
+    monkeypatch.setattr("starlette.requests.Request.json", gives_up)
+    r = post_deep_filter(client, "$not", 1)
     assert r.status_code == 400, r.text[:200]
     assert r.json() == {"error": "ValidationError", "detail": "request body is nested too deeply"}
 

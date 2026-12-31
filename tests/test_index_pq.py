@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
-from annex.config import PQConfig
+from annex.config import HNSWConfig, PQConfig
 from annex.errors import IndexError_
+from annex.index.hnsw import HNSWIndex
 from annex.index.pq import ProductQuantizer, kmeans
 from annex.index.space import PQSpace
 from annex.types import Metric
@@ -72,6 +73,85 @@ def test_symmetric_distance_is_non_negative_for_l2(data):
     codes = pq.encode(data[:5])
     assert pq.sdc(codes[0], codes[1]) >= 0.0
     assert pq.sdc(codes[0], codes[0]) == pytest.approx(0.0, abs=1e-5)
+
+
+def in_order(entries, const) -> float:
+    """One score as the scalar code added it: float32, sub-space by sub-space."""
+    total = np.float32(0.0)
+    for x in entries:
+        total = total + x
+    return float(total + np.float32(const))
+
+
+@pytest.mark.parametrize("metric", list(Metric))
+def test_batched_scores_are_bit_for_bit_the_sums_made_one_sub_space_at_a_time(data, metric):
+    """16 sub-spaces: from 8 terms on, a pairwise sum gives other last bits than a running one."""
+    pq = ProductQuantizer(32, PQConfig(subvectors=16, train_iters=5), metric).train(data[:600])
+    codes = pq.encode(data[:40])
+    table, const = pq.distance_table(data[100])
+    want = [in_order([table[s, c[s]] for s in range(16)], const) for c in codes]
+    assert pq.adc(table, const, codes).tolist() == want
+    assert pq.adc(table, const, codes[3]).tolist() == want[3:4]
+    tables = pq.symmetric_tables()
+    const = 1.0 if metric is Metric.COSINE else 0.0
+    for one in codes[:5]:
+        for a, b in ((codes, one), (one, codes)):
+            want = [
+                in_order([tables[s, x[s], y[s]] for s in range(16)], const)
+                for x, y in zip(*np.broadcast_arrays(a, b), strict=True)
+            ]
+            assert pq.sdc_many(a, b).tolist() == want
+
+
+def quantised_index(data, metric, keep, rows=600):
+    space = PQSpace(32, metric, PQConfig(subvectors=8, train_iters=5), keep_originals=keep)
+    space.train(data[:500])
+    index = HNSWIndex(space, HNSWConfig(m=6, ef_construction=40))
+    for i, v in enumerate(data[:rows]):
+        index.add(i, v)
+    return index
+
+
+def one_candidate_at_a_time(index, space, pool, m):
+    selected, discarded = [], []
+    for dist, cand in pool:
+        if len(selected) >= m:
+            break
+        if not selected or all(d >= dist for d, _ in index._dists_from(cand, selected)):
+            selected.append(cand)
+        else:
+            discarded.append(cand)
+    return selected, discarded
+
+
+@pytest.mark.parametrize("keep", [True, False])
+@pytest.mark.parametrize("metric", [Metric.L2, Metric.COSINE])
+def test_the_quantised_neighbour_heuristic_builds_the_graph_of_the_one_by_one_loop(
+    data, monkeypatch, metric, keep
+):
+    def build():
+        index = quantised_index(data, metric, keep)
+        for key in range(0, 60, 3):  # erasure repairs lists with the same heuristic
+            index.purge(key)
+        return index._links, index._parent, [index.search(q, 10) for q in data[1000:1020]]
+
+    built = build()
+    monkeypatch.setattr(HNSWIndex, "_diversify_quantised", one_candidate_at_a_time)
+    assert build() == built
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_choosing_neighbours_asks_a_quantised_space_at_most_once_per_neighbour(
+    data, monkeypatch, keep
+):
+    index = quantised_index(data, Metric.L2, keep)
+    space, calls = index.space, []
+    for name in ("distances_among", "distance_between"):
+        real = getattr(space, name)
+        monkeypatch.setattr(space, name, lambda a, b, real=real: calls.append(a) or real(a, b))
+    pool = [(float(d), k) for k, d in enumerate(space.distances(data[700], np.arange(200)))]
+    assert len(index._select_neighbors(-1, pool, 6)) == 6
+    assert len(calls) <= 6
 
 
 def test_pq_space_reports_compression(data):

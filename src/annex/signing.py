@@ -26,6 +26,7 @@ from typing import Any
 
 from . import ed25519
 from .errors import ConfigError
+from .storage.shred import fsync_dir
 
 DOMAIN = b"annex-certificate-signature/1\n"
 ALG = "ed25519"
@@ -114,7 +115,8 @@ def load_or_create(path: str | Path) -> SigningKey:
     """Read the key stored at ``path`` (64 hex digits), or create one there, readable by the owner only.
 
     Two processes creating it at once both get the same key: the key is written to a private temporary file and linked
-    into place, which fails for the second one, and that one reads what the first stored.
+    into place, which fails for the second one, and that one reads what the first stored. It is on the disk before it is
+    used: a power cut would otherwise leave an empty file in its place.
     """
     p = Path(path)
     if os.path.lexists(p):
@@ -126,6 +128,8 @@ def load_or_create(path: str | Path) -> SigningKey:
     try:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(key._seed.hex() + chr(10))
+            fh.flush()
+            os.fsync(fh.fileno())
         try:
             os.link(tmp, p)
         except FileExistsError:
@@ -133,6 +137,7 @@ def load_or_create(path: str | Path) -> SigningKey:
     finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
+    fsync_dir(p.parent)
     return key
 
 
