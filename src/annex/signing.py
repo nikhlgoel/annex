@@ -26,6 +26,7 @@ from typing import Any
 
 from . import ed25519
 from .errors import ConfigError
+from .storage.durable import fsync
 from .storage.shred import fsync_dir
 
 DOMAIN = b"annex-certificate-signature/1\n"
@@ -129,7 +130,7 @@ def load_or_create(path: str | Path) -> SigningKey:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(key._seed.hex() + chr(10))
             fh.flush()
-            os.fsync(fh.fileno())
+            fsync(fh.fileno())
         try:
             os.link(tmp, p)
         except FileExistsError:

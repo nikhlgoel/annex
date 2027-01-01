@@ -49,6 +49,7 @@ from .index.hnsw_native import NativeHNSWIndex
 from .index.saved import NONE, SavedGraph
 from .mvcc import Version
 from .signing import load_or_create
+from .storage.durable import fsync
 from .storage.lsm import GRAPH
 from .storage.shred import free, fsync_dir
 from .types import IndexKind
@@ -263,7 +264,7 @@ class GraphFile:
                 fh.write(head + self._code(head))
                 fh.write(body)
                 fh.flush()
-                os.fsync(fh.fileno())
+                fsync(fh.fileno())
             self.discard()  # first, so that its blocks are zeroed; a crash here costs a build
             os.replace(tmp, self.path)
         except BaseException:  # the space it takes may be what the next write needs
