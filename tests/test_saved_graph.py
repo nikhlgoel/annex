@@ -470,10 +470,13 @@ def test_a_key_that_came_with_the_database_vouches_for_nothing(tmp_path, backend
     assert not _file(tmp_path / "db").exists()
 
 
-@pytest.mark.parametrize("value", ["0", "/dev/null/key"])
+@pytest.mark.parametrize("value", ["off", "unwritable"])
 def test_without_a_key_nothing_is_saved_and_nothing_fails(tmp_path, backend, monkeypatch, value):
     _fill(tmp_path / "db")
-    monkeypatch.setenv("ANNEX_GRAPH_KEY", value)
+    (tmp_path / "file").write_bytes(b"")  # nothing can be made below a file, on any platform
+    monkeypatch.setenv(
+        "ANNEX_GRAPH_KEY", {"off": "0", "unwritable": str(tmp_path / "file/key")}[value]
+    )
     _opens_as_built(tmp_path / "db")
     assert not _file(tmp_path / "db").exists()
 
