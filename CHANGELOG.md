@@ -8,7 +8,14 @@ do.
 
 ## [Unreleased]
 
+### Durability on macOS
+- Every `fsync` is now followed by `F_FULLFSYNC`: on macOS `fsync` alone leaves data in the drive's cache, which a
+  power cut loses. Writes that sync are slower there (Apple M2, internal drive): a synced upsert 0.06 ms to 2.7 ms, a
+  one-write transaction 0.3 ms to 10 ms, a close that saves the graph 1 ms to 20 ms. Unsynced upserts are unchanged.
+
 ### Speed
+- On AArch64 the 8-bit walk (`s5` builds) prefetches, as it does on x86-64: up to 1.23x faster searches at 768
+  dimensions (Apple M2), no change at 128. No answer changes.
 - New opt-in `ANNEX_WALK=codes` (kernel built with the `s5` feature), for L2 and cosine collections of 32 dimensions or
   more: the HNSW graph is walked on 8-bit codes and what it returns is rescored exactly, so scores are unchanged but the
   answers may differ from the default walk (recall within 0.0013 on 100,000 SIFT vectors and 180,000 text
