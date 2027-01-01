@@ -296,7 +296,9 @@ def test_tree_shapes_of_compiled_filters():
     assert f({"p": {"$gte": True}}).tree == ("range", "p", (True, True, None, True), False)
     assert f({"g": [1, 2]}).tree == ("opaque",)
     assert f({"g": NAN}).tree == ("opaque",)
-    assert f({"g": {"$ne": 1}}).tree == ("opaque",)
+    assert f({"g": {"$ne": 1}}).tree == ("except", "g", (1,))
+    assert f({"g": {"$nin": [1, "a"]}}).tree == ("except", "g", (1, "a"))
+    assert f({"g": {"$ne": [1]}}).tree == ("opaque",)
     assert f({"s": {"$gt": "a"}}).tree == ("opaque",)
     assert f({"$not": {}}).tree == ("not", ("and", ()))
     assert f({"$or": []}).tree == ("or", ())
@@ -306,7 +308,7 @@ def test_tree_shapes_of_compiled_filters():
     )
     assert f({"p": {"$gt": 1, "$ne": 3}}).tree == (
         "and",
-        (("opaque",), ("range", "p", (1, False, None, True), True)),
+        (("except", "p", (3,)), ("range", "p", (1, False, None, True), True)),
     )
     assert f({"g": 3, "p": {"$lt": 5}}).tree == (
         "and",

@@ -77,7 +77,7 @@ from .mvcc import INF, Snapshot, SnapshotNames, SnapshotRegistry, Version
 from .query.diagnostics import FieldStats
 from .query.filter import Filter, compile_filter
 from .query.fusion import reciprocal_rank_fusion
-from .query.index_plan import index_set
+from .query.index_plan import index_mask, index_set
 from .query.payload import PayloadIndex, intersect_sorted
 from .query.planner import PlannedQuery, QueryPlanner, Strategy
 from .signing import SigningKey, sign_certificate
@@ -1352,16 +1352,19 @@ class Collection:
         only numbers (bool included, NaN cannot be stored: metadata is strict JSON) and is
         searched with the same ``<`` the predicate uses, so a string or list value fails both.
 
-        The candidates are a set, or with ``arrays`` (and no ``$or`` / ``$not``) the same keys as an
-        ascending array, made from cached postings without touching a key in Python.
+        The candidates are a set, or with ``arrays`` the same keys as an ascending array, made from cached postings
+        and columns without touching a key in Python.
         """
         if filt.has_boolean:  # $or / $not anywhere: set algebra over the same index answers
-            return index_set(
-                filt.tree,
-                self._payload,
-                self._versions,
-                range_limit=len(self._versions) * self.RANGE_NARROW_FRACTION,
+            limit = len(self._versions) * self.RANGE_NARROW_FRACTION
+            if not arrays:
+                return index_set(filt.tree, self._payload, self._versions, range_limit=limit)
+            born, _, n, *_ = self._vis
+            present = np.flatnonzero(born[:n] != INF)  # the keys of ``_versions``
+            mask, exact = index_mask(
+                filt.tree, self._payload, self._versions, present, range_limit=limit
             )
+            return None if mask is None else present[mask], exact
         payload = self._payload
         lookup: Callable[..., Any] = payload.postings if arrays else payload.lookup
         within: Callable[..., Any] = payload.range_postings if arrays else payload.range_keys
@@ -1438,6 +1441,12 @@ class Collection:
                 keys.sort()
                 keys = keys[keys < n]
                 keys = keys[(born[keys] <= snap) & (snap < dead[keys])]
+        if not always and not exact and keys.size:
+            # What the index can say about these keys, it says without a call per key. They are all visible at ``snap``,
+            # so a write beside this adds no key to them and changes nothing the index holds about one.
+            found, exact = index_mask(filt.tree, self._payload, self._versions, keys)
+            if found is not None:
+                keys = keys[found]
         if not always and not exact:
             predicate, versions = filt.predicate, self._versions
             passed = []
@@ -1914,7 +1923,7 @@ class Collection:
             has_vec = vector is not None
             cands, exact = (None, False)
             if not filt.is_trivial:
-                arrays = filt.pure_index
+                arrays = filt.pure_index or (filt.has_boolean and filt.exact_tree)
                 narrow = functools.partial(self._narrow, filt, arrays=arrays)
                 cands, exact = self._payload.one_state(narrow) if arrays else narrow()
                 if arrays and cands is not None and not exact:

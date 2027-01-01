@@ -158,6 +158,26 @@ def test_remove_purge_and_overwrite_keep_the_graphs_equal():
         assert nat.search(q, 10, ef=60) == py.search(q, 10, ef=60)
 
 
+def test_relinking_a_deleted_row_leaves_it_deleted():
+    """It gets new links and is still never returned: only ``add`` brings a row back."""
+    # rows that are nodes, and copies carried by them
+    py, nat, data = _pair("duplicates", Metric.L2, n=120)
+    for index in (py, nat):
+        for key in range(0, 120, 3):
+            index.remove(key)
+        for key in range(40):
+            index.relink(key)
+    _assert_same_graph(py, nat)
+    for q in _queries(data, 6):
+        found = nat.search(q, 120, ef=240)
+        assert found == py.search(q, 120, ef=240)
+        assert all(key % 3 for key, _ in found)
+    for index in (py, nat):
+        index.add(3, data[3])
+    _assert_same_graph(py, nat)
+    assert 3 in [key for key, _ in nat.search(data[3], 120, ef=240)]
+
+
 def test_unknown_keys_raise_what_the_python_index_raises():
     py, nat, _ = _pair("gaussian", Metric.L2, n=30)
     with pytest.raises(Exception) as a:

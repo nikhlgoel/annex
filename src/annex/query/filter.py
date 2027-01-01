@@ -107,8 +107,10 @@ class Filter:
     #: boolean IR of the predicate, built in the same pass (see ``_field_tree``).  Node shapes:
     #: ``("and", (child, ...))``, ``("or", (child, ...))``, ``("not", child)``,
     #: ``("eq", field, values, exact_ok)``, ``("range", field, bounds, exact_ok)`` with ``bounds``
-    #: as ``PayloadIndex.range_keys`` takes them, and ``("opaque",)`` for anything the payload
-    #: index cannot answer.  ``exact_ok`` is True only where the index answer equals the clause.
+    #: as ``PayloadIndex.range_keys`` takes them, ``("except", field, values)`` for ``$ne`` / ``$nin``
+    #: of plain scalars (no candidates come from it, but keys already held can be tested against it),
+    #: and ``("opaque",)`` for anything the payload index cannot answer.  ``exact_ok`` is True only
+    #: where the index answer equals the clause.
     tree: tuple = ("and", ())
 
     def __call__(self, metadata: Metadata) -> bool:
@@ -118,6 +120,11 @@ class Filter:
     def has_boolean(self) -> bool:
         """The tree contains an ``or`` or a ``not`` node somewhere."""
         return _tree_has_boolean(self.tree)
+
+    @property
+    def exact_tree(self) -> bool:
+        """The payload index can answer every leaf exactly (it still may not: a refused field, a broad range)."""
+        return _tree_is_exact(self.tree)
 
     @property
     def is_trivial(self) -> bool:
@@ -258,6 +265,15 @@ def _tree_has_boolean(tree: tuple) -> bool:
     return False
 
 
+def _tree_is_exact(tree: tuple) -> bool:
+    kind = tree[0]
+    if kind in ("eq", "range"):
+        return tree[3]
+    if kind in ("and", "or"):
+        return all(map(_tree_is_exact, tree[1]))
+    return kind == "not" and _tree_is_exact(tree[1])
+
+
 def _unindexable(value: Any) -> bool:
     """An operand no payload lookup can hold: a container, or NaN (which never equals itself)."""
     if isinstance(value, (list, dict, set, frozenset)):
@@ -284,6 +300,12 @@ def _eq_tree(key: str, op: str, rhs: Any) -> tuple:
     if any(_unindexable(v) for v in items):
         return _OPAQUE
     return ("eq", key, items, exact)
+
+
+def _except_tree(key: str, op: str, rhs: Any) -> tuple:
+    """Leaf for ``$ne`` or ``$nin``: true of every record not equal to one of the values, missing ones included."""
+    items = tuple(rhs) if op == "$nin" else (rhs,)
+    return ("except", key, items) if all(map(_is_plain_scalar, items)) else _OPAQUE
 
 
 def _range_bounds(op: str, rhs: Any) -> tuple[Any, bool, Any, bool] | None:
@@ -351,7 +373,9 @@ def _field_tree(key: str, value: Any) -> tuple:
             bounds = b if bounds is None else _meet(bounds, b)
         elif op in ("$eq", "$in"):
             leaves.append(_eq_tree(key, op, rhs))
-        else:  # $ne, $nin, $exists, $contains, $regex
+        elif op in ("$ne", "$nin"):
+            leaves.append(_except_tree(key, op, rhs))
+        else:  # $exists, $contains, $regex
             leaves.append(_OPAQUE)
     if bounds is not None:
         leaves.append(("range", key, bounds, range_exact))

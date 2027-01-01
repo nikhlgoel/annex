@@ -257,7 +257,7 @@ impl Graph {
         }
 
         for &(key, _) in &nodes {
-            need(g.claim(data, key) == key, "two nodes hold the same vector")?;
+            need(g.claim(g.rows(data), key) == key, "two nodes hold the same vector")?;
         }
         let staying = saved.carrier.iter().zip(gone).filter(|(_, &gone)| !gone);
         for (key, (&carrier, _)) in staying.enumerate() {

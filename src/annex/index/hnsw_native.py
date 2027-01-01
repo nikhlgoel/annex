@@ -12,7 +12,7 @@ Mersenne Twister is reimplemented), and the visibility predicate. For the common
 predicate is a boolean mask (``allow.mask``) and the search never calls back into Python; any other
 predicate is called for each candidate that could be returned.
 
-Only exact (``float32``) spaces are supported; product-quantised spaces keep the Python graph.
+This index is for exact (``float32``) spaces; :mod:`annex.index.pq_native` is the one for product-quantised spaces.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ import contextlib
 import math
 import os
 import random
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -159,8 +161,10 @@ class NativeHNSWIndex(VectorIndex):
     def relink(self, key: int) -> None:
         """Insert ``key``'s node again from the vector already stored (the kernel detaches a node it already holds).
 
-        The vector store is never written."""
-        self._graph.add(self.space.data, key, self._random_level())
+        The vector store is never written, and a deleted row stays deleted."""
+        # a kernel without ``relink`` has only ``add``, which undeletes the row
+        relink = getattr(self._graph, "relink", self._graph.add)
+        relink(self.space.data, key, self._random_level())
 
     #: ``add_many`` plans its batches on every core (a kernel older than 0.4.0 has no bulk build: ``add_many`` then adds one by one)
     bulk_build = kernel.HAS_BULK_BUILD
@@ -272,24 +276,24 @@ class NativeHNSWIndex(VectorIndex):
         query = np.ascontiguousarray(query, dtype=np.float32)
         ef = max(ef or self.cfg.ef_search, k)
         mask = getattr(allow, "mask", None) if allow is not None else None
-        # The matrix is looked at before the graph's lock is taken. A writer that gets in between can have added a key whose
-        # row this view does not hold; the graph says so before it does any work, and a fresh view has the row.
+        acorn = filter_mode == "acorn" and allow is not None
+        test = None if mask is not None else allow
+        return self._with_fresh_rows(  # already plain (int, float) pairs
+            lambda: self._graph.search(self.space.data, query, k, ef, test, mask, acorn)
+        )
+
+    def _with_fresh_rows(self, walk: Callable[[], Any]) -> Any:
+        """``walk()``, which looks at the space and then calls the graph. The space is looked at before the graph's lock is
+        taken: a writer that gets in between can have added a key whose row this view does not hold. The graph says so
+        before it does any work, and a fresh view has the row."""
         for attempt in range(16):
             try:
-                found = self._graph.search(
-                    self.space.data,
-                    query,
-                    k,
-                    ef,
-                    None if mask is not None else allow,
-                    mask,
-                    filter_mode == "acorn" and allow is not None,
-                )
+                found = walk()
                 break
             except IndexError as exc:
                 if "outside the matrix" not in str(exc) or attempt == 15:
                     raise
-        return found  # already plain (int, float) pairs
+        return found
 
     def search_batch(
         self,
@@ -345,15 +349,7 @@ class NativeHNSWIndex(VectorIndex):
         return self._walk_batch(walk, queries, k, ef, mask, acorn, threads)
 
     def _walk_batch(self, walk, queries: np.ndarray, *args):
-        # a writer can add a row this view of the matrix lacks: see ``search``
-        for attempt in range(16):
-            try:
-                found = walk(self.space.data, queries, *args)
-                break
-            except IndexError as exc:
-                if "outside the matrix" not in str(exc) or attempt == 15:
-                    raise
-        return found
+        return self._with_fresh_rows(lambda: walk(self.space.data, queries, *args))
 
     # ------------------------------------------------------------------
     def stats(self) -> dict:

@@ -270,7 +270,8 @@ class PQSpace(VectorSpace):
         self.pq = ProductQuantizer(dim=dim, config=config, metric=metric)
         self._codes = np.zeros((self._capacity, config.subvectors), dtype=np.uint8)
         self.keep_originals = keep_originals
-        self._raw = np.zeros((self._capacity, dim), dtype=np.float32) if keep_originals else None
+        # without ``keep_originals`` they are held until the quantiser is trained: there are no codes before
+        self._raw: np.ndarray | None = np.zeros((self._capacity, dim), dtype=np.float32)
         self._pending: dict[int, np.ndarray] = {}
         self.pairs_block = _PAIRS_BLOCK if keep_originals else 1
 
@@ -286,6 +287,8 @@ class PQSpace(VectorSpace):
             mat = np.stack([self._pending[int(k)] for k in keys])
             self._codes[keys] = self.pq.encode(mat)
             self._pending.clear()
+        if not self.keep_originals:
+            self._raw = None
 
     def _grow(self, new_cap: int) -> None:
         codes = np.zeros((new_cap, self.pq.m), dtype=np.uint8)
@@ -313,13 +316,21 @@ class PQSpace(VectorSpace):
             self._pending[key] = np.array(vector, dtype=np.float32, copy=True)
 
     def _full(self, keys) -> np.ndarray | None:
-        """The full-precision rows for ``keys``: the originals if kept, else the pending copies while the quantiser is
-        untrained (they are then the only copy), else ``None`` (only codes remain)."""
-        if self._raw is not None:
-            return self._raw[keys]
+        """The full-precision rows for ``keys``, or ``None`` if only codes remain."""
+        raw = self._raw  # read once: training, under a search, may drop it
+        return None if raw is None else raw[keys]
+
+    def graph_arrays(self, table: np.ndarray | None = None) -> tuple[np.ndarray, tuple | None]:
+        """What the native graph reads in place of this space: the full-precision rows (none, if only codes remain), and
+        once the quantiser is trained ``(codes, table, codebooks, symmetric tables)``, the last two if only codes remain.
+        ``table`` is the ADC table of the vector a walk goes with."""
+        raw, count = self._raw, self._count
+        rows = np.empty((0, self.dim), dtype=np.float32) if raw is None else raw[:count]
         if not self.pq.is_trained:
-            return np.stack([self._pending[int(k)] for k in keys])
-        return None
+            return rows, None
+        books = self.pq.codebooks if raw is None else None
+        pairs = self.pq.symmetric_tables() if raw is None else None
+        return rows, (self._codes[:count], table, books, pairs)
 
     # -- distances -----------------------------------------------------
     def query_context(self, query: np.ndarray):
@@ -368,13 +379,11 @@ class PQSpace(VectorSpace):
         rows = np.asarray(keys, dtype=np.int64)
         if self._raw is not None:
             return kernel.canon_gather(self._raw, rows, self._raw[a], self.metric)
-        if not self.pq.is_trained:
-            return super().distances_among(a, keys)
         return self.pq.sdc_many(self._codes[a], self._codes[rows])
 
     def distances_to(self, keys: np.ndarray, b: int) -> np.ndarray:
         """``distance_between(key, b)`` for each of ``keys``."""
-        if self._raw is None and self.pq.is_trained:
+        if self._raw is None:
             return self.pq.sdc_many(self._codes[keys], self._codes[b])
         return self.distances_among(b, keys.tolist())  # full-precision distances are symmetric
 

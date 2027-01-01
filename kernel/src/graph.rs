@@ -19,9 +19,10 @@
 //! links are in both lists and are never pruned, so it is strongly connected. And rows with the same bytes share one
 //! node, so copies cannot fill each other's lists.
 //!
-//! The vectors are not stored here: every call is given the row-major matrix of the space, and a
-//! key is a row index. No Python types appear in this module, so it is tested with plain `cargo test`.
+//! The vectors are not stored here: every call is given the row-major matrix of the space (and the codes of a
+//! product-quantised one, [`Pq`]), and a key is a row index. No Python types appear in this module, so it is tested with plain `cargo test`.
 
+use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -29,6 +30,7 @@ use std::sync::atomic::{self, AtomicU64, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use crate::core::{canon_distance, canon_gather, Metric};
+use crate::pq::{CodesOnly, Pq};
 
 const KEYS_OK: &str = "every key in the graph is a row of the matrix (checked on entry)";
 
@@ -455,6 +457,8 @@ struct Rows<'a> {
     data: &'a [f32],
     dim: usize,
     metric: Metric,
+    /// Set for a product-quantised space: walks go by its table, and pairs by its codes if no vectors are kept.
+    pq: Option<Pq<'a>>,
     /// Set for a query that walks on the 8-bit codes (and rescores what it returns from `data`).
     #[cfg(feature = "s5")]
     coded: Option<(&'a crate::lvq8::Lvq8, &'a crate::lvq8::QueryPrep)>,
@@ -465,6 +469,48 @@ impl<'a> Rows<'a> {
     fn row(&self, key: u32) -> &'a [f32] {
         let s = key as usize * self.dim;
         &self.data[s..s + self.dim]
+    }
+
+    /// The codes, if they are all that is kept of a row.
+    #[inline]
+    fn codes_only(&self) -> Option<(Pq<'a>, CodesOnly<'a>)> {
+        self.pq.and_then(|pq| Some((pq, pq.only?)))
+    }
+
+    /// Row `key` as the space gives it back: its vector, or the one its codes stand for.
+    fn stored(&self, key: u32) -> Cow<'a, [f32]> {
+        match self.codes_only() {
+            Some((pq, only)) => Cow::Owned(pq.decode(only, key, self.dim)),
+            None => Cow::Borrowed(self.row(key)),
+        }
+    }
+
+    /// The distances of `keys` from the vector a walk goes with: `q`, or that of the quantiser's table.
+    #[inline]
+    fn walk_dists(&self, q: &[f32], keys: &[u32], out: &mut [f64]) {
+        match self.pq {
+            Some(pq) => pq.adc(self.metric, keys, out),
+            None => {
+                canon_gather(self.data, self.dim, keys, q, self.metric, out).expect(KEYS_OK);
+            }
+        }
+    }
+
+    /// The distances of `keys` from row `a`.
+    #[inline]
+    fn row_dists(&self, a: u32, keys: &[u32], out: &mut [f64]) {
+        match self.codes_only() {
+            Some((pq, only)) => pq.sdc(only, self.metric, a, keys, out),
+            None => canon_gather(self.data, self.dim, keys, self.row(a), self.metric, out)
+                .expect(KEYS_OK),
+        }
+    }
+
+    /// The distance a walk starts with.
+    fn start_dist(&self, q: &[f32], ep: u32) -> f64 {
+        let mut out = [0.0];
+        self.walk_dists(q, &[ep], &mut out);
+        out[0]
     }
 }
 
@@ -496,11 +542,10 @@ impl Visits {
 /// `(distance(a, key), key)` for each of `keys`, in order.
 fn dists_from_core(rows: Rows<'_>, calls: &mut u64, a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
     *calls += keys.len() as u64;
-    let qa = rows.row(a);
     let mut out = vec![0.0f64; keys.len()];
     {
         prof!(G_PRUNE, keys.len());
-        canon_gather(rows.data, rows.dim, keys, qa, rows.metric, &mut out).expect(KEYS_OK);
+        rows.row_dists(a, keys, &mut out);
     }
     out.into_iter().zip(keys.iter().copied()).collect()
 }
@@ -523,7 +568,7 @@ fn greedy_descend_core(
         let mut dists = vec![0.0f64; nbs.len()];
         {
             prof!(G_DESCEND, nbs.len());
-            canon_gather(rows.data, rows.dim, nbs, q, rows.metric, &mut dists).expect(KEYS_OK);
+            rows.walk_dists(q, nbs, &mut dists);
         }
         let mut best: Option<(u32, f64)> = None;
         for (&n, &d) in nbs.iter().zip(dists.iter()) {
@@ -610,7 +655,6 @@ fn search_layer_core(
     skip_deleted: bool,
 ) -> Vec<(f64, u32)> {
     let gen = visits.begin(layer.len());
-    let (data, dim, metric) = (rows.data, rows.dim, rows.metric);
     let visit = &mut visits.mark;
     let acceptable = |k: u32, allow: &mut Allow<'_>| carried.ok(k, allow, skip_deleted);
 
@@ -707,7 +751,7 @@ fn search_layer_core(
             #[cfg(not(feature = "s5"))]
             let coded = false;
             if !coded {
-                canon_gather(data, dim, &fresh, q, metric, &mut dists).expect(KEYS_OK);
+                rows.walk_dists(q, &fresh, &mut dists);
             }
         }
         prof!(HEAPS, fresh.len());
@@ -732,7 +776,7 @@ fn search_layer_core(
         let (seen, keys): (Vec<f64>, Vec<u32>) =
             results.into_iter().map(|(Dist(d), Reverse(k))| (d, k)).unzip();
         let mut exact = vec![0.0; keys.len()];
-        canon_gather(data, dim, &keys, q, metric, &mut exact).expect(KEYS_OK);
+        rows.walk_dists(q, &keys, &mut exact);
         if codes_agree(&seen, &exact) {
             return exact.into_iter().zip(keys).collect();
         }
@@ -780,21 +824,12 @@ fn select_neighbors_core(
         *calls += selected.len() as u64;
         let mut turned_away_at = None;
         if !selected.is_empty() {
-            let qc = rows.row(cand);
             let mut start = 0;
             while start < selected.len() {
                 let end = (start + SELECT_CHUNK).min(selected.len());
                 scratch.resize(end - start, 0.0);
                 prof!(G_SELECT, end - start);
-                canon_gather(
-                    rows.data,
-                    rows.dim,
-                    &selected[start..end],
-                    qc,
-                    rows.metric,
-                    &mut scratch,
-                )
-                .expect(KEYS_OK);
+                rows.row_dists(cand, &selected[start..end], &mut scratch);
                 // `!(d >= dist)` and not `d < dist`: a NaN distance turns the candidate away, as it always did
                 #[allow(clippy::neg_cmp_op_on_partial_ord)]
                 if scratch.iter().any(|&d| !(d >= dist)) {
@@ -1257,11 +1292,6 @@ impl Graph {
         &data[s..s + self.dim]
     }
 
-    #[inline]
-    fn dist(&self, data: &[f32], q: &[f32], key: u32) -> f64 {
-        canon_distance(q, self.row(data, key), self.metric)
-    }
-
     fn check(&self, data: &[f32], extra: Option<u32>) -> Result<usize, GraphError> {
         if self.dim == 0 || !data.len().is_multiple_of(self.dim) {
             return Err(GraphError::Shape(format!(
@@ -1271,11 +1301,31 @@ impl Graph {
             )));
         }
         let rows = data.len() / self.dim;
+        self.check_rows(rows, extra)?;
+        Ok(rows)
+    }
+
+    fn check_rows(&self, rows: usize, extra: Option<u32>) -> Result<(), GraphError> {
         let need = extra.map_or(self.high, |k| self.high.max(k as usize + 1));
         if need > rows {
             return Err(GraphError::RowOutOfBounds { key: (need - 1) as u32, rows });
         }
-        Ok(rows)
+        Ok(())
+    }
+
+    /// The rows of a product-quantised space, checked as [`Graph::check`] does. `data` is not read if only codes are kept.
+    fn quantised<'a>(
+        &self,
+        data: &'a [f32],
+        pq: Pq<'a>,
+        extra: Option<u32>,
+        walks: bool,
+    ) -> Result<Rows<'a>, GraphError> {
+        self.check_rows(pq.check(self.dim, walks)?, extra)?;
+        if pq.only.is_none() {
+            self.check(data, extra)?;
+        }
+        Ok(Rows { pq: Some(pq), ..self.rows(data) })
     }
 
     fn ensure_key(&mut self, key: usize) {
@@ -1307,15 +1357,51 @@ impl Graph {
         self.check(data, Some(key))?;
         prof!(ADD, 1);
         self.refresh_code(data, key);
-        self.detach(data, key);
+        self.place(self.rows(data), key, level);
+        Ok(())
+    }
+
+    /// [`Graph::add`] in a product-quantised space: `pq.table` is that of the vector being added.
+    pub fn add_pq(
+        &mut self,
+        data: &[f32],
+        pq: Pq<'_>,
+        key: u32,
+        level: usize,
+    ) -> Result<(), GraphError> {
+        let rows = self.quantised(data, pq, Some(key), true)?;
+        self.place(rows, key, level);
+        Ok(())
+    }
+
+    /// Insert row `key` again, as [`Graph::add`] does, but a row that was deleted stays deleted.
+    pub fn relink(
+        &mut self,
+        data: &[f32],
+        pq: Option<Pq<'_>>,
+        key: u32,
+        level: usize,
+    ) -> Result<(), GraphError> {
+        let was_deleted = self.deleted.get(key as usize).copied().unwrap_or(false);
+        match pq {
+            Some(pq) => self.add_pq(data, pq, key, level)?,
+            None => self.add(data, key, level)?,
+        }
+        if was_deleted {
+            self.remove(key)?;
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, rows: Rows<'_>, key: u32, level: usize) {
+        self.detach(rows, key);
         self.arrive(key);
-        let node = self.claim(data, key);
+        let node = self.claim(rows, key);
         if node == key {
-            self.insert(data, key, level);
+            self.insert(rows, key, level);
         } else {
             self.shared.join(node, key);
         }
-        Ok(())
     }
 
     /// Room for row `key`, which is not deleted (any more).
@@ -1330,10 +1416,10 @@ impl Graph {
     }
 
     /// The node whose row has the bytes of row `key`; if there is none, `key`, which is registered as that node.
-    fn claim(&mut self, data: &[f32], key: u32) -> u32 {
-        let row = self.row(data, key);
+    fn claim(&mut self, rows: Rows<'_>, key: u32) -> u32 {
+        let row = rows.stored(key);
         let mut hash = self.hasher.build_hasher();
-        for x in row {
+        for x in row.iter() {
             hash.write_u32(x.to_bits());
         }
         let print = hash.finish() as u32;
@@ -1341,7 +1427,7 @@ impl Graph {
         let mut at = first;
         while at != NONE {
             let same = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits();
-            if self.row(data, at).iter().zip(row).all(same) {
+            if rows.stored(at).iter().zip(row.iter()).all(same) {
                 return at;
             }
             at = self.next_print[at as usize];
@@ -1400,7 +1486,7 @@ impl Graph {
     }
 
     /// Insert a node for `key`, which has none.
-    fn insert(&mut self, data: &[f32], key: u32, level: usize) {
+    fn insert(&mut self, rows: Rows<'_>, key: u32, level: usize) {
         self.make_node(key, level);
         let k = key as usize;
         let Some(first_ep) = self.entry else {
@@ -1409,16 +1495,16 @@ impl Graph {
             self.parent[k] = ROOT;
             return;
         };
-        let q = self.row(data, key);
+        let q = if rows.pq.is_some() { &[] } else { rows.row(key) };
         let mut ep = first_ep;
-        let mut ep_dist = self.dist(data, q, ep);
+        let mut ep_dist = rows.start_dist(q, ep);
 
         // Phase 1: zoom in through the layers above this node's top level.
         let mut lv = self.max_level;
         {
             prof!(DESCEND, 1);
             while lv > level as i32 {
-                (ep, ep_dist) = self.greedy_descend(data, q, ep, ep_dist, lv as usize);
+                (ep, ep_dist) = self.greedy_descend(rows, q, ep, ep_dist, lv as usize);
                 lv -= 1;
             }
         }
@@ -1430,7 +1516,7 @@ impl Graph {
             let candidates = {
                 prof!(SEARCH_INSERT, 1);
                 self.search_layer(
-                    data,
+                    rows,
                     q,
                     &[(ep_dist, ep)],
                     self.ef_construction,
@@ -1446,7 +1532,7 @@ impl Graph {
                 .copied();
             let mut selected = {
                 prof!(SELECT_NEW, 1);
-                self.select_neighbors(data, key, candidates, self.m)
+                self.select_neighbors(rows, key, candidates, self.m)
             };
             if lv == 0 {
                 let parent = self.tree().room(&selected, &Given::new(), key);
@@ -1465,7 +1551,7 @@ impl Graph {
                 if self.links[lv][nbi].len() > cap {
                     prof!(PRUNE, 1);
                     let list = std::mem::take(&mut self.links[lv][nbi]);
-                    self.links[lv][nbi] = self.reselect(data, nb, &list, cap, lv);
+                    self.links[lv][nbi] = self.reselect(rows, nb, &list, cap, lv);
                 }
             }
             if let Some((d, kk)) = nearest {
@@ -1522,7 +1608,7 @@ impl Graph {
             let size = if self.entry.is_none() { 1 } else { plan.size(self.live, keys.len() - i) };
             let (mut own, mut own_levels, mut copies) = (Vec::new(), Vec::new(), Vec::new());
             while i < keys.len() && own.len() < size {
-                let node = self.claim(data, keys[i]);
+                let node = self.claim(self.rows(data), keys[i]);
                 if node == keys[i] {
                     own.push(node);
                     own_levels.push(levels[i]);
@@ -1533,7 +1619,7 @@ impl Graph {
             }
             match own[..] {
                 [] => (),
-                [key] => self.insert(data, key, own_levels[0]),
+                [key] => self.insert(self.rows(data), key, own_levels[0]),
                 _ => self.commit_batch(data, &own, &own_levels, &mut scratch),
             }
             for (node, key) in copies {
@@ -1679,20 +1765,19 @@ impl Graph {
 
     fn reselect(
         &mut self,
-        data: &[f32],
+        rows: Rows<'_>,
         node: u32,
         links: &[u32],
         cap: usize,
         level: usize,
     ) -> Vec<u32> {
-        let rows = self.rows(data);
         let parent = (level == 0).then_some(&self.parent[..]);
         reselect_core(rows, self.distance_calls.get_mut(), parent, node, links, cap)
     }
 
     /// Take node `key` out of the tree and hang its children on what stays. Returns the new `(parent, child)` links; they
     /// are not in the lists yet. Each child brings its own subtree, and is hung on the part that is already whole.
-    fn uproot(&mut self, data: &[f32], key: u32) -> Vec<(u32, u32)> {
+    fn uproot(&mut self, rows: Rows<'_>, key: u32) -> Vec<(u32, u32)> {
         let mut kids = self.tree().children(key, &Given::new());
         let mut above = std::mem::replace(&mut self.parent[key as usize], NO_NODE);
         if above == ROOT {
@@ -1704,7 +1789,7 @@ impl Graph {
         }
         let (mut whole, mut given, mut links) = (vec![above], Given::new(), Vec::new());
         for kid in kids {
-            let mut near = self.dists_from(data, kid, &whole);
+            let mut near = self.dists_from(rows, kid, &whole);
             near.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
             let near: Vec<u32> = near.into_iter().map(|(_, n)| n).collect();
             let parent = self.tree().room(&near, &given, kid);
@@ -1753,7 +1838,7 @@ impl Graph {
     /// Dropping only the links back from the node's own neighbours, as an overwrite once did, left links to it from the
     /// nodes it had not chosen, on levels it no longer had once it came back lower. Does not touch the deleted flag, and
     /// does not read the node's own row (every distance below is between two other nodes).
-    fn detach(&mut self, data: &[f32], key: u32) {
+    fn detach(&mut self, rows: Rows<'_>, key: u32) {
         if self.shared.group(key).is_some() {
             if let Some(heir) = self.shared.leave(key) {
                 self.hand_over(key, heir);
@@ -1766,7 +1851,7 @@ impl Graph {
             return;
         }
         self.unclaim(key, None);
-        let bonds = self.uproot(data, key);
+        let bonds = self.uproot(rows, key);
         let top = (top as usize).min(self.links.len().saturating_sub(1));
         for lv in 0..=top {
             let via: Vec<u32> =
@@ -1789,7 +1874,7 @@ impl Graph {
                     .collect();
                 pool.sort_unstable();
                 pool.dedup();
-                self.links[lv][node] = self.reselect(data, node as u32, &pool, limit, lv);
+                self.links[lv][node] = self.reselect(rows, node as u32, &pool, limit, lv);
             }
         }
         for (parent, kid) in bonds {
@@ -1827,8 +1912,18 @@ impl Graph {
         self.check(data, None)?;
         // before the lookup: a key with no node still has its row wiped by the caller, so its code must go too
         self.wipe_code(key);
+        self.expel(self.rows(data), key)
+    }
+
+    /// [`Graph::purge`] in a product-quantised space (it makes no walk, so `pq.table` may be empty).
+    pub fn purge_pq(&mut self, data: &[f32], pq: Pq<'_>, key: u32) -> Result<(), GraphError> {
+        let rows = self.quantised(data, pq, None, false)?;
+        self.expel(rows, key)
+    }
+
+    fn expel(&mut self, rows: Rows<'_>, key: u32) -> Result<(), GraphError> {
         self.level_of(key)?;
-        self.detach(data, key);
+        self.detach(rows, key);
         let k = key as usize;
         if self.deleted[k] {
             self.deleted[k] = false;
@@ -1843,27 +1938,26 @@ impl Graph {
             data,
             dim: self.dim,
             metric: self.metric,
+            pq: None,
             #[cfg(feature = "s5")]
             coded: None,
         }
     }
 
     /// `(distance(a, key), key)` for each of `keys`, in order.
-    fn dists_from(&mut self, data: &[f32], a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
-        let rows = self.rows(data);
+    fn dists_from(&mut self, rows: Rows<'_>, a: u32, keys: &[u32]) -> Vec<(f64, u32)> {
         dists_from_core(rows, self.distance_calls.get_mut(), a, keys)
     }
 
     /// Single-entry greedy walk used on the upper layers.
     fn greedy_descend(
         &mut self,
-        data: &[f32],
+        rows: Rows<'_>,
         q: &[f32],
         ep: u32,
         ep_dist: f64,
         level: usize,
     ) -> (u32, f64) {
-        let rows = self.rows(data);
         greedy_descend_core(rows, &self.links[level], self.distance_calls.get_mut(), q, ep, ep_dist)
     }
 
@@ -1872,7 +1966,7 @@ impl Graph {
     #[allow(clippy::too_many_arguments)]
     fn search_layer(
         &mut self,
-        data: &[f32],
+        rows: Rows<'_>,
         q: &[f32],
         entries: &[(f64, u32)],
         ef: usize,
@@ -1880,7 +1974,6 @@ impl Graph {
         allow: &mut Allow<'_>,
         skip_deleted: bool,
     ) -> Vec<(f64, u32)> {
-        let rows = self.rows(data);
         search_layer_core(
             rows,
             &self.links[level],
@@ -1900,14 +1993,14 @@ impl Graph {
     #[allow(clippy::too_many_arguments)]
     fn search_layer_filtered(
         &self,
-        data: &[f32],
+        rows: Rows<'_>,
         q: &[f32],
         entries: &[(f64, u32)],
         ef: usize,
         allow: &mut Allow<'_>,
         calls: &mut u64,
     ) -> Vec<(f64, u32)> {
-        let (dim, metric, want, budget) = (self.dim, self.metric, self.m, self.m_max0);
+        let (want, budget) = (self.m, self.m_max0);
         let layer = &self.links[0];
         let carried = self.carried();
         let mut verdict: HashMap<u32, bool> = HashMap::new();
@@ -1968,7 +2061,7 @@ impl Graph {
             }
             *calls += passing.len() as u64;
             dists.resize(passing.len(), 0.0);
-            canon_gather(data, dim, &passing, q, metric, &mut dists).expect(KEYS_OK);
+            rows.walk_dists(q, &passing, &mut dists);
             let mut worst = results.peek().map_or(f64::INFINITY, |t| t.0 .0);
             for (&kk, &dd) in passing.iter().zip(dists.iter()) {
                 if results.len() >= ef && dd >= worst {
@@ -1988,12 +2081,11 @@ impl Graph {
     /// Algorithm 4 of the HNSW paper (see [`select_neighbors_core`]).
     fn select_neighbors(
         &mut self,
-        data: &[f32],
+        rows: Rows<'_>,
         base: u32,
         candidates: Vec<(f64, u32)>,
         m: usize,
     ) -> Vec<u32> {
-        let rows = self.rows(data);
         select_neighbors_core(rows, self.distance_calls.get_mut(), base, candidates, m)
     }
 
@@ -2050,22 +2142,73 @@ impl Graph {
                 return Ok(found);
             }
         }
-        let Some(first_ep) = self.entry else {
-            return Ok(Vec::new());
-        };
         if k == 0 {
             return Ok(Vec::new());
         }
-        let ef = ef.max(k);
         #[allow(unused_mut)]
         let mut rows = self.rows(data);
         #[cfg(feature = "s5")]
         {
             rows.coded = coded;
         }
+        let found = self.walk(rows, q, ef.max(k), allow, acorn);
+        Ok(self.carried().rows_near(found, k, allow))
+    }
+
+    /// The rows a search in a product-quantised space ranks by their vectors before it answers: those on the `fetch` nodes
+    /// nearest by what the walk goes by, at most `k` for each node. Until the quantiser is trained there is no `pq`, and
+    /// the walk goes by the vectors too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_rows(
+        &self,
+        data: &[f32],
+        pq: Option<Pq<'_>>,
+        q: &[f32],
+        k: usize,
+        fetch: usize,
+        ef: usize,
+        allow: &mut Allow<'_>,
+        acorn: bool,
+    ) -> Result<Vec<u32>, GraphError> {
+        let rows = match pq {
+            Some(pq) => self.quantised(data, pq, None, true)?,
+            None => {
+                self.check(data, None)?;
+                self.rows(data)
+            }
+        };
+        let mut found = self.walk(rows, q, ef.max(fetch).max(1), allow, acorn);
+        found.sort_by(|a, b| Dist(a.0).cmp(&Dist(b.0)).then(a.1.cmp(&b.1)));
+        found.truncate(fetch);
+        let carried = self.carried();
+        let mut out = Vec::with_capacity(found.len());
+        for (_, node) in found {
+            match self.shared.group(node) {
+                None => out.push(node),
+                Some(group) => {
+                    let rows = group.rows.iter().filter(|&&r| carried.row_ok(r, allow, true));
+                    out.extend(rows.take(k));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The nodes a search finds, in no order: down the upper layers, then a beam of `ef` on layer 0.
+    fn walk(
+        &self,
+        rows: Rows<'_>,
+        q: &[f32],
+        ef: usize,
+        allow: &mut Allow<'_>,
+        acorn: bool,
+    ) -> Vec<(f64, u32)> {
+        let Some(first_ep) = self.entry else {
+            return Vec::new();
+        };
         let mut calls = 0u64;
         let mut ep = first_ep;
-        let mut ep_dist = self.dist(data, q, ep);
+        let mut ep_dist = rows.start_dist(q, ep);
         let mut lv = self.max_level;
         while lv > 0 {
             (ep, ep_dist) =
@@ -2073,7 +2216,7 @@ impl Graph {
             lv -= 1;
         }
         let found = if acorn && !matches!(allow, Allow::All) {
-            self.search_layer_filtered(data, q, &[(ep_dist, ep)], ef, allow, &mut calls)
+            self.search_layer_filtered(rows, q, &[(ep_dist, ep)], ef, allow, &mut calls)
         } else {
             let mut visits = self.lend_visits();
             let found = search_layer_core(
@@ -2092,7 +2235,7 @@ impl Graph {
             found
         };
         self.distance_calls.fetch_add(calls, atomic::Ordering::Relaxed);
-        Ok(self.carried().rows_near(found, k, allow))
+        found
     }
 
     /// `search` for each row of `queries` (row-major, `dim` wide), on `threads` threads (0: the machine's, never more

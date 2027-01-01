@@ -12,11 +12,16 @@ pub mod gate;
 pub mod graph;
 #[cfg(feature = "s5")]
 pub mod lvq8;
+pub mod pq;
 pub mod simd;
 
 use std::sync::RwLockReadGuard;
 
-use numpy::{Element, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::ndarray::Dimension;
+use numpy::{
+    Element, PyArray1, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -27,6 +32,7 @@ use crate::core::{
 use crate::exact::{candidates, Bound as ErrorBound};
 use crate::gate::{Broken, WriterFirst};
 use crate::graph::{Allow, BatchPlan, Graph, GraphError, Saved};
+use crate::pq::{CodesOnly, Pq};
 use crate::simd::{available_isas, selected_isa, Isa};
 
 /// `(indices, values)` as returned by [`select`].
@@ -58,8 +64,13 @@ fn map_err(err: KernelError) -> PyErr {
     }
 }
 
-fn contiguous<'a, T: Element>(array: &'a PyReadonlyArray1<'_, T>, what: &str) -> PyResult<&'a [T]> {
-    array.as_slice().map_err(|_| PyValueError::new_err(format!("{what} must be C-contiguous")))
+fn contiguous<'a, T: Element, D: Dimension>(
+    array: &'a PyReadonlyArray<'_, T, D>,
+    what: &str,
+) -> PyResult<&'a [T]> {
+    // `as_slice` takes a Fortran-ordered array too (see `matrix`)
+    let slice = if array.is_c_contiguous() { array.as_slice().ok() } else { None };
+    slice.ok_or_else(|| PyValueError::new_err(format!("{what} must be C-contiguous")))
 }
 
 fn matrix<'a>(data: &'a PyReadonlyArray2<'_, f32>) -> PyResult<(&'a [f32], usize)> {
@@ -72,6 +83,41 @@ fn matrix<'a>(data: &'a PyReadonlyArray2<'_, f32>) -> PyResult<(&'a [f32], usize
     }
     let slice = data.as_slice().map_err(|_| refuse())?;
     Ok((slice, data.shape()[1]))
+}
+
+/// `(codes, table, books, pairs)` of a product-quantised space: the fields of [`Pq`]. `books` and `pairs` are `None`
+/// while vectors are kept beside the codes, and `table` in a purge.
+#[derive(FromPyObject)]
+struct PqArrays<'py>(
+    PyReadonlyArray2<'py, u8>,
+    Option<PyReadonlyArray2<'py, f32>>,
+    Option<PyReadonlyArray3<'py, f32>>,
+    Option<PyReadonlyArray3<'py, f32>>,
+);
+
+impl PqArrays<'_> {
+    fn view(&self) -> PyResult<Pq<'_>> {
+        let PqArrays(codes, table, books, pairs) = self;
+        let only = match (books, pairs) {
+            (Some(books), Some(pairs)) => Some(CodesOnly {
+                books: contiguous(books, "books")?,
+                pairs: contiguous(pairs, "pairs")?,
+            }),
+            _ => None,
+        };
+        let k = match (table, books) {
+            (Some(table), _) => table.shape()[1],
+            (None, Some(books)) => books.shape()[1],
+            (None, None) => 0,
+        };
+        Ok(Pq {
+            codes: contiguous(codes, "codes")?,
+            m: codes.shape()[1],
+            k,
+            table: table.as_ref().map_or(Ok(&[][..]), |t| contiguous(t, "table"))?,
+            only,
+        })
+    }
 }
 
 // The GIL is released around every kernel call. The slices borrowed from NumPy stay valid for
@@ -267,6 +313,39 @@ impl PyGraph {
         }
     }
 
+    /// One search, `run`, that returns what `allow` (a callable, which needs the GIL) or `mask` accepts.
+    fn ask<T: Send>(
+        &self,
+        py: Python<'_>,
+        allow: Option<Bound<'_, PyAny>>,
+        mask: Option<&[bool]>,
+        run: impl Fn(&Graph, &mut Allow<'_>) -> Result<T, GraphError> + Sync,
+    ) -> PyResult<T> {
+        if let Some(callback) = allow {
+            // arbitrary predicate: run with the GIL, call it for each candidate that could be returned
+            let g = self.read_holding_gil(py)?;
+            let mut failure: Option<PyErr> = None;
+            let mut call = |key: u32| -> bool {
+                if failure.is_some() {
+                    return false;
+                }
+                match callback.call1((key,)).and_then(|v| v.is_truthy()) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        failure = Some(e);
+                        false
+                    }
+                }
+            };
+            let found = run(&g, &mut Allow::Callback(&mut call));
+            return failure.map_or_else(|| found.map_err(graph_err), Err);
+        }
+        py.detach(|| {
+            let g = self.inner.read().map_err(broken)?;
+            run(&g, &mut mask.map_or(Allow::All, Allow::Mask)).map_err(graph_err)
+        })
+    }
+
     /// The walks of `search_batch` and `search_batch_flat`, with the GIL released.
     #[allow(clippy::too_many_arguments)]
     fn walk_batch(
@@ -315,17 +394,47 @@ impl PyGraph {
         })
     }
 
-    /// Insert `key` (its row of `data` already written) at `level`; an existing key is unlinked first.
+    /// Insert `key` (its row of `data` already written) at `level`; an existing key is unlinked first. `pq`: the arrays of
+    /// a product-quantised space, with the table of the vector that `key` gets.
+    #[pyo3(signature = (data, key, level, pq=None))]
     fn add(
         &self,
         py: Python<'_>,
         data: PyReadonlyArray2<'_, f32>,
         key: u32,
         level: usize,
+        pq: Option<PqArrays<'_>>,
     ) -> PyResult<()> {
         let (rows, cols) = matrix(&data)?;
         self.check_dim(cols, "the matrix")?;
-        py.detach(|| self.inner.write().map_err(broken)?.add(rows, key, level).map_err(graph_err))
+        let pq = pq.as_ref().map(PqArrays::view).transpose()?;
+        py.detach(|| {
+            let mut g = self.inner.write().map_err(broken)?;
+            match pq {
+                Some(pq) => g.add_pq(rows, pq, key, level),
+                None => g.add(rows, key, level),
+            }
+            .map_err(graph_err)
+        })
+    }
+
+    /// `add` for a row whose vector has not changed: if it was deleted, it stays deleted.
+    #[pyo3(signature = (data, key, level, pq=None))]
+    fn relink(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        key: u32,
+        level: usize,
+        pq: Option<PqArrays<'_>>,
+    ) -> PyResult<()> {
+        let (rows, cols) = matrix(&data)?;
+        self.check_dim(cols, "the matrix")?;
+        let pq = pq.as_ref().map(PqArrays::view).transpose()?;
+        py.detach(|| {
+            let mut g = self.inner.write().map_err(broken)?;
+            g.relink(rows, pq, key, level).map_err(graph_err)
+        })
     }
 
     /// Insert `keys` (new and distinct, their rows of `data` already written) at `levels` in batches planned on `threads`
@@ -368,9 +477,24 @@ impl PyGraph {
     }
 
     /// Remove `key` and reconnect what pointed at it. Call before the vector is wiped.
-    fn purge(&self, py: Python<'_>, data: PyReadonlyArray2<'_, f32>, key: u32) -> PyResult<()> {
+    #[pyo3(signature = (data, key, pq=None))]
+    fn purge(
+        &self,
+        py: Python<'_>,
+        data: PyReadonlyArray2<'_, f32>,
+        key: u32,
+        pq: Option<PqArrays<'_>>,
+    ) -> PyResult<()> {
         let (rows, _) = matrix(&data)?;
-        py.detach(|| self.inner.write().map_err(broken)?.purge(rows, key).map_err(graph_err))
+        let pq = pq.as_ref().map(PqArrays::view).transpose()?;
+        py.detach(|| {
+            let mut g = self.inner.write().map_err(broken)?;
+            match pq {
+                Some(pq) => g.purge_pq(rows, pq, key),
+                None => g.purge(rows, key),
+            }
+            .map_err(graph_err)
+        })
     }
 
     /// The graph as flat arrays for rows `0..rows`: see `Graph::dump`.
@@ -476,37 +600,35 @@ impl PyGraph {
         let (rows, cols) = matrix(&data)?;
         let q = contiguous(&query, "query")?;
         self.check_dim(cols, "the matrix")?;
-        if let Some(callback) = allow {
-            // arbitrary predicate: run with the GIL, call it for each candidate that could be returned
-            let g = self.read_holding_gil(py)?;
-            let mut failure: Option<PyErr> = None;
-            let mut call = |key: u32| -> bool {
-                if failure.is_some() {
-                    return false;
-                }
-                match callback.call1((key,)).and_then(|v| v.is_truthy()) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        failure = Some(e);
-                        false
-                    }
-                }
-            };
-            let found = g.search(rows, q, k, ef, &mut Allow::Callback(&mut call), acorn);
-            if let Some(e) = failure {
-                return Err(e);
-            }
-            return found.map_err(graph_err);
-        }
         let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
-        py.detach(|| {
-            let g = self.inner.read().map_err(broken)?;
-            match m {
-                Some(m) => g.search(rows, q, k, ef, &mut Allow::Mask(m), acorn),
-                None => g.search(rows, q, k, ef, &mut Allow::All, acorn),
-            }
-            .map_err(graph_err)
-        })
+        self.ask(py, allow, m, |g, allow| g.search(rows, q, k, ef, allow, acorn))
+    }
+
+    /// The rows a search in a product-quantised space ranks by their vectors before it answers: see `Graph::search_rows`.
+    #[pyo3(signature = (data, query, k, fetch, ef, allow=None, mask=None, acorn=false, pq=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_rows<'py>(
+        &self,
+        py: Python<'py>,
+        data: PyReadonlyArray2<'py, f32>,
+        query: PyReadonlyArray1<'py, f32>,
+        k: usize,
+        fetch: usize,
+        ef: usize,
+        allow: Option<Bound<'py, PyAny>>,
+        mask: Option<PyReadonlyArray1<'py, bool>>,
+        acorn: bool,
+        pq: Option<PqArrays<'py>>,
+    ) -> PyResult<Bound<'py, PyArray1<u32>>> {
+        let (rows, cols) = matrix(&data)?;
+        let q = contiguous(&query, "query")?;
+        self.check_dim(cols, "the matrix")?;
+        self.check_dim(q.len(), "the query")?;
+        let pq = pq.as_ref().map(PqArrays::view).transpose()?;
+        let m = mask.as_ref().map(|m| contiguous(m, "mask")).transpose()?;
+        let found = self
+            .ask(py, allow, m, |g, allow| g.search_rows(rows, pq, q, k, fetch, ef, allow, acorn))?;
+        Ok(PyArray1::from_vec(py, found))
     }
 
     /// `search` for every row of `queries` (an `(n, dim)` float32 matrix), on `threads` threads (0: the machine's, at

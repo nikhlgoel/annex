@@ -48,6 +48,37 @@ def _numeric(v: Any) -> bool:
     )  # bool counts: ``True < 2`` is true in the predicate
 
 
+def _exact_float(v: Any) -> bool:
+    try:
+        return float(v) == v
+    except OverflowError:
+        return False
+
+
+def _in_bounds(values: np.ndarray, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
+    lo, lo_in, hi, hi_in = bounds
+    keep = ~np.isnan(values)  # NaN marks a key without a number
+    if lo is not None:
+        keep &= values >= lo if lo_in else values > lo
+    if hi is not None:
+        keep &= values <= hi if hi_in else values < hi
+    return keep
+
+
+def among(keys: np.ndarray, members: np.ndarray) -> np.ndarray:
+    """Which of ``keys`` are in ``members``, both ascending."""
+    if members.size * 16 < keys.size:  # few members, as in one of many ``$or`` branches: find each
+        found = np.zeros(keys.size, dtype=bool)
+        at = keys.searchsorted(members)
+        at[at == keys.size] = 0
+        found[at[keys[at] == members]] = True
+        return found
+    # else a table over the key range: one read a key, where a binary search for each costs about ten times that
+    table = np.zeros(int(keys[-1]) + 1 if keys.size else 0, dtype=bool)
+    table[members[: members.searchsorted(table.size)]] = True
+    return table[keys]
+
+
 def intersect_sorted(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The keys in both of two ascending arrays of distinct keys, ascending."""
     if a.size > b.size:
@@ -108,6 +139,9 @@ class PayloadIndex:
         # the keys of ``_sorted[field]`` in the same order, as an array, for the fields a broad range filter has asked
         # about; kept in step by ``add`` and ``remove`` (an O(n) copy per write, only for those fields)
         self._key_arrays: dict[str, np.ndarray] = {}
+        #: ``field -> its number by key`` (NaN: none) for the fields of ``_sorted`` whose numbers floats hold exactly. A
+        #: write sets one slot, and a comparison over the column answers a range without touching a key in Python
+        self._columns: dict[str, np.ndarray] = {}
         #: ``field -> value -> the bucket's keys, ascending``, for the values a query has asked about. ``add`` replaces
         #: the array and never changes what a reader may hold (:func:`_with_key`); ``remove`` drops it, since vacuum
         #: removes keys by the thousand and the next query makes it once
@@ -158,7 +192,11 @@ class PayloadIndex:
                 if v is not _MISSING and _numeric(v):
                     pairs.append((v, key))
             pairs.sort()
-            self._sorted[field] = pairs
+            if all(_exact_float(v) for v, _ in pairs):
+                column = np.full(max(versions, default=-1) + 1, np.nan)
+                column[[key for _, key in pairs]] = [v for v, _ in pairs]
+                self._columns[field] = column
+            self._sorted[field] = pairs  # last: readers take it to mean both are there
             self._key_arrays.pop(field, None)
 
     def _span(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> tuple[list, int, int]:
@@ -204,20 +242,15 @@ class PayloadIndex:
     def has_key_array(self, field: str) -> bool:
         return field in self._key_arrays
 
-    def range_key_array(
-        self, field: str, bounds: tuple[Any, bool, Any, bool], *, build: bool = True
-    ) -> np.ndarray | None:
+    def range_key_array(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
         """The keys of the versions whose ``field`` lies in ``bounds``, as an array (unordered by key).
 
-        Builds the array of the field's keys on first use, O(n) in Python; ``build=False`` returns ``None`` instead of
-        building it. The caller must hold the collection lock, so that a write cannot move the list under the slice, or
-        check ``_mutations`` around the call (:meth:`_range_part`).
+        Builds the array of the field's keys on first use, O(n) in Python. The caller must hold the collection lock, so
+        that a write cannot move the list under the slice.
         """
         pairs, start, stop = self._span(field, bounds)
         arr = self._key_arrays.get(field)
         if arr is None:
-            if not build:
-                return None
             arr = np.fromiter((k for _, k in pairs), dtype=np.int64, count=len(pairs))
             self._key_arrays[field] = arr
         return arr[start:stop]
@@ -226,20 +259,52 @@ class PayloadIndex:
         """:meth:`range_keys` as an ascending array."""
         seen = self._mutations
         if not seen & 1:  # as in `range_keys`
-            part = self._range_part(field, bounds)
+            keys = self._range_sorted(field, bounds)
             if self._mutations == seen:
-                return np.sort(part)
+                return keys
         with self._lock:
-            return np.sort(self._range_part(field, bounds))
+            return self._range_sorted(field, bounds)
 
-    def _range_part(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
-        # The key array is used where a broad filter has made it, never made here: every write and every vacuumed key
-        # would then copy it, which costs writers more than reading the keys off the list costs this query.
-        part = self.range_key_array(field, bounds, build=False)
-        if part is None:
-            pairs, start, stop = self._span(field, bounds)
-            part = np.fromiter(map(_KEY_OF_PAIR, pairs[start:stop]), dtype=np.int64)
-        return part
+    def range_among(
+        self, field: str, bounds: tuple[Any, bool, Any, bool], keys: np.ndarray
+    ) -> np.ndarray:
+        """Which of ``keys`` (ascending) hold a number of ``field`` within ``bounds``."""
+        column = self._column(field, bounds)
+        if column is None:
+            return among(keys, self.range_postings(field, bounds))
+        inside = keys.searchsorted(column.size)
+        found = np.zeros(keys.size, dtype=bool)
+        found[:inside] = _in_bounds(column[keys[:inside]], bounds)
+        return found
+
+    def _column(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray | None:
+        """The field's column, if comparing floats says what comparing the values themselves does."""
+        lo, _, hi, _ = bounds
+        if all(b is None or _exact_float(b) for b in (lo, hi)):
+            return self._columns.get(field)
+        return None
+
+    def _range_sorted(self, field: str, bounds: tuple[Any, bool, Any, bool]) -> np.ndarray:
+        pairs, start, stop = self._span(field, bounds)
+        column = self._column(field, bounds)
+        # a pass over the column costs about a nanosecond a key, reading a key off the list about fifty
+        if column is not None and stop - start > column.size >> 6:
+            return np.flatnonzero(_in_bounds(column, bounds))
+        keys = np.fromiter(map(_KEY_OF_PAIR, pairs[start:stop]), dtype=np.int64)
+        keys.sort()
+        return keys
+
+    def _set_value(self, field: str, key: int, v: Any) -> None:
+        column = self._columns.get(field)
+        if column is None:
+            return
+        if not _exact_float(v):
+            del self._columns[field]
+            return
+        if key >= column.size:
+            room = np.full(max(key + 1, 2 * column.size) - column.size, np.nan)
+            column = self._columns[field] = np.concatenate([column, room])
+        column[key] = v
 
     def add(self, key: int, meta: Metadata) -> None:
         self._mutations += 1
@@ -253,6 +318,7 @@ class PayloadIndex:
             v = _value(meta, field)
             if v is not _MISSING and _numeric(v):
                 i = bisect.bisect_left(pairs, (v, key))
+                self._set_value(field, key, v)  # first: ``_remove`` clears what the list holds
                 pairs.insert(i, (v, key))
                 arr = self._key_arrays.get(field)
                 if arr is not None:
@@ -279,6 +345,8 @@ class PayloadIndex:
                 i = bisect.bisect_left(pairs, (v, key))
                 if i < len(pairs) and pairs[i] == (v, key):
                     del pairs[i]
+                    if (column := self._columns.get(field)) is not None:
+                        column[key] = np.nan
                     arr = self._key_arrays.get(field)
                     if arr is not None:
                         self._key_arrays[field] = np.delete(arr, i)
@@ -350,4 +418,5 @@ class PayloadIndex:
         self._refused.clear()
         self._sorted.clear()
         self._key_arrays.clear()
+        self._columns.clear()
         self._postings.clear()

@@ -94,6 +94,9 @@ HAS_SPANNING_TREE = HnswGraph is not None and hasattr(HnswGraph, "parent_of")
 #: a graph can be written out as arrays and read back (``dump`` and ``load``)
 HAS_SAVED_GRAPH = HnswGraph is not None and hasattr(HnswGraph, "load")
 
+#: The native graph also walks the codes of a product-quantised space (``search_rows``, and ``pq`` arrays in its writes).
+HAS_PQ_GRAPH = HnswGraph is not None and hasattr(HnswGraph, "search_rows")
+
 #: Name of the active backend, for stats payloads and the CLI.
 BACKEND = "rust" if HAS_NATIVE else "numpy"
 

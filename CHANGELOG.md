@@ -8,6 +8,11 @@ do.
 
 ## [Unreleased]
 
+### Faster filters and quantised collections
+
+- Filtered search with ranges, `$or`, `$not`, `$ne` and `$nin` is up to 25x faster; answers are unchanged.
+- With the native kernel, product-quantised collections build 7x to 10x faster; results are identical.
+
 ### Durability on macOS
 - Every `fsync` is now followed by `F_FULLFSYNC`: on macOS `fsync` alone leaves data in the drive's cache, which a
   power cut loses. Writes that sync are slower there (Apple M2, internal drive): a synced upsert 0.06 ms to 2.7 ms, a

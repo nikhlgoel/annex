@@ -19,9 +19,11 @@ from annex import Database, kernel
 from annex import db as db_module
 from annex.config import HNSWConfig
 from annex.errors import QueryError
+from annex.query import payload as payload_module
 from annex.query.filter import compile_filter
 from annex.query.payload import PayloadIndex
 from annex.util.math import score_from_distance
+from test_index_plan import adv_meta, rand_tree
 
 
 # ------------------------------------------------------------------ reference
@@ -851,7 +853,14 @@ def test_cached_postings_follow_writes_vacuum_and_erasure(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "spec", [{"g": {"$in": [1, True]}}, {"g": {"$in": [1, 2]}}, {"g": 1, "s": 1}]
+    "spec",
+    [
+        {"g": {"$in": [1, True]}},
+        {"g": {"$in": [1, 2]}},
+        {"g": 1, "s": 1},
+        {"$or": [{"g": 1}, {"g": 2}]},
+        {"$not": {"g": 2}},
+    ],
 )
 def test_a_write_between_two_posting_reads_leaves_one_state(tmp_path, spec):
     """``1`` and ``True`` share a bucket: read before and after a write, its two arrays counted every key twice."""
@@ -875,7 +884,7 @@ def test_a_write_between_two_posting_reads_leaves_one_state(tmp_path, spec):
                     write()
                 return found
 
-        field = next(iter(spec))
+        field = next((f for f in spec if not f.startswith("$")), "g")
         cached = coll._payload._postings
         cached[field] = WritesAfterTheFirstRead(cached[field])
         res = coll.search([0, 0], k=9, filter=spec, certify=True)
@@ -932,3 +941,125 @@ def test_a_filtered_search_copies_no_payload_bucket_into_a_set(tmp_path, monkeyp
             assert not coll._payload.has_key_array("n")
             # and the graph walk is handed an array, not a Python call per node
             assert coll._visibility(coll.current_seq, compile_filter(spec), keys).mask.any()
+
+
+def year_filter(rng: random.Random) -> dict:
+    """Ranges over a field whose numbers a column holds, alone and beside what it cannot answer."""
+    lo = rng.randint(0, 90)
+    span = {"year": {"$gte": lo, "$lt": lo + rng.choice([1, 10, 80])}}
+    other = rand_tree(rng, 1)
+    many = {"$or": [{"year": rng.randint(0, 99)} for _ in range(40)] + [other]}
+    return rng.choice([span, {**other, **span}, {"$or": [span, other]}, {"$not": span}, many])
+
+
+@pytest.mark.parametrize("kind", ["flat", "hnsw"])
+@pytest.mark.parametrize("seed", [6, 7])
+def test_filters_answered_from_the_index_are_the_predicate_applied_to_every_version(
+    tmp_path, monkeypatch, kind, seed
+):
+    rng, nprng = random.Random(seed), np.random.default_rng(seed)
+    vector = lambda: nprng.normal(size=4).astype(np.float32)  # noqa: E731
+    kw = {"hnsw": HNSWConfig(m=6, ef_construction=12, ef_search=12)} if kind == "hnsw" else {}
+
+    def meta():
+        year = rng.choice([rng.randint(0, 99), rng.randint(0, 99) + 0.5, True, None, "7"])
+        return {**adv_meta(rng), **({"year": year} if rng.random() < 0.9 else {})}
+
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=4, metric="l2", index=kind, **kw)
+        coll.planner.small_collection_threshold = 20
+        coll.upsert_many(
+            {"id": f"d{i}", "vector": vector(), "metadata": meta()} for i in range(500)
+        )
+        held: list = []
+        for step in range(600):
+            roll, doc = rng.random(), f"d{rng.randrange(700)}"
+            if roll < 0.55:
+                coll.upsert(doc, vector(), meta())
+            elif roll < 0.75:
+                coll.delete(doc)
+            elif roll < 0.8:
+                held.append(coll.snapshot())
+                if len(held) > 3:
+                    held.pop(0).close()
+            elif roll < 0.83:
+                coll.vacuum()
+            elif roll < 0.835:
+                coll.erase(doc)
+            if step % 4:
+                continue
+            spec = year_filter(rng) if rng.random() < 0.5 else rand_tree(rng, 3)
+            snapshot = rng.choice([None, *held])
+            q = vector()
+
+            def answer(k=10, q=q, spec=spec, snapshot=snapshot):
+                certify = kind == "flat" and k == 10 and "nan" not in repr(spec)  # JSON has no NaN
+                res = coll.search(q, k=k, filter=spec, snapshot=snapshot, certify=certify)
+                hits = [(h.id, h.score, h.version) for h in res.hits]
+                return hits, res.candidates_scanned, res.plan, res.certificate
+
+            if kind == "flat":
+                snap = coll.current_seq if snapshot is None else snapshot.seq
+                filt = compile_filter(spec)
+                want = {
+                    v.doc_id
+                    for v in coll._versions.values()
+                    if v.visible_at(snap) and filt.predicate(v.metadata)
+                }
+                assert {hit[0] for hit in answer(k=10_000)[0]} == want, (step, spec)
+            got = answer()
+            with monkeypatch.context() as plain:
+                narrow = coll._narrow
+                plain.setattr(coll, "_narrow", lambda filt, arrays=False, f=narrow: f(filt))
+                plain.setattr(db_module, "index_mask", lambda *a, **kw: (None, False))
+                assert got == answer(), (step, spec)
+        for snapshot in held:
+            snapshot.close()
+
+
+def test_filters_the_index_can_answer_cost_no_python_work_per_candidate(tmp_path, monkeypatch):
+    calls = [0]
+    real = db_module.compile_filter
+
+    def counting(spec):
+        filt = real(spec)
+        inner = filt.predicate
+
+        def predicate(meta):
+            calls[0] += 1
+            return inner(meta)
+
+        filt.predicate = predicate
+        return filt
+
+    def refuse(*args):
+        raise AssertionError("keys were read one at a time")
+
+    with Database(tmp_path / "db") as db:
+        coll = db.create_collection("c", dim=2, index="flat", metric="l2")
+        coll.upsert_many(
+            {"id": f"d{i}", "vector": [i, 0], "metadata": {"g": i % 4, "n": i % 100}}
+            for i in range(3000)
+        )
+        monkeypatch.setattr(db_module, "compile_filter", counting)
+        for spec in (
+            {"n": {"$lt": 60}},
+            {"g": 1, "n": {"$lt": 60}},
+            {"g": {"$ne": 1}},
+            {"g": 1, "n": {"$nin": [1, 2]}},
+            {"$or": [{"g": 1}, {"n": {"$lt": 60}}]},
+        ):
+            calls[0] = 0
+            res = coll.search([0, 0], k=3, filter=spec)
+            assert len(res.hits) == 3 and calls[0] <= coll.SAMPLE_SIZE, (spec, calls[0])
+        # exact candidates of a range, $or or $not are made from columns and arrays
+        monkeypatch.setattr(PayloadIndex, "lookup", refuse)
+        monkeypatch.setattr(PayloadIndex, "range_keys", refuse)
+        monkeypatch.setattr(payload_module, "_KEY_OF_PAIR", refuse)
+        for spec in (
+            {"n": {"$lt": 10}},
+            {"$or": [{"g": 1}, {"g": 2}]},
+            {"$not": {"g": 1}},
+            {"g": 1, "$not": {"n": {"$lt": 10}}},
+        ):
+            assert len(coll.search([0, 0], k=3, filter=spec).hits) == 3, spec

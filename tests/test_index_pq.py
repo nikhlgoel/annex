@@ -103,6 +103,29 @@ def test_batched_scores_are_bit_for_bit_the_sums_made_one_sub_space_at_a_time(da
             assert pq.sdc_many(a, b).tolist() == want
 
 
+@pytest.mark.parametrize("subvectors", [1, 4, 16, 32])
+@pytest.mark.parametrize("metric", list(Metric))
+def test_codes_and_tables_made_for_all_sub_spaces_at_once_are_those_made_one_by_one(
+    data, metric, subvectors
+):
+    pq = ProductQuantizer(32, PQConfig(subvectors=subvectors, train_iters=3), metric)
+    pq.train(data[:600])
+    width = 32 // subvectors
+    rows = data[700:800]  # more than one block
+    for s, book in enumerate(pq.codebooks):
+        sub = rows[:, s * width : (s + 1) * width]
+        d2 = (
+            np.einsum("ij,ij->i", sub, sub)[:, None]
+            - 2.0 * sub @ book.T
+            + np.einsum("ij,ij->i", book, book)[None, :]
+        )
+        assert np.array_equal(pq.encode(rows)[:, s], np.argmin(d2, axis=1))
+        for row, part in zip(rows[:9], sub, strict=False):
+            diff = book - part
+            want = np.einsum("ij,ij->i", diff, diff) if metric is Metric.L2 else -(book @ part)
+            assert pq.distance_table(row)[0][s].tobytes() == want.tobytes()
+
+
 def quantised_index(data, metric, keep, rows=600):
     space = PQSpace(32, metric, PQConfig(subvectors=8, train_iters=5), keep_originals=keep)
     space.train(data[:500])

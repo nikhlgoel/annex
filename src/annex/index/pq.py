@@ -28,6 +28,9 @@ from ..config import PQConfig
 from ..errors import IndexError_
 from ..types import Metric
 
+#: rows encoded at once: each takes ``4 * m * K`` bytes of distances to centroids
+_ENCODE_BLOCK = 64
+
 
 def kmeans(
     data: np.ndarray,
@@ -143,15 +146,14 @@ class ProductQuantizer:
         vectors = np.atleast_2d(np.asarray(vectors, dtype=np.float32))
         n = vectors.shape[0]
         codes = np.empty((n, self.m), dtype=self.code_dtype)
-        for s in range(self.m):
-            sub = vectors[:, s * self.dsub : (s + 1) * self.dsub]
-            book = self.codebooks[s]
-            d2 = (
-                np.einsum("ij,ij->i", sub, sub)[:, None]
-                - 2.0 * sub @ book.T
-                + np.einsum("ij,ij->i", book, book)[None, :]
-            )
-            codes[:, s] = np.argmin(d2, axis=1)
+        books = self.codebooks
+        norms = np.einsum("sij,sij->si", books, books)[:, None, :]
+        for lo in range(0, n, _ENCODE_BLOCK):
+            # all sub-spaces in one call: (m, rows, dsub)
+            sub = vectors[lo : lo + _ENCODE_BLOCK].reshape(-1, self.m, self.dsub).transpose(1, 0, 2)
+            own = np.einsum("sij,sij->si", sub, sub)[:, :, None]
+            d2 = own - 2.0 * sub @ books.transpose(0, 2, 1) + norms
+            codes[lo : lo + _ENCODE_BLOCK] = np.argmin(d2, axis=2).T
         return codes
 
     def decode(self, codes: np.ndarray) -> np.ndarray:
@@ -173,16 +175,12 @@ class ProductQuantizer:
         """
         if self.codebooks is None:
             raise IndexError_("quantizer is not trained")
-        q = np.asarray(query, dtype=np.float32).reshape(-1)
-        table = np.empty((self.m, self.config.centroids), dtype=np.float32)
-        for s in range(self.m):
-            qs = q[s * self.dsub : (s + 1) * self.dsub]
-            book = self.codebooks[s]
-            if self.metric is Metric.L2:
-                diff = book - qs
-                table[s] = np.einsum("ij,ij->i", diff, diff)
-            else:
-                table[s] = -(book @ qs)
+        q = np.asarray(query, dtype=np.float32).reshape(self.m, self.dsub)
+        if self.metric is Metric.L2:
+            diff = self.codebooks - q[:, None, :]
+            table = np.einsum("sij,sij->si", diff, diff)
+        else:
+            table = -(self.codebooks @ q[:, :, None])[:, :, 0]
         const = 1.0 if self.metric is Metric.COSINE else 0.0
         return table, const
 

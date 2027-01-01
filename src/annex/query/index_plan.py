@@ -1,7 +1,7 @@
 """Set algebra over payload-index answers for boolean filters.
 
 :func:`index_set` evaluates the ``tree`` of a compiled :class:`~annex.query.filter.Filter`
-(``and`` / ``or`` / ``not`` over ``eq`` / ``range`` / ``opaque`` leaves) into a candidate set
+(``and`` / ``or`` / ``not`` over ``eq`` / ``range`` / ``except`` / ``opaque`` leaves) into a candidate set
 ``S`` together with an ``exact`` flag.  The invariants, which every rule below preserves:
 
 * ``S is None`` means no information (the universe).  Otherwise ``S`` is a **superset** of
@@ -24,6 +24,8 @@ Why each rule keeps those invariants:
 * ``not``: the complement is taken only of an **exact** child.  The complement of a superset is
   a subset, so complementing an inexact set would silently drop matching keys.  An inexact or
   unknown child gives ``None``.
+
+:func:`index_mask` is the same algebra asked about keys the caller already holds, as boolean arrays.
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .payload import PayloadIndex
+import numpy as np
+
+from .payload import PayloadIndex, among
 
 
 def index_set(
@@ -66,7 +70,7 @@ def _eval(
         if payload.range_count(field, bounds) > range_limit:
             return None, False
         return payload.range_keys(field, bounds), exact_ok
-    if kind == "opaque":
+    if kind in ("opaque", "except"):
         return None, False
     if kind == "and":
         children = node[1]
@@ -114,3 +118,63 @@ def _complement(
     if child_set is None or not child_exact:
         return None, False
     return set(versions) - child_set, True
+
+
+def index_mask(
+    node: tuple,
+    payload: PayloadIndex,
+    versions: Mapping[int, Any],
+    keys: np.ndarray,
+    *,
+    range_limit: float | None = None,
+) -> tuple[np.ndarray | None, bool]:
+    """Which of ``keys`` (ascending) satisfy ``node``, as booleans aligned with them; ``(mask, exact)`` by the rules of
+    :func:`index_set`. ``$ne`` and ``$nin`` are answered too, being the complement of an equality over ``keys``.
+
+    With ``range_limit`` the keys are candidates for the planner, and exactly what :func:`index_set` knows is answered:
+    a plan, and so what a graph search returns, must not depend on which of the two made them."""
+    kind = node[0]
+    if kind == "eq":
+        _, field, values, exact_ok = node
+        if payload.ensure(field, versions):
+            found = payload.postings(field, values)
+            if found is not None:
+                return among(keys, found), exact_ok
+        return None, False
+    if kind == "range":
+        _, field, bounds, exact_ok = node
+        payload.ensure_range(field, versions)
+        if range_limit is not None and payload.range_count(field, bounds) > range_limit:
+            return None, False
+        return payload.range_among(field, bounds, keys), exact_ok
+    if kind == "opaque" or (kind == "except" and range_limit is not None):
+        return None, False
+    if kind in ("except", "not"):
+        child = ("eq", node[1], node[2], True) if kind == "except" else node[1]
+        mask, exact = index_mask(child, payload, versions, keys, range_limit=range_limit)
+        return (~mask, True) if mask is not None and exact else (None, False)
+    if kind not in ("and", "or"):
+        raise ValueError(f"unknown filter tree node {kind!r}")
+    # folded as it goes: a filter from a client may have thousands of branches, and a mask is a byte a key
+    acc: np.ndarray | None = None
+    exact = True
+    for child in node[1]:
+        mask, child_exact = index_mask(child, payload, versions, keys, range_limit=range_limit)
+        exact = exact and child_exact
+        if mask is None:
+            if kind == "or":
+                return None, False
+            continue
+        if acc is None:
+            acc = mask
+        elif kind == "or":
+            acc |= mask
+        else:
+            acc &= mask
+        if kind == "and" and not acc.any():
+            return acc, True
+    if acc is None:
+        if node[1]:
+            return None, False
+        return np.full(keys.size, kind == "and"), True
+    return acc, exact
